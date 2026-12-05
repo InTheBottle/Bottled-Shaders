@@ -14,6 +14,7 @@
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 #include <iomanip>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "I18n/I18n.h"
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/BackgroundBlur.h"
+#include "Menu/ControlRequests.h"
 #include "Menu/FeatureListRenderer.h"
 #include "Menu/Fonts.h"
 #include "Menu/HomePageRenderer.h"
@@ -48,6 +50,97 @@
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/ScreenshotFeature.h"
+#include "Features/Effects11/EffectManager.h"
+#include "Features/Effects11/SettingManager.h"
+
+namespace
+{
+	using MenuAction = CSMenuAPI::Action;
+	using MenuState = CSMenuAPI::State;
+	constexpr auto kMenuActionCount = static_cast<std::size_t>(MenuAction::Effects11) + 1;
+	CSMenuAPI::ControlRequests<kMenuActionCount> menuControls;
+
+	MenuState ToMenuState(bool active)
+	{
+		return active ? MenuState::Active : MenuState::Inactive;
+	}
+
+	MenuState ReadMenuAction(const Menu& menu, MenuAction action)
+	{
+		switch (action) {
+		case MenuAction::MainMenu:
+			return ToMenuState(menu.IsEnabled);
+		case MenuAction::Editor:
+			if (const auto* editor = EditorWindow::GetSingleton(); editor && globals::features::csEditor.loaded)
+				return ToMenuState(editor->open);
+			break;
+		case MenuAction::Overlay:
+			return ToMenuState(menu.overlayVisible);
+		case MenuAction::Effects:
+			if (const auto* cache = globals::shaderCache)
+				return ToMenuState(cache->IsEnabled());
+			break;
+		case MenuAction::Effects11:
+			if (globals::features::effects11.loaded && EffectManager::GetSingleton().IsPresetLoaded())
+				return ToMenuState(SettingManager::GetSingleton().GetValue<bool>("UseEffect", "GLOBAL"));
+			break;
+		case MenuAction::Effects11Editor:
+			break;
+		}
+		return MenuState::Unavailable;
+	}
+
+	void ApplyMenuAction(Menu& menu, MenuAction action, bool active)
+	{
+		const auto state = ReadMenuAction(menu, action);
+		if (state == MenuState::Unavailable || state == ToMenuState(active))
+			return;
+
+		switch (action) {
+		case MenuAction::MainMenu:
+			if (!active || !HomePageRenderer::ShouldShowFirstTimeSetup()) {
+				menu.IsEnabled = active;
+				if (active)
+					ImGui::GetIO().ClearInputKeys();
+			}
+			break;
+		case MenuAction::Editor:
+			if (!active) {
+				if (auto* editor = EditorWindow::GetSingleton(); editor && editor->IsInPreviewMode())
+					editor->ExitPreviewMode();
+				CSEditor::ToggleEditorWindow();
+			} else if (!HomePageRenderer::ShouldShowFirstTimeSetup()) {
+				CSEditor::ToggleEditorWindow();
+			}
+			break;
+		case MenuAction::Overlay:
+			menu.overlayVisible = active;
+			break;
+		case MenuAction::Effects:
+			globals::shaderCache->SetEnabled(active);
+			break;
+		case MenuAction::Effects11:
+			globals::features::effects11.ToggleEnabled();
+			break;
+		case MenuAction::Effects11Editor:
+			break;
+		}
+	}
+}
+
+extern "C" __declspec(dllexport) const CSMenuAPI::Interface* CS_GetMenuAPI(std::uint32_t revision)
+{
+	static constexpr CSMenuAPI::Interface api{
+		[](MenuAction action) { return menuControls.GetState(action); },
+		[](MenuAction action, bool active) { return menuControls.RequestActive(action, active); },
+		[](MenuAction action) { return menuControls.IsHotkeyEnabled(action); },
+		[](MenuAction action, bool enabled) { return menuControls.SetHotkeyEnabled(action, enabled); }
+	};
+	if (revision != CSMenuAPI::kRevision)
+		return nullptr;
+	menuControls.StartTracking();
+	return &api;
+}
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::PaletteColors,
@@ -1038,6 +1131,13 @@ static std::vector<InputCombo> DeriveCSEditorKey(const std::vector<InputCombo>& 
 
 void Menu::ProcessInputEventQueue()
 {
+	if (menuControls.IsTracking()) {
+		for (std::size_t index = 0; index < kMenuActionCount; ++index) {
+			if (const auto request = menuControls.TakeRequest(index); request != MenuState::Unavailable)
+				ApplyMenuAction(*this, static_cast<MenuAction>(index), request == MenuState::Active);
+		}
+	}
+
 	std::unique_lock<std::shared_mutex> mutex(_inputEventMutex);
 	ImGuiIO& io = ImGui::GetIO();
 	for (auto& event : _keyEventQueue) {
@@ -1077,6 +1177,7 @@ void Menu::ProcessInputEventQueue()
 				{
 					std::vector<InputCombo>& settingKey;
 					std::function<void()> action;
+					std::optional<MenuAction> managedAction{};
 				};
 				auto shaderCache = globals::shaderCache;
 				KeyAction keyActions[] = {
@@ -1086,12 +1187,12 @@ void Menu::ProcessInputEventQueue()
 							 if (IsEnabled)
 								 ImGui::GetIO().ClearInputKeys();  // Prevent toggle key from remaining "held" in ImGui after open.
 						 }
-					 } },
+					 }, MenuAction::MainMenu },
 					{ settings.SkipCompilationKey, [this, shaderCache]() { if (!ShouldSwallowInput() && shaderCache->IsCompiling()) shaderCache->backgroundCompilation = true; } },
-					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); } },
+					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); }, MenuAction::Effects },
 					{ settings.ShaderBlockPrevKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(); } },
 					{ settings.ShaderBlockNextKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(false); } },
-					{ settings.OverlayToggleKey, []() { Menu::GetSingleton()->overlayVisible = !Menu::GetSingleton()->overlayVisible; } },
+					{ settings.OverlayToggleKey, []() { Menu::GetSingleton()->overlayVisible = !Menu::GetSingleton()->overlayVisible; }, MenuAction::Overlay },
 					{ settings.CSEditorToggleKey, []() {
 						 auto* ew = EditorWindow::GetSingleton();
 						 if (!ew)
@@ -1105,7 +1206,7 @@ void Menu::ProcessInputEventQueue()
 						 } else {
 							 CSEditor::ToggleEditorWindow();
 						 }
-					 } },
+					 }, MenuAction::Editor },
 					{ settings.ScreenshotKey, []() {
 						 if (globals::features::screenshotFeature.loaded)
 							 globals::features::screenshotFeature.captureRequested = true;
@@ -1113,23 +1214,29 @@ void Menu::ProcessInputEventQueue()
 					{ settings.Effects11ToggleKey, []() {
 						 if (globals::features::effects11.loaded)
 							 globals::features::effects11.ToggleEnabled();
-					 } },
+					 }, MenuAction::Effects11 },
 				};
 				// RenderDoc's capture key is a single, unmodified key; only consider it on key-up.
 				if (!combosOnly && globals::features::renderDoc.HandleCaptureHotkey(key))
 					return true;
+				bool suppressedCombo = false;
 				for (const auto& ka : keyActions) {
 					const bool isCombo = ka.settingKey.size() > 1;
 					if (isCombo == combosOnly && InputCombo::MatchesKeyboardCombo(ka.settingKey, key)) {
+						if (ka.managedAction && !menuControls.IsHotkeyEnabled(*ka.managedAction)) {
+							suppressedCombo |= isCombo;
+							continue;
+						}
 						ka.action();
 						return true;
 					}
 				}
-				return false;
+				return suppressedCombo;  // Releasing a disabled chord must not fire the plain-key action.
 			};
 
-			// Hardcoded Shift+Enter toggle for the CS menu (always available)
-			if (event.IsDown() && key == VK_RETURN && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
+			// The fixed shortcut opens the same menu as the configured binding.
+			if (event.IsDown() && key == VK_RETURN && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+				menuControls.IsHotkeyEnabled(MenuAction::MainMenu)) {
 				if (!HomePageRenderer::ShouldShowFirstTimeSetup()) {
 					IsEnabled = !IsEnabled;
 					if (IsEnabled)
@@ -1213,7 +1320,7 @@ void Menu::ProcessInputEventQueue()
 				}
 				if (!handled) {
 					// Single-key hotkeys fire on key-up; combos already fired on key-down.
-					// If this key's key-down already fired a combo, suppress the single-key
+					// If this key's key-down already matched a combo, suppress the single-key
 					// binding so releasing the modifier first doesn't trigger it as well.
 					if (_comboFiredKeys.erase(key) == 0)
 						dispatchHotkeyActions(false);
@@ -1240,15 +1347,20 @@ void Menu::ProcessInputEventQueue()
 
 			// Don't forward hotkey events to ImGui when input is captured (prevents e.g. End key scrolling the feature list)
 			// SkipCompilationKey (ESC) is excluded — ESC must reach ImGui for menu/dialog close.
-			const std::vector<InputCombo>* hotkeys[] = {
-				&settings.ToggleKey, &settings.EffectToggleKey,
-				&settings.OverlayToggleKey, &settings.ShaderBlockPrevKey, &settings.ShaderBlockNextKey,
-				&settings.CSEditorToggleKey,
-				&settings.ScreenshotKey,
-				&settings.Effects11ToggleKey
+			const std::pair<const std::vector<InputCombo>*, std::optional<MenuAction>> hotkeys[] = {
+				{ &settings.ToggleKey, MenuAction::MainMenu },
+				{ &settings.EffectToggleKey, MenuAction::Effects },
+				{ &settings.OverlayToggleKey, MenuAction::Overlay },
+				{ &settings.ShaderBlockPrevKey, std::nullopt },
+				{ &settings.ShaderBlockNextKey, std::nullopt },
+				{ &settings.CSEditorToggleKey, MenuAction::Editor },
+				{ &settings.ScreenshotKey, std::nullopt },
+				{ &settings.Effects11ToggleKey, MenuAction::Effects11 },
 			};
-			bool isHotkey = ShouldSwallowInput() && std::any_of(std::begin(hotkeys), std::end(hotkeys),
-														[key](const auto* combo) { return InputCombo::MatchesKeyboardCombo(*combo, key); });
+			const bool isHotkey = ShouldSwallowInput() && std::ranges::any_of(hotkeys, [key](const auto& binding) {
+				const auto& [combo, action] = binding;
+				return (!action || menuControls.IsHotkeyEnabled(*action)) && InputCombo::MatchesKeyboardCombo(*combo, key);
+			});
 
 			// Always forward key-up events. Suppress key-down during active hotkeys,
 			// and during hotkey capture except setup close keys (Enter/Escape).
@@ -1275,6 +1387,10 @@ void Menu::ProcessInputEventQueue()
 		io.AddMouseWheelEvent(0.0f, wheelY);
 
 	_keyEventQueue.clear();
+	if (menuControls.IsTracking()) {
+		for (std::size_t index = 0; index < kMenuActionCount; ++index)
+			menuControls.Publish(index, ReadMenuAction(*this, static_cast<MenuAction>(index)));
+	}
 }
 
 void Menu::RecordDirectInputWheelDelta(std::int32_t delta)
