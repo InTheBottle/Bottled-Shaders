@@ -1,0 +1,23 @@
+// Box-filters a texture down to a kThumbSize square in one thumbnail slot, from the smallest mip that still covers it.
+
+#include "RadianceCascades/Voxel/Voxel.hlsli"
+
+Texture2D<float4> Source : register(t0);
+RWStructuredBuffer<uint> Thumbs : register(u0);
+
+static const uint kMaxTaps = 4;
+
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+	uint width, height, mips;
+	Source.GetDimensions(0, width, height, mips);
+	const uint fit = firstbithigh(max(min(width, height) / kThumbSize, 1u));
+	const uint mip = min(fit, mips - 1);
+	const uint2 size = max(uint2(width, height) >> mip, 1u);
+	const uint2 lo = dtid.xy * size / kThumbSize;
+	const uint2 taps = clamp((dtid.xy + 1) * size / kThumbSize - lo, 1u, kMaxTaps);
+	float4 sum = 0;
+	for (uint y = 0; y < taps.y; ++y)
+		for (uint x = 0; x < taps.x; ++x)
+			sum += Source.Load(int3(min(lo + uint2(x, y), size - 1), mip));
+	Thumbs[TextureSlot * kThumbSize * kThumbSize + dtid.y * kThumbSize + dtid.x] = PackRGBA8(sum / (float)(taps.x * taps.y));
+}

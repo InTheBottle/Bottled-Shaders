@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/RadianceCascades/VoxelScene.h"
 
 #include <optional>
 
@@ -21,6 +22,7 @@ struct RadianceCascades : public Feature
 				"Per-pixel ray-traced ambient occlusion (CORTAO)",
 				"Distant light from Skylighting's probes outdoors",
 				"Sparse world-space probes indoors",
+				"Off-screen light traced through a voxel scene of the loaded world",
 			}
 		};
 	}
@@ -53,7 +55,7 @@ struct RadianceCascades : public Feature
 	/// World probe layers lit this frame; a layer that did not run has null views.
 	struct ProbeSources
 	{
-		ID3D11ShaderResourceView* interiorFaces[6] = {};  ///< World cache clipmap faces +X -X +Y -Y +Z -Z, toroidal, rgb radiance times validity.
+		ID3D11ShaderResourceView* interiorFaces[6] = {};   ///< World cache clipmap faces +X -X +Y -Y +Z -Z, toroidal, rgb radiance times validity.
 		ID3D11ShaderResourceView* interiorInfo = nullptr;  ///< Per probe: face reaches, validity and relocation (PackProbeState).
 		float interiorStrength = 1.0f;
 		ID3D11ShaderResourceView* farLayer = nullptr;  ///< Exterior far layer, six faces stacked along z.
@@ -133,6 +135,7 @@ struct RadianceCascades : public Feature
 		float InteriorAmbient = 0.25f;       ///< Share of the game's ambient left indoors under ReplaceAmbient.
 		float ExteriorAmbient = 1.0f;        ///< Share of the game's ambient left outdoors under ReplaceAmbient; FarSky returns the sky through the far layer.
 		float MultiBounce = 0.5f;            ///< Share of last frame's indirect light that bounces again.
+		bool VoxelGI = true;                 ///< Off-screen light traced through the voxel scene in place of the far and interior layers.
 		float E11AOScale = 0.25f;
 		float E11ILScale = 0.25f;
 	} settings;
@@ -204,7 +207,8 @@ private:
 		uint MeasureAlbedo;
 		float TerrainHeightRange[2];
 		float InteriorReach;
-		float _padReach[3];
+		uint VoxelEnabled;
+		float _padReach[2];
 		int AlbedoOrigin[2];
 		int AlbedoPrevOrigin[2];
 	};
@@ -351,4 +355,8 @@ private:
 	bool interiorNeedsReset = true;
 	uint outputSize[2] = { 0, 0 };
 	uint cascadeTexSize[2] = { 0, 0 };
+
+	VoxelScene voxelScene;
+	int voxelDebugMode = 0;
+	bool voxelDebugBehind = false;
 };

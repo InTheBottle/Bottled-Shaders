@@ -10,6 +10,7 @@
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "Globals.h"
+#include "Menu.h"
 #include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
@@ -41,6 +42,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorAmbient,
 	ExteriorAmbient,
 	MultiBounce,
+	VoxelGI,
 	InteriorLayer,
 	InteriorStrength,
 	InteriorBlend,
@@ -315,6 +317,11 @@ void RadianceCascades::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("traced_ambient_tooltip"), "Dims the game's ambient by how much of the sky and surroundings each surface can see, in place of plain AO. Follows IBL or the directional ambient, and Skylighting. 0 turns it off."));
 
+	ImGui::SeparatorText(T(TKEY("voxel_gi_section"), "Voxel Scene"));
+	ImGui::Checkbox(T(TKEY("voxel_gi"), "Voxel GI"), &settings.VoxelGI);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("voxel_gi_tooltip"), "Light from off screen is traced through a voxel copy of the loaded world, lit by the sun, sky, lamps and glowing surfaces, in place of the far and interior layers. The voxels cover the loaded cells and, further out, the worldspace's LOD."));
+
 	ImGui::SeparatorText(T(TKEY("far_layer"), "Far Layer"));
 	ImGui::Checkbox(T(TKEY("far_enabled"), "Outdoor Far Layer"), &settings.FarLayer);
 	if (auto _tt = Util::HoverTooltipWrapper())
@@ -389,6 +396,21 @@ void RadianceCascades::DrawDebugSection()
 	BUFFER_VIEWER_NODE(texRadiance, debugRescale)
 	BUFFER_VIEWER_NODE(texCascade[0], debugRescale)
 	BUFFER_VIEWER_NODE(texCascade[1], debugRescale)
+
+	ImGui::SeparatorText(T(TKEY("voxel_scene"), "Voxel Scene"));
+	if (settings.VoxelGI) {
+		ImGui::Text("%s", voxelScene.Active() ? T(TKEY("voxel_active"), "Voxel GI: tracing") : T(TKEY("voxel_waiting"), "Voxel GI: building"));
+		const auto& stats = voxelScene.GetStats();
+		ImGui::Text(T(TKEY("voxel_stats"), "Meshes: %zu (%zu LOD), pending jobs: %zu, textures: %zu"), stats.meshes, stats.lodMeshes, stats.jobs, stats.textures);
+		ImGui::Text(T(TKEY("voxel_batch"), "This frame: %zu meshes, %zu triangles"), stats.items, stats.triangles);
+		ImGui::Text(T(TKEY("voxel_stamps"), "This frame: %zu stamped instances, %zu cells"), stats.stamps, stats.entries);
+		ImGui::Text(T(TKEY("voxel_models"), "Models: %zu cached, %zu building, %zu pool cells"), stats.models, stats.modelsPending, stats.poolEntries);
+		ImGui::Text(T(TKEY("voxel_emitters"), "Emitters: %zu"), stats.emitters);
+		const char* modes[] = { T(TKEY("voxel_mode_albedo"), "Albedo"), T(TKEY("voxel_mode_levels"), "Levels"), T(TKEY("voxel_mode_emissive"), "Emissive"), T(TKEY("voxel_mode_faces"), "Facing"), T(TKEY("voxel_mode_lit"), "Lit") };
+		ImGui::Combo(T(TKEY("voxel_debug_mode"), "View"), &voxelDebugMode, modes, IM_ARRAYSIZE(modes));
+		ImGui::Checkbox(T(TKEY("voxel_debug_behind"), "Look Behind"), &voxelDebugBehind);
+		BUFFER_VIEWER_NODE_TITLE(voxelScene.GetDebugTexture(), T(TKEY("voxel_debug_view"), "Voxel View"), debugRescale * 2.0f)
+	}
 }
 
 void RadianceCascades::SetupResources()
@@ -472,6 +494,7 @@ void RadianceCascades::SetupResources()
 
 	SetupFarResources();
 	SetupInteriorResources();
+	voxelScene.SetupResources();
 	CompileShaders();
 }
 
@@ -897,6 +920,7 @@ void RadianceCascades::CompileShaders()
 		logger::warn("[RadianceCascades] An albedo map shader failed to compile; off-screen bounce uses the Bounce Albedo setting.");
 	if (!ShadersReady())
 		logger::warn("[RadianceCascades] A near layer shader failed to compile; the feature stays inactive.");
+	voxelScene.CompileShaders();
 }
 
 void RadianceCascades::BuildRadianceMips()
@@ -962,6 +986,8 @@ void RadianceCascades::Draw()
 		saoBlur->enableSAO = LightsScene() && !globals::state->isMapMenuOpen ? false : *gameSAO;
 	}
 
+	if (!settings.VoxelGI || !settings.Enabled)
+		voxelScene.Reset();
 	if (!settings.Enabled || !ShadersReady() || globals::state->isMapMenuOpen) {
 		hasHistory = false;
 		ambientHasHistory = false;
@@ -1094,6 +1120,15 @@ void RadianceCascades::Draw()
 	cb.EnvFlags = envFlags;
 	ID3D11ShaderResourceView* iblSRVs[2] = { envIBL ? ibl.envIBLTexture->srv.get() : nullptr, envIBL ? ibl.skyIBLTexture->srv.get() : nullptr };
 	ID3D11ShaderResourceView* nullPair[2] = {};
+
+	if (settings.VoxelGI) {
+		voxelScene.SetAmbientScale(cb.AmbientBounce);
+		voxelScene.Update();
+		if (globals::menu->IsOpen())
+			voxelScene.DrawDebugView(static_cast<uint>(voxelDebugMode), voxelDebugBehind);
+	}
+	const bool voxelActive = settings.VoxelGI && voxelScene.Active();
+	cb.VoxelEnabled = voxelActive ? 1u : 0u;
 
 	ID3D11Buffer* cbs[] = { passCB->CB() };
 	ID3D11SamplerState* samplers[] = { pointSampler.get(), linearSampler.get(), wrapSampler.get() };
@@ -1254,6 +1289,12 @@ void RadianceCascades::Draw()
 				srvs[19] = skylighting.texZenithOcclusion ? skylighting.texZenithOcclusion->srv.get() : nullptr;
 			if (!top)
 				srvs[20] = texCascadeShare[write ^ 1]->srv.get();
+			if (voxelActive && c == 0) {
+				srvs[15] = voxelScene.GetGeometrySRV();
+				srvs[16] = voxelScene.GetRadianceSRV();
+				ID3D11Buffer* voxelCB = voxelScene.GetCB();
+				context->CSSetConstantBuffers(0, 1, &voxelCB);
+			}
 			ID3D11UnorderedAccessView* uavs[] = { texCascade[write]->uav.get(), texCascadeMoment[write]->uav.get(), ambientActive ? texCascadeEnv[write]->uav.get() : nullptr,
 				nullptr, texCascadeShare[write]->uav.get() };
 			context->CSSetShaderResources(0, 21, srvs);
@@ -1268,6 +1309,8 @@ void RadianceCascades::Draw()
 		}
 		context->CSSetShaderResources(61, 1, nullPair);
 		context->CSSetShaderResources(76, 2, nullPair);
+		ID3D11Buffer* nullCB = nullptr;
+		context->CSSetConstantBuffers(0, 1, &nullCB);
 		globals::profiler->EndPass();
 	}
 

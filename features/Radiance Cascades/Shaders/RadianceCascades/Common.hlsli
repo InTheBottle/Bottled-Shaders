@@ -64,7 +64,8 @@ cbuffer RCPerPass : register(b1)
 	float2 TerrainHeightRange;  // world z of heightmap values 0 and 1
 
 	float InteriorReach;  // indoors, distance past which the screen trace leaves light to the interior probes; 0 = no limit
-	float3 _padReach;
+	uint VoxelEnabled;  // 1 when off-screen light is traced through the voxel scene (VoxelCB at b0, t15-t16)
+	float2 _padReach;
 
 	int2 AlbedoOrigin;      // world cell of the albedo map's lowest corner this frame
 	int2 AlbedoPrevOrigin;  // the same last frame; texels now holding another cell start over
