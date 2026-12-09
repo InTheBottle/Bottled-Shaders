@@ -1262,6 +1262,10 @@ void RadianceCascades::Draw()
 			unbind();
 			write ^= 1;
 		}
+		if (settings.CascadeCount > 1) {
+			probeSources.cascade1 = texCascade[write]->srv.get();
+			probeSources.cascade1Share = texCascadeShare[write]->srv.get();
+		}
 		context->CSSetShaderResources(61, 1, nullPair);
 		context->CSSetShaderResources(76, 2, nullPair);
 		globals::profiler->EndPass();

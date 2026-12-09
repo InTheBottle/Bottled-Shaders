@@ -342,7 +342,9 @@ void RadianceReflections::Draw()
 	// RC's resolved GI lights rough surfaces: stable, because RC's screen cascades and temporal resolve
 	// carry it, where the world probes alone drift as their surface cache ages out of view.
 	ID3D11ShaderResourceView* rcLight = settings.WorldProbes && rc.loaded ? rc.GetCompositeSRV() : nullptr;
-	cb.ProbeFlags = (probes.interiorInfo ? 1u : 0u) | (probes.farLayer && probes.farSky > 0.0f ? 2u : 0u) | (rcLight ? 4u : 0u);
+	ID3D11ShaderResourceView* rcCascade = rcLight && rc.settings.Strength > 0.0f ? probes.cascade1 : nullptr;
+	cb.RcStrength = rc.settings.Strength;
+	cb.ProbeFlags = (probes.interiorInfo ? 1u : 0u) | (probes.farLayer && probes.farSky > 0.0f ? 2u : 0u) | (rcLight ? 4u : 0u) | (rcCascade ? 8u : 0u);
 	std::copy(std::begin(probes.farDims), std::end(probes.farDims), cb.FarDims);
 	cb.FarSky = probes.farSky;
 	cb.InteriorStrength = probes.interiorStrength;
@@ -360,10 +362,10 @@ void RadianceReflections::Draw()
 	context->CSSetConstantBuffers(5, 2, sharedBuffers);
 	context->CSSetSamplers(0, 3, samplers);
 
-	ID3D11ShaderResourceView* nullSRVs[14] = {};
+	ID3D11ShaderResourceView* nullSRVs[16] = {};
 	ID3D11UnorderedAccessView* nullUAVs[5] = {};
 	auto unbind = [&]() {
-		context->CSSetShaderResources(0, 14, nullSRVs);
+		context->CSSetShaderResources(0, 16, nullSRVs);
 		context->CSSetUnorderedAccessViews(0, 5, nullUAVs, nullptr);
 	};
 
@@ -417,7 +419,7 @@ void RadianceReflections::Draw()
 			depth->srv.get(), texNormalRough->srv.get(), texRadiance->srv.get(), texRay->srv.get(),
 			probes.interiorFaces[0], probes.interiorFaces[1], probes.interiorFaces[2],
 			probes.interiorFaces[3], probes.interiorFaces[4], probes.interiorFaces[5],
-			probes.interiorInfo, probes.farLayer, rcLight, texRayInfo->srv.get()
+			probes.interiorInfo, probes.farLayer, rcLight, texRayInfo->srv.get(), rcCascade, rcCascade ? probes.cascade1Share : nullptr
 		};
 		ID3D11UnorderedAccessView* uavs[] = { texReflection->uav.get(), texHitDist->uav.get() };
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
