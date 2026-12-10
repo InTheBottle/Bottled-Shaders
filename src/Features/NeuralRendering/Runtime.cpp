@@ -517,6 +517,7 @@ namespace NeuralRenderingNGX
 
 	bool Runtime::Execute(ID3D12GraphicsCommandList* commandList,
 		ID3D12Resource* color, ID3D12Resource* depth, ID3D12Resource* motionVectors, ID3D12Resource* output,
+		ID3D12Resource* controlMask,
 		std::uint32_t colorWidth, std::uint32_t colorHeight,
 		std::uint32_t guideWidth, std::uint32_t guideHeight,
 		std::uint32_t outputWidth, std::uint32_t outputHeight,
@@ -534,7 +535,8 @@ namespace NeuralRenderingNGX
 			return false;
 
 		// EnsureResources() drains the queue before a raster change releases the feature handle.
-		const bool dimensionsChanged = featureOutputWidth_ != outputWidth || featureOutputHeight_ != outputHeight;
+		const bool dimensionsChanged = featureOutputWidth_ != outputWidth || featureOutputHeight_ != outputHeight ||
+		                               featureNetwork_ != tuning.network;
 		if (featureHandle_ && dimensionsChanged) {
 			release(static_cast<NVSDK_NGX_Handle*>(featureHandle_));
 			featureHandle_ = nullptr;
@@ -550,7 +552,7 @@ namespace NeuralRenderingNGX
 
 			// The render preset is creation-time state. Initial tuning is also supplied for compatibility
 			// with the private Feature 18 interface; evaluation writes below are the live tuning path.
-			parameters->Set("DLSSNR.Hint.Render.Preset", 0u);
+			parameters->Set("DLSSNR.Hint.Render.Preset", tuning.network);
 			parameters->Set("DLSSNR.Intensity", tuning.intensity);
 			parameters->Set("DLSSNR.Style", tuning.style);
 			parameters->Set("DLSSNR.LocalToneStrength", tuning.localToneStrength);
@@ -568,6 +570,7 @@ namespace NeuralRenderingNGX
 			featureHandle_ = handle;
 			featureOutputWidth_ = outputWidth;
 			featureOutputHeight_ = outputHeight;
+			featureNetwork_ = tuning.network;
 			reset = true;
 		}
 
@@ -599,6 +602,15 @@ namespace NeuralRenderingNGX
 		parameters->Set("DLSSNR.OutputSubrectBaseY", 0u);
 		parameters->Set("DLSSNR.OutputSubrectWidth", colorWidth);
 		parameters->Set("DLSSNR.OutputSubrectHeight", colorHeight);
+		// Per-pixel controls cover the output region (TRP's contract). Without one the cleared block leaves
+		// the mask unbound.
+		if (controlMask) {
+			parameters->Set("DLSSNR.ControlMask", controlMask);
+			parameters->Set("DLSSNR.ControlMaskSubrectBaseX", 0u);
+			parameters->Set("DLSSNR.ControlMaskSubrectBaseY", 0u);
+			parameters->Set("DLSSNR.ControlMaskSubrectWidth", colorWidth);
+			parameters->Set("DLSSNR.ControlMaskSubrectHeight", colorHeight);
+		}
 		parameters->Set("DLSSNR.MVecScaleX", motionVectorScaleX);
 		parameters->Set("DLSSNR.MVecScaleY", motionVectorScaleY);
 		parameters->Set("DLSSNR.DepthInverted", depthInverted ? 1u : 0u);
@@ -761,6 +773,7 @@ namespace NeuralRenderingNGX
 		}
 		featureHandle_ = nullptr;
 		featureOutputWidth_ = featureOutputHeight_ = 0;
+		featureNetwork_ = 0;
 		successfulFrames_ = 0;
 	}
 

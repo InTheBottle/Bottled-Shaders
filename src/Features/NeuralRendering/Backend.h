@@ -39,6 +39,12 @@ public:
 	 */
 	struct FrameInputs
 	{
+		/// Category slots: seven materials, then the Everything Else, Player, NPC and Creature object groups
+		/// (NeuralRendering::MaterialCategory order).
+		static constexpr std::size_t kCategoryCount = 11;
+		/// Slots below this are materials; a pixel's group slot multiplies its material slot.
+		static constexpr std::size_t kMaterialCount = 7;
+
 		ID3D11Resource* colorIn = nullptr;                          ///< Scene colour to enhance.
 		ID3D11Resource* colorOut = nullptr;                         ///< Distinct destination for the result.
 		ID3D11Resource* depth = nullptr;                            ///< Game depth buffer.
@@ -60,9 +66,10 @@ public:
 		/// Guide projection jitter relative to color, in guide texels. Zero when both share the same jitter.
 		float guideJitterOffsetX = 0.0f;
 		float guideJitterOffsetY = 0.0f;
-		/// Model raster relative to the colour active region, per axis (0.25..1).
+		/// Model raster relative to the colour active region, per axis (NeuralRenderingModelScale).
 		/// Below one the model runs on a downsampled proxy and only its bounded
-		/// edit returns to the full-resolution frame.
+		/// edit returns to the full-resolution frame; above one it runs on an enlarged
+		/// proxy and the edit is read back at the frame's resolution.
 		float resolutionScaleX = 1.0f;
 		float resolutionScaleY = 1.0f;
 		/// How @c colorIn is encoded: 0 = linear open-ended HDR scene colour, 1 = finished
@@ -81,6 +88,9 @@ public:
 		/// The colour and guides are one held frame re-evaluated every frame (Frame Hold): the
 		/// model gets zero motion and alternating-frame skips are off.
 		bool staticMotion = false;
+		/// colorIn may change resource between frames without changing image; see
+		/// NeuralRendering::Options::continuousColorSource.
+		bool continuousColorSource = false;
 		float intensity = 0.8f;
 		float colorStrength = 1.0f;
 		/// Overall weight of the model's edit (0..2); one applies it exactly.
@@ -97,15 +107,22 @@ public:
 		float maxRatio = 2.0f;
 		/// Whether maxRatio is applied at all; see NeuralRendering::Options::ratioGuardEnabled.
 		bool ratioGuardEnabled = false;
-		std::array<float, 7> categoryColorStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		std::array<float, 7> categoryTransferStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, kCategoryCount> categoryColorStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, kCategoryCount> categoryTransferStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 		/// Per-category multipliers on Broad and Detail Luminosity (see
 		/// NeuralRendering::CategoryStrengths::broadLuminosity).
-		std::array<float, 7> categoryBroadLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		std::array<float, 7> categoryDetailLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		/// Per-category hue guard (see ColorTransfer.hlsli, ResolveNeuralColor). Indexed by
-		/// NeuralRendering::MaterialCategory; only Hair (index 2) defaults on.
-		std::array<bool, 7> categoryHueGuard{ false, false, true, false, false, false, false };
+		std::array<float, kCategoryCount> categoryBroadLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, kCategoryCount> categoryDetailLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		/// Per-category hue guard (see ColorTransfer.hlsli, ResolveNeuralColor); a grouped pixel is guarded
+		/// when its material or its group is. Indexed by NeuralRendering::MaterialCategory; only Hair
+		/// (index 2) defaults on.
+		std::array<bool, kCategoryCount> categoryHueGuard{ false, false, true, false, false, false, false, false, false, false, false };
+		/// Per-category multipliers on localToneStrength and localStructureStrength applied inside the model
+		/// (material times group, like the strengths above). While any differs from one the model reads a
+		/// per-pixel DLSSNR.ControlMask built from them, and the automatic skin mask is off: the mask
+		/// carries Skin Structure Strength on the Skin category instead.
+		std::array<float, kCategoryCount> categoryLocalTone{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, kCategoryCount> categoryLocalStructure{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 		/// Experimental, off by default: fade the edit across depth silhouettes when
 		/// the model runs below the colour resolution; no effect at native scale.
 		bool depthAwareResolve = false;
@@ -116,6 +133,9 @@ public:
 		float localStructureStrength = 1.0f;
 		float skinStructureStrength = -1.0f;
 		std::uint32_t style = 3;
+		/// Model network: 0 the runtime's smaller, faster model, 1 the older one. Changing it rebuilds the
+		/// model.
+		std::uint32_t network = 0;
 		std::uint32_t outputWidth = 0;   ///< Separate-upscaling output width; zero for ordinary Evaluate().
 		std::uint32_t outputHeight = 0;  ///< Separate-upscaling output height.
 		std::uint32_t superResolutionQualityMode = 1;

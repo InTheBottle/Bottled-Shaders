@@ -1,10 +1,12 @@
 // Interop and runtime plumbing derived in part from YtzyFvra/skyrim-community-shaders
 // (feature/dlssnr-vr), GPL-3.0-or-later. Model-resolution scaling follows xenmods/DLSSNR-Cost-Scaler
-// (MIT, see Shaders/NeuralRendering/DLSSNR-Cost-Scaler.MIT.LICENSE).
+// (MIT, see Shaders/NeuralRendering/DLSSNR-Cost-Scaler.MIT.LICENSE). Model scales above one, the
+// network choice and the per-category control mask follow theosw/theosrenderpipeline (TRP, GPL-3.0).
 
 #include "Backend.h"
 
 #include "D3D12Interop.h"
+#include "ModelScale.h"
 #include "Runtime.h"
 
 #include "Globals.h"
@@ -43,10 +45,12 @@ namespace
 		std::uint32_t hueGuardMask = 0;       ///< Bit i set: category i (NeuralRendering::MaterialCategory) hue-guards its chroma change.
 		float guideJitterOffset[2]{};         ///< Projection offset of the guide rasters relative to the colour raster, in guide texels.
 		std::uint32_t colorDomain = 0;        ///< NeuralRendering::ColorDomain: how the colour input is encoded.
-		float categoryColorStrengths[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		float categoryTransferStrengths[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		float categoryBroadLuminosity[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		float categoryDetailLuminosity[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		/// Per-slot strengths: seven materials, then the object groups (FrameInputs::kCategoryCount), padded
+		/// to three float4s.
+		float categoryColorStrengths[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		float categoryTransferStrengths[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		float categoryBroadLuminosity[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		float categoryDetailLuminosity[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 		// Display transform of the scene-linear proxy (ColorTransfer.hlsli, MakeNeuralDisplayTransform).
 		float displayParam[4]{};                              ///< x vanilla grading on/off, y ISHDR Param.y, z ISHDR Param.z.
 		float displayCinematic[4]{ 1.0f, 0.0f, 1.0f, 1.0f };  ///< ISHDR Cinematic.
@@ -65,8 +69,15 @@ namespace
 		float bandParams[4]{ 1.0f, 8.0f, 0.0f, 0.0f };
 		/// xy: preceding guide raster's absolute jitter in guide texels; zw: spare.
 		float previousGuideJitter[4]{};
+		/// Per-slot multipliers on the model's local tone and structure (BuildControlMaskCS).
+		float categoryLocalTone[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		float categoryLocalStructure[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		/// Control mask base values: x intensity, y local tone, z local structure, w Skin structure
+		/// (negative: Skin uses z).
+		float controlMaskParams[4]{ 1.0f, 1.0f, 1.0f, -1.0f };
 	};
-	static_assert(sizeof(TransferParams) == 320);
+	static_assert(sizeof(TransferParams) == 496);
+	static_assert(NeuralRenderingBackend::FrameInputs::kCategoryCount <= std::size(TransferParams{}.categoryColorStrengths));
 
 	/// kNeuralDebug* in ColorTransfer.hlsli; keep the two in sync.
 	constexpr std::uint32_t kDebugFlagGuardClamp = 1u << 0;
@@ -82,9 +93,11 @@ namespace
 	/// Frames the staged readback trails the GPU by, so a Map never waits on it.
 	constexpr std::size_t kDebugReadbackFrames = 3;
 
-	constexpr float kMinimumResolutionScale = 0.25f;
-	/// Native resolution is the maximum model scale.
-	constexpr float kMaximumResolutionScale = 1.0f;
+	constexpr float kMinimumResolutionScale = NeuralRenderingModelScale::kMinimum;
+	/// Above native the scene is enlarged for the model; see NeuralRenderingModelScale::kMaximum.
+	constexpr float kMaximumResolutionScale = NeuralRenderingModelScale::kMaximum;
+	/// Largest 2D texture extent D3D11 and D3D12 allocate, which bounds an enlarged model raster.
+	constexpr std::uint32_t kMaximumModelExtent = 16384;
 	/// Feature 18 is not created below this per-axis extent.
 	constexpr std::uint32_t kMinimumModelExtent = 64;
 	/// Stable frames required before rebuilding the model raster; avoids draining the queue on each slider
@@ -94,8 +107,8 @@ namespace
 	constexpr float kNeuralRatioGuardDisabledValue = 1.0e6f;
 
 	/**
-	 * @brief Scaled model extent, rounded to even texels and floored at kMinimumModelExtent. Scale one
-	 * preserves the active extent.
+	 * @brief Scaled model extent, rounded to even texels and kept within kMinimumModelExtent and
+	 * kMaximumModelExtent. Scale one preserves the active extent.
 	 */
 	std::uint32_t ScaledExtent(std::uint32_t active, float scale)
 	{
@@ -103,7 +116,7 @@ namespace
 		if (std::abs(scale - 1.0f) < 0.005f)
 			return active;
 		const auto scaled = static_cast<std::uint32_t>(std::lround(static_cast<double>(active) * scale)) & ~1u;
-		return std::max(scaled, kMinimumModelExtent);
+		return std::clamp(scaled, kMinimumModelExtent, kMaximumModelExtent);
 	}
 
 	constexpr const wchar_t* kEncodeColorPath = L"Data\\Shaders\\NeuralRendering\\EncodeColorCS.hlsl";
@@ -115,6 +128,9 @@ namespace
 	constexpr const wchar_t* kApplyResidualPath = L"Data\\Shaders\\NeuralRendering\\ApplyResidualCS.hlsl";
 	constexpr const wchar_t* kCaptureTemporalGuidesPath = L"Data\\Shaders\\NeuralRendering\\CaptureTemporalGuidesCS.hlsl";
 	constexpr const wchar_t* kComposeMotionPath = L"Data\\Shaders\\NeuralRendering\\ComposeMotionCS.hlsl";
+	constexpr const wchar_t* kBuildControlMaskPath = L"Data\\Shaders\\NeuralRendering\\BuildControlMaskCS.hlsl";
+	/// DLSSNR.ControlMask format: intensity, local tone and local structure in RGB, A one.
+	constexpr DXGI_FORMAT kControlMaskFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
 
 	bool GetTextureDesc(ID3D11Resource* resource, D3D11_TEXTURE2D_DESC& desc)
 	{
@@ -166,6 +182,9 @@ struct NeuralRenderingBackend::State
 	NeuralRenderingNGX::SharedTexture residualInput;
 	NeuralRenderingNGX::SharedTexture residualOutput;
 	NeuralRenderingNGX::SharedTexture residualExposure;
+	/// Per-pixel model controls at the model raster; allocated the first time a category asks for them and
+	/// kept until the model raster is rebuilt.
+	NeuralRenderingNGX::SharedTexture controlMask;
 
 	winrt::com_ptr<ID3D11ComputeShader> encodeColorCS;
 	winrt::com_ptr<ID3D11ComputeShader> decodeColorCS;
@@ -177,6 +196,7 @@ struct NeuralRenderingBackend::State
 	winrt::com_ptr<ID3D11ComputeShader> filterToneDataVerticalCS;
 	winrt::com_ptr<ID3D11ComputeShader> captureTemporalGuidesCS;
 	winrt::com_ptr<ID3D11ComputeShader> composeMotionCS;
+	winrt::com_ptr<ID3D11ComputeShader> buildControlMaskCS;
 	winrt::com_ptr<ID3D11Buffer> transferParamsCB;
 	/// Linear clamp sampler for the jitter-compensating resample in both colour passes.
 	winrt::com_ptr<ID3D11SamplerState> linearClampSampler;
@@ -190,6 +210,7 @@ struct NeuralRenderingBackend::State
 	bool filterToneDataVerticalAttempted = false;
 	bool captureTemporalGuidesAttempted = false;
 	bool composeMotionAttempted = false;
+	bool buildControlMaskAttempted = false;
 	winrt::com_ptr<ID3D11Texture2D> temporalGuides;
 	winrt::com_ptr<ID3D11ShaderResourceView> temporalGuidesSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> temporalGuidesUAV;
@@ -266,6 +287,10 @@ struct NeuralRenderingBackend::State
 	std::uint32_t lastGuideHeight = 0;
 	std::uint32_t lastModelWidth = 0;
 	std::uint32_t lastModelHeight = 0;
+	/// Network the model was last created with; see Run.
+	std::uint32_t lastNetwork = 0;
+	/// Whether the last evaluation read the control mask; a change resets history (see Run).
+	bool lastControlMaskActive = false;
 
 	/// Model raster the caller most recently asked for and how many consecutive
 	/// frames it has been asked for; see SettleModelRaster.
@@ -400,8 +425,13 @@ struct NeuralRenderingBackend::State
 			return false;
 
 		constexpr UINT sharedFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		const auto colorDesc = MakeSharedDesc(colorSource, colorSource.Format, sharedFlags, modelWidth, modelHeight);
-		const auto outputDesc = MakeSharedDesc(colorSource, colorSource.Format, sharedFlags, modelWidth, modelHeight);
+		// Fixed format, not the source's: the shared pair is only reached through EncodeColorCS /
+		// DecodeColorCS views and NGX, and Finished Image's source alternates between the framebuffer
+		// and an imagespace temp target of a different format whenever a post-tonemap effect runs.
+		// Following the source turned each switch into a GPU drain and NGX feature rebuild (a hitch).
+		constexpr DXGI_FORMAT sharedColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		const auto colorDesc = MakeSharedDesc(colorSource, sharedColorFormat, sharedFlags, modelWidth, modelHeight);
+		const auto outputDesc = MakeSharedDesc(colorSource, sharedColorFormat, sharedFlags, modelWidth, modelHeight);
 		const auto depthDesc = MakeSharedDesc(depthSource, DXGI_FORMAT_R32_FLOAT, sharedFlags,
 			inputs.guideWidth, inputs.guideHeight);
 		const auto motionDesc = MakeSharedDesc(motionSource, motionSource.Format, sharedFlags,
@@ -422,6 +452,7 @@ struct NeuralRenderingBackend::State
 		depth = {};
 		motionVectors = {};
 		output = {};
+		controlMask = {};
 		outputSRV = nullptr;
 		colorSRV = nullptr;
 
@@ -445,10 +476,27 @@ struct NeuralRenderingBackend::State
 		Util::SetResourceName(colorSRV.get(), "NeuralRendering::Color SRV");
 
 		resetPending = true;
-		logger::info("[NeuralRendering] Shared resources allocated model={}x{} (active {}x{}) depth={}x{} motion={}x{}",
+		logger::info("[NeuralRendering] Shared resources allocated model={}x{} (active {}x{}) depth={}x{} motion={}x{} "
+					 "sourceFormats color={} depth={} motion={}",
 			colorDesc.Width, colorDesc.Height, inputs.width, inputs.height,
-			depthDesc.Width, depthDesc.Height, motionDesc.Width, motionDesc.Height);
+			depthDesc.Width, depthDesc.Height, motionDesc.Width, motionDesc.Height,
+			static_cast<int>(colorSource.Format), static_cast<int>(depthSource.Format), static_cast<int>(motionSource.Format));
 		return true;
+	}
+
+	/** @brief Allocate the control mask at the model raster (the output's extent) on first use. */
+	bool EnsureControlMask()
+	{
+		const auto desc = MakeSharedDesc(output.desc, kControlMaskFormat,
+			D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, output.desc.Width, output.desc.Height);
+		if (Matches(controlMask, desc))
+			return true;
+		// EnsureResources drops the mask with every other model-raster resource, so a mismatch here is
+		// only a first allocation; drain anyway in case D3D12 still holds the old one.
+		if (controlMask.resource11 && !interop.WaitForIdle())
+			return false;
+		controlMask = {};
+		return interop.CreateSharedTexture(desc, controlMask, "NeuralRendering::ControlMask");
 	}
 
 	/** @brief Allocate the signed carrier, its private-SR output, and fixed unit exposure. */
@@ -866,6 +914,8 @@ struct NeuralRenderingBackend::State
 		                    std::ranges::all_of(inputs.categoryTransferStrengths, [](float value) { return std::isfinite(value); }) &&
 		                    std::ranges::all_of(inputs.categoryBroadLuminosity, [](float value) { return std::isfinite(value); }) &&
 		                    std::ranges::all_of(inputs.categoryDetailLuminosity, [](float value) { return std::isfinite(value); }) &&
+		                    std::ranges::all_of(inputs.categoryLocalTone, [](float value) { return std::isfinite(value); }) &&
+		                    std::ranges::all_of(inputs.categoryLocalStructure, [](float value) { return std::isfinite(value); }) &&
 		                    std::ranges::all_of(inputs.display.param, [](float value) { return std::isfinite(value); }) &&
 		                    std::ranges::all_of(inputs.display.cinematic, [](float value) { return std::isfinite(value); }) &&
 		                    std::ranges::all_of(inputs.display.tint, [](float value) { return std::isfinite(value); }) &&
@@ -887,11 +937,12 @@ struct NeuralRenderingBackend::State
 	 * @brief Encode color and guides and submit Feature 18; failures latch. The caller decodes the result.
 	 *
 	 * @param bridgedSkip Compose the skipped frame's motion with the current field.
+	 * @param useControlMask Build and bind the per-category control mask (see FrameInputs::categoryLocalTone).
 	 */
 	bool EvaluateModel(const FrameInputs& inputs, ID3D11DeviceContext* context,
 		ID3D11ComputeShader* encodeShader, ID3D11ComputeShader* guideShader, ID3D11ShaderResourceView* colorInView,
 		std::uint32_t modelWidth, std::uint32_t modelHeight, std::uint32_t guideWidth, std::uint32_t guideHeight,
-		bool bridgedSkip)
+		bool bridgedSkip, bool useControlMask)
 	{
 		// Encode onto the unjittered model grid; decode maps the edit back to the source raster. Adaptation
 		// inputs may be null.
@@ -922,38 +973,53 @@ struct NeuralRenderingBackend::State
 		tuning.localStructureStrength = inputs.localStructureStrength;
 		tuning.skinStructureStrength = inputs.skinStructureStrength;
 		tuning.style = inputs.style;
+		tuning.network = inputs.network;
 		tuning.useAutoMask = inputs.automaticMask;
 		tuning.uiCorrection = false;  // Neural Rendering never runs after the UI composite.
+		if (useControlMask) {
+			// The runtime multiplies the mask by these; the mask already holds the absolute values, and Skin
+			// Structure Strength rides on the Skin category in place of the automatic skin mask.
+			DispatchTransfer(context, buildControlMaskCS.get(), { inputs.materialCategoriesSRV },
+				controlMask.uav11.Get(), transferParamsCB.get(), nullptr, modelWidth, modelHeight);
+			tuning.intensity = 1.0f;
+			tuning.localToneStrength = 1.0f;
+			tuning.localStructureStrength = 1.0f;
+			tuning.useAutoMask = false;
+		}
+		ID3D12Resource* const mask = useControlMask ? controlMask.resource12.Get() : nullptr;
 
 		ID3D12GraphicsCommandList* commandList = nullptr;
 		if (!interop.BeginD3D12(&commandList) || !commandList)
 			return LatchFailure("BeginD3D12", interop.LastError());
 
-		ID3D12Resource* resources[4]{
-			color.resource12.Get(), depth.resource12.Get(),
-			motionVectors.resource12.Get(), output.resource12.Get()
+		// The output is written; every other resource, including the optional mask (last), is read.
+		ID3D12Resource* resources[5]{
+			output.resource12.Get(), color.resource12.Get(), depth.resource12.Get(),
+			motionVectors.resource12.Get(), mask
 		};
-		D3D12_RESOURCE_BARRIER barriers[4]{};
-		for (std::size_t index = 0; index < std::size(barriers); ++index) {
+		const UINT barrierCount = mask ? 5u : 4u;
+		D3D12_RESOURCE_BARRIER barriers[5]{};
+		for (UINT index = 0; index < barrierCount; ++index) {
 			barriers[index].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 			barriers[index].Transition.pResource = resources[index];
 			barriers[index].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 			barriers[index].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
-			barriers[index].Transition.StateAfter = index == 3 ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS :
+			barriers[index].Transition.StateAfter = index == 0 ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS :
 			                                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 		}
-		commandList->ResourceBarrier(static_cast<UINT>(std::size(barriers)), barriers);
+		commandList->ResourceBarrier(barrierCount, barriers);
 
-		// Composed motion already spans both frames; NGX only needs the UV-to-pixel scale.
+		// Composed motion already spans both frames; NGX only needs the UV-to-pixel scale. It stays the guide
+		// resolution at every model scale: the model takes the guide-to-colour ratio from the subrects.
 		const bool executed = NeuralRenderingNGX::Runtime::Instance().Execute(commandList,
-			color.resource12.Get(), depth.resource12.Get(), motionVectors.resource12.Get(), output.resource12.Get(),
+			color.resource12.Get(), depth.resource12.Get(), motionVectors.resource12.Get(), output.resource12.Get(), mask,
 			modelWidth, modelHeight, guideWidth, guideHeight, output.desc.Width, output.desc.Height,
 			static_cast<float>(guideWidth), static_cast<float>(guideHeight),
 			tuning, inputs.reset || resetPending, inputs.depthInverted);
 
-		for (auto& barrier : barriers)
-			std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-		commandList->ResourceBarrier(static_cast<UINT>(std::size(barriers)), barriers);
+		for (UINT index = 0; index < barrierCount; ++index)
+			std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
+		commandList->ResourceBarrier(barrierCount, barriers);
 
 		if (!interop.EndD3D12())
 			return LatchFailure("EndD3D12", interop.LastError());
@@ -1005,14 +1071,39 @@ struct NeuralRenderingBackend::State
 			lastModelWidth = modelWidth;
 			lastModelHeight = modelHeight;
 		}
-		if (inputs.colorIn != lastColorInput) {
+		// The network is fixed when the feature is created: drain the queue and drop the feature so the next
+		// evaluation rebuilds it with the new model and no history from the old one.
+		if (inputs.network != lastNetwork) {
+			if (!interop.WaitForIdle())
+				return LatchFailure("network change", interop.LastError());
+			NeuralRenderingNGX::Runtime::Instance().ResetFeature();
+			lastNetwork = inputs.network;
 			resetPending = true;
+		}
+		if (inputs.colorIn != lastColorInput) {
+			if (!inputs.continuousColorSource)
+				resetPending = true;
 			lastColorInput = inputs.colorIn;
 		}
 
 		// A new style invalidates temporal history and must not be deferred by alternating-frame skips.
 		if (lastEvaluatedFrameIndex != 0 && inputs.style != previousEvaluatedStyle)
 			resetPending = true;
+
+		// Per-category model controls need the control mask, which also turns the automatic skin mask off.
+		// Entering or leaving it changes what the model was asked for, so its history resets, as in TRP.
+		const auto isNeutral = [](float value) { return std::abs(value - 1.0f) <= 1e-4f; };
+		const bool useControlMask = !std::ranges::all_of(inputs.categoryLocalTone, isNeutral) ||
+		                            !std::ranges::all_of(inputs.categoryLocalStructure, isNeutral);
+		if (useControlMask &&
+			!GetShader(buildControlMaskCS, buildControlMaskAttempted, kBuildControlMaskPath, "BuildControlMaskCS"))
+			return false;
+		if (useControlMask && !EnsureControlMask())
+			return LatchFailure("control mask creation", interop.LastError());
+		if (useControlMask != lastControlMaskActive) {
+			resetPending = true;
+			lastControlMaskActive = useControlMask;
+		}
 
 		const bool alternateFrames = inputs.alternateFrames && inputs.motionVectorsSRV && !inputs.staticMotion && !inputs.rawModelOutput;
 		if (alternateFrames &&
@@ -1101,12 +1192,20 @@ struct NeuralRenderingBackend::State
 		transferParams.broadLuminosity = std::clamp(inputs.broadLuminosity, 0.0f, 2.0f);
 		transferParams.bandParams[0] = std::clamp(inputs.detailLuminosity, 0.0f, 2.0f);
 		transferParams.bandParams[1] = std::clamp(inputs.bandRadius, 2.0f, 32.0f);
-		bool bandsSeparated = false;
 		for (std::size_t index = 0; index < inputs.categoryBroadLuminosity.size(); ++index) {
 			transferParams.categoryBroadLuminosity[index] = std::clamp(inputs.categoryBroadLuminosity[index], 0.0f, 2.0f);
 			transferParams.categoryDetailLuminosity[index] = std::clamp(inputs.categoryDetailLuminosity[index], 0.0f, 2.0f);
-			bandsSeparated |= std::abs(transferParams.broadLuminosity * transferParams.categoryBroadLuminosity[index] -
-									   transferParams.bandParams[0] * transferParams.categoryDetailLuminosity[index]) > 1e-4f;
+		}
+		// A pixel's effective strength is global x material x group, so check every pair; mirrors
+		// NeuralRendering::BandsSeparated.
+		bool bandsSeparated = false;
+		constexpr std::size_t materialCount = FrameInputs::kMaterialCount;
+		for (std::size_t material = 0; material < materialCount; ++material) {
+			for (std::size_t group = materialCount; group < FrameInputs::kCategoryCount; ++group) {
+				const float broad = transferParams.categoryBroadLuminosity[material] * transferParams.categoryBroadLuminosity[group];
+				const float detail = transferParams.categoryDetailLuminosity[material] * transferParams.categoryDetailLuminosity[group];
+				bandsSeparated |= std::abs(transferParams.broadLuminosity * broad - transferParams.bandParams[0] * detail) > 1e-4f;
+			}
 		}
 		const bool toneReady = bandsSeparated && EnsureToneResources(modelWidth, modelHeight) &&
 		                       GetShader(prepareToneDataCS, prepareToneDataAttempted, kPrepareToneDataPath, "PrepareToneDataCS") &&
@@ -1143,6 +1242,18 @@ struct NeuralRenderingBackend::State
 				hueGuardMask |= (1u << index);
 		}
 		transferParams.hueGuardMask = hueGuardMask;
+		for (std::size_t index = 0; index < inputs.categoryLocalTone.size(); ++index) {
+			transferParams.categoryLocalTone[index] = std::clamp(inputs.categoryLocalTone[index], 0.0f, 2.0f);
+			transferParams.categoryLocalStructure[index] = std::clamp(inputs.categoryLocalStructure[index], 0.0f, 2.0f);
+		}
+		// Without the automatic skin mask the Skin category carries Skin Structure Strength (negative: automatic,
+		// which the mask cannot reproduce, so Skin follows Local Structure Strength).
+		transferParams.controlMaskParams[0] = inputs.intensity;
+		transferParams.controlMaskParams[1] = std::clamp(inputs.localToneStrength, 0.0f, 2.0f);
+		transferParams.controlMaskParams[2] = std::clamp(inputs.localStructureStrength, 0.0f, 2.0f);
+		transferParams.controlMaskParams[3] = inputs.automaticMask && inputs.skinStructureStrength >= 0.0f ?
+		                                          std::min(inputs.skinStructureStrength, 2.0f) :
+		                                          -1.0f;
 		transferParams.debugCategoryView = inputs.debugCategoryView ? 1u : 0u;
 		transferParams.rawModelOutput = inputs.rawModelOutput ? 1u : 0u;
 		// Only meaningful for a finished frame on an HDR target; the shader ignores
@@ -1153,7 +1264,7 @@ struct NeuralRenderingBackend::State
 
 		if (!skipFrame) {
 			if (!EvaluateModel(inputs, context, encodeShader, guideShader, colorInView,
-					modelWidth, modelHeight, guideWidth, guideHeight, bridgedSkip))
+					modelWidth, modelHeight, guideWidth, guideHeight, bridgedSkip, useControlMask))
 				return false;
 			lastEvaluatedFrameIndex = evaluateFrameIndex;
 			previousEvaluatedStyle = inputs.style;
@@ -1397,6 +1508,7 @@ struct NeuralRenderingBackend::State
 		residualInput = {};
 		residualOutput = {};
 		residualExposure = {};
+		controlMask = {};
 
 		outputSRV = nullptr;
 		colorSRV = nullptr;
@@ -1421,6 +1533,7 @@ struct NeuralRenderingBackend::State
 		filterToneDataVerticalCS = nullptr;
 		captureTemporalGuidesCS = nullptr;
 		composeMotionCS = nullptr;
+		buildControlMaskCS = nullptr;
 		temporalGuides = nullptr;
 		temporalGuidesSRV = nullptr;
 		temporalGuidesUAV = nullptr;
@@ -1438,6 +1551,7 @@ struct NeuralRenderingBackend::State
 		filterToneDataVerticalAttempted = false;
 		captureTemporalGuidesAttempted = false;
 		composeMotionAttempted = false;
+		buildControlMaskAttempted = false;
 
 		toneData = nullptr;
 		toneDataSRV = nullptr;
@@ -1473,6 +1587,8 @@ struct NeuralRenderingBackend::State
 		lastGuideHeight = 0;
 		lastModelWidth = 0;
 		lastModelHeight = 0;
+		lastNetwork = 0;
+		lastControlMaskActive = false;
 		requestedModelWidth = 0;
 		requestedModelHeight = 0;
 		requestedModelStableFrames = 0;

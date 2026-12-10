@@ -3,6 +3,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "NeuralRendering/ModelScale.h"
 
 #include <array>
 #include <atomic>
@@ -17,6 +18,7 @@
 #include <winrt/base.h>
 
 class NeuralRenderingBackend;
+class NeuralRenderingCategoryPresence;
 
 /**
   * @brief DLSS Neural Rendering (NGX Feature 18), using a D3D11/D3D12 backend.
@@ -50,9 +52,20 @@ struct NeuralRendering : Feature
 		/// Limit this category's chroma change to saturation on renderer-neutral pixels (see ResolveNeuralColor).
 		/// Off by default; Hair enables it.
 		bool hueGuard = false;
+		/// Multipliers on Local Tone and Local Structure Strength inside the model, through the DLSSNR control
+		/// mask. Any value other than one on any category switches the model to the mask (see
+		/// NeuralRenderingBackend::FrameInputs::categoryLocalTone).
+		float localTone = 1.0f;
+		float localStructure = 1.0f;
 	};
 
-	/** @brief Material categories encoded in the deferred Masks2 target. */
+	/**
+	 * @brief Settings slots of the categories encoded in the deferred Masks2 target, mirrored by
+	 * NeuralRenderingCategories.hlsli.
+	 *
+	 * The first seven are materials. From kEverythingElseGroup on they are object groups, stored beside
+	 * the material. Every pixel has one of each, and its group's strengths multiply its material's.
+	 */
 	enum class MaterialCategory : std::uint32_t
 	{
 		kEverythingElse = 0,
@@ -62,10 +75,25 @@ struct NeuralRendering : Feature
 		kFoliage,
 		kLandscape,
 		kEquipment,
+		kEverythingElseGroup,
+		kPlayer,
+		kNpc,
+		kCreature,
 		kCount
 	};
 
+	/** @brief Object group a lighting draw belongs to, as Masks2 stores it. */
+	enum class ObjectGroup : std::uint32_t
+	{
+		kEverythingElse = 0,  ///< Geometry no actor owns.
+		kPlayer,              ///< The player's body and equipment.
+		kNpc,                 ///< Other actors whose race has the ActorTypeNPC keyword.
+		kCreature,            ///< Actors whose race lacks the ActorTypeNPC keyword.
+	};
+
 	static constexpr std::size_t kMaterialCategoryCount = static_cast<std::size_t>(MaterialCategory::kCount);
+	/// Slots below this are materials; the rest are object groups, in ObjectGroup order.
+	static constexpr std::size_t kMaterialSlotCount = static_cast<std::size_t>(MaterialCategory::kEverythingElseGroup);
 	using CategoryStrengthArray = std::array<CategoryStrengths, kMaterialCategoryCount>;
 
 	/** @brief How the colour handed to Evaluate() is encoded; mirrored by ColorTransfer.hlsli. */
@@ -135,6 +163,7 @@ struct NeuralRendering : Feature
 	struct Options
 	{
 		uint32_t style = 3;
+		uint32_t network = 0;
 		float intensity = 0.8f;
 		float colorStrength = 1.0f;
 		/// Weight of the model's edit (0..2): zero leaves the frame untouched, one applies it exactly.
@@ -192,7 +221,8 @@ struct NeuralRendering : Feature
 		float guideJitterOffsetX = 0.0f;
 		float guideJitterOffsetY = 0.0f;
 
-		/// Per-axis model scale (0.25..1). Changes are debounced before rebuilding shared resources.
+		/// Per-axis model scale (NeuralRenderingModelScale::kMinimum..kMaximum). Above one the scene is enlarged
+		/// for the model. Changes are debounced before rebuilding shared resources.
 		float resolutionScaleX = 1.0f;
 		float resolutionScaleY = 1.0f;
 
@@ -215,6 +245,10 @@ struct NeuralRendering : Feature
 		float wipePosition = -1.0f;
 		/// The frame is a held one (Frame Hold): hand the model zero motion.
 		bool staticMotion = false;
+		/// The colour input may arrive in a different resource from last frame while still holding
+		/// the same image (Finished Image: framebuffer vs imagespace temp target), so a resource change
+		/// alone does not reset history.
+		bool continuousColorSource = false;
 
 		/// DLSS-SR quality/preset mirrored from Upscaling for Separate Upscaling; ignored otherwise.
 		uint32_t superResolutionQualityMode = 1;
@@ -234,6 +268,8 @@ struct NeuralRendering : Feature
 		bool showAdvanced = false;
 		uint placement = static_cast<uint>(Placement::kFinishedImage);
 		uint style = 0;  // 0=Default, 1=Natural, 2=Cinematic
+		/// 0=Performance (the runtime's smaller, faster model), 1=Quality (the older model). Rebuilds the model.
+		uint network = 0;
 		float intensity = 1.0f;
 		float colorStrength = 1.0f;
 		/// How the scene-linear placements build the proxy (see ProxyCurve).
@@ -263,6 +299,11 @@ struct NeuralRendering : Feature
 		CategoryStrengths foliageStrengths;
 		CategoryStrengths landscapeStrengths;
 		CategoryStrengths equipmentStrengths;
+		/// Object groups; neutral by default, so the material strengths apply unchanged.
+		CategoryStrengths everythingElseGroupStrengths;
+		CategoryStrengths playerStrengths;
+		CategoryStrengths npcStrengths;
+		CategoryStrengths creatureStrengths;
 		bool depthAwareResolve = false;  // Experimental; see Options::depthAwareResolve.
 		bool alternateFrames = false;
 		/// Debug view: render the classified material category instead of the model's edit.
@@ -280,6 +321,7 @@ struct NeuralRendering : Feature
 	{
 		uint placement;
 		uint style;
+		uint network;  ///< Same values as Settings::network.
 		float intensity;
 		float localToneStrength;
 		float localStructureStrength;
@@ -691,6 +733,22 @@ private:
 	 */
 	bool BandsSeparated() const;
 
+	/**
+	 * @brief The category codes whose pixels the current settings would change, one bit per code at
+	 * material | group << 3 (as CategoryPresenceCS.hlsl reports them).
+	 *
+	 * A code is unaffected when its Transfer Strength is zero, or when its model Local Tone and Local
+	 * Structure are both zero; each value is global times material times group, as the decode and the
+	 * control mask apply them.
+	 */
+	std::uint32_t AffectedCategoryCodes() const;
+
+	/**
+	 * @brief Decide whether Neural Rendering stands down this frame because nothing on screen would
+	 * change (see @ref idle). Called from BeginFrame(), once the frame's categories are captured.
+	 */
+	void UpdateIdle();
+
 	/** @brief The stored proxy curve, or Display-matched when it is out of range. */
 	ProxyCurve ResolveProxyCurve() const;
 
@@ -711,9 +769,13 @@ private:
 	/** kMAIN-format output of the Before/After/Separate placements. */
 	Texture2D* outputTexture = nullptr;
 	/**
-	 * Finished Image output matching the tonemap target size and format for CopyResource.
+	 * Finished Image outputs matching the tonemap target size and format for CopyResource. Two
+	 * slots because the target alternates between the framebuffer and an imagespace temp target
+	 * of a different format; one slot would reallocate on every switch.
 	 */
-	Texture2D* finishedImageTexture = nullptr;
+	std::array<Texture2D*, 2> finishedImageTextures{};
+	/** Slot EnsureFinishedImageTexture() returned last; the other one is replaced first. */
+	std::size_t finishedImageLastSlot = 0;
 	/** Last target format rejected for Finished Image, so the warning logs once rather than per frame. */
 	DXGI_FORMAT finishedImageRejectedFormat = DXGI_FORMAT_UNKNOWN;
 	/**
@@ -763,6 +825,16 @@ private:
 
 	bool resourcesActive = false;
 	uint activePlacement = UINT_MAX;
+
+	/** Which category codes cover the frame, read back a few frames late (see UpdateIdle()). */
+	std::unique_ptr<NeuralRenderingCategoryPresence> categoryPresence;
+	/**
+	 * Nothing on screen would change this frame, so no placement evaluates and the frame passes through
+	 * untouched. The shared resources are kept, and the first evaluation afterwards resets history.
+	 */
+	bool idle = false;
+	/** Consecutive frames whose latest presence scan held no affected code. */
+	uint32_t unaffectedFrames = 0;
 	/** Whether DLSS was the upscale method last frame; leaving it releases every resource. */
 	bool dlssWasActive = false;
 

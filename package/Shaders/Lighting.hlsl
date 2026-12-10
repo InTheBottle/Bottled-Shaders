@@ -4101,7 +4101,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.NormalGlossiness.w = stochasticBlend;
 #	endif  // defined(DEFERRED)
 
-	// Material category, packed into the low bits of Masks2 next to vertex AO (stored as 1 - vertexAO so
+	// Material category and object group, packed into the low bits of Masks2 next to vertex AO (stored as 1 - vertexAO so
 	// the cleared 0 means no occlusion). Runs for every lighting draw: forward-sorted geometry such as
 	// hair writes it through the Masks2 binding set up by NeuralRendering.
 	uint neuralRenderingCategory = NeuralRenderingCategories::EverythingElse;
@@ -4139,12 +4139,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHair)
 		neuralRenderingCategory = NeuralRenderingCategories::Hair;
 #	endif
-	// Masks2 follows the draw's alpha blend, and lerping packed values scrambles the category bits. Use
-	// the stochastic 0/1 coverage the normals use so a pixel holds one surface's AO and category;
-	// DecodeColorCS's tent filter recovers a coverage-weighted mix. Additive layers keep the surface beneath.
+	// Masks2 follows the draw's alpha blend, and lerping packed values scrambles the category bits. Write
+	// a stochastic 0/1 coverage instead, so a pixel holds one surface's AO and category; DecodeColorCS's
+	// tent filter recovers a coverage-weighted mix. Additive layers keep the surface beneath.
+	// The noise is drawn per layer (seeded by depth), not the shared screenNoise: each translucent layer
+	// must pass with its own alpha for stacked layers such as hair cards to own a pixel in proportion to
+	// their composited opacity, 1 - prod(1 - alpha). A noise value shared by every layer would let them win
+	// only as often as their single most opaque layer, leaving dense hair with the background's category
+	// and group in a large share of its pixels.
 	const bool masks2Additive = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
-	float masks2Coverage = !masks2Additive && (screenNoise * screenNoise) < psout.Diffuse.w ? 1.0 : 0.0;
-	psout.Masks2 = float4(NeuralRenderingCategories::Pack(1.0 - vertexAO, neuralRenderingCategory), characterLightFill / (1.0 + characterLightFill), 0, masks2Coverage);
+	const float masks2Noise = (Random::pcg3d(uint3(uint2(input.Position.xy), asuint(input.Position.z) ^ SharedData::FrameCount)).x >> 8) * (1.0 / 16777216.0);
+	float masks2Coverage = !masks2Additive && masks2Noise < psout.Diffuse.w ? 1.0 : 0.0;
+	// Object group (everything else, player, NPC, creature) is independent of the material above.
+	uint neuralRenderingGroup = ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupLow) ? 1u : 0u) |
+	                            ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupHigh) ? 2u : 0u);
+	psout.Masks2 = float4(NeuralRenderingCategories::Pack(1.0 - vertexAO, neuralRenderingCategory, neuralRenderingGroup), characterLightFill / (1.0 + characterLightFill), 0, masks2Coverage);
 
 #	if defined(ENABLE_LL)
 	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))

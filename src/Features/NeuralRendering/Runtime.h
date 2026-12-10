@@ -13,7 +13,8 @@ namespace NeuralRenderingNGX
 {
 	/**
 	 * @brief Feature 18 DLSSNR.* tuning parameters supplied from current Neural Rendering settings on
-	 * every evaluation. Style changes require a temporal reset, not feature recreation.
+	 * every evaluation. Style changes require a temporal reset, not feature recreation; the network is a
+	 * creation-time hint, so changing it recreates the feature.
 	 */
 	struct Tuning
 	{
@@ -22,6 +23,8 @@ namespace NeuralRenderingNGX
 		float localStructureStrength = 1.0f;
 		float skinStructureStrength = -1.0f;
 		std::uint32_t style = 3;
+		/// DLSSNR.Hint.Render.Preset: 0 the runtime's default, smaller and faster model; 1 the older model.
+		std::uint32_t network = 0;
 		bool useAutoMask = true;
 		bool uiCorrection = false;
 	};
@@ -93,6 +96,9 @@ namespace NeuralRenderingNGX
 		 * @param depth Input depth buffer.
 		 * @param motionVectors Input motion vector buffer.
 		 * @param output Output colour buffer.
+		 * @param controlMask Optional DLSSNR.ControlMask (RGBA32F at the output's extent: intensity, local tone,
+		 *                    local structure, one), or null. The runtime multiplies it by the tuning's
+		 *                    intensity, local tone and local structure.
 		 * @param colorWidth Valid (written) region of the colour and output buffers - render
 		 *                   resolution when Neural Rendering runs before the upscaler, display
 		 *                   resolution when it runs after.
@@ -116,6 +122,7 @@ namespace NeuralRenderingNGX
 		 */
 		bool Execute(ID3D12GraphicsCommandList* commandList,
 			ID3D12Resource* color, ID3D12Resource* depth, ID3D12Resource* motionVectors, ID3D12Resource* output,
+			ID3D12Resource* controlMask,
 			std::uint32_t colorWidth, std::uint32_t colorHeight,
 			std::uint32_t guideWidth, std::uint32_t guideHeight,
 			std::uint32_t outputWidth, std::uint32_t outputHeight,
@@ -182,6 +189,7 @@ namespace NeuralRenderingNGX
 		// Creation extents; per-frame active regions are supplied as NGX subrects.
 		std::uint32_t featureOutputWidth_ = 0;
 		std::uint32_t featureOutputHeight_ = 0;
+		std::uint32_t featureNetwork_ = 0;
 		std::uint32_t superResolutionInputWidth_ = 0;
 		std::uint32_t superResolutionInputHeight_ = 0;
 		std::uint32_t superResolutionOutputWidth_ = 0;

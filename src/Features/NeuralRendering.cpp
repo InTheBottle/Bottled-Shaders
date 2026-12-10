@@ -1,6 +1,7 @@
 #include "NeuralRendering.h"
 
 #include "NeuralRendering/Backend.h"
+#include "NeuralRendering/CategoryPresence.h"
 
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
@@ -31,7 +32,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	transferStrength,
 	broadLuminosity,
 	detailLuminosity,
-	hueGuard);
+	hueGuard,
+	localTone,
+	localStructure);
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	NeuralRendering::Settings,
@@ -41,6 +44,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	showAdvanced,
 	placement,
 	style,
+	network,
 	intensity,
 	colorStrength,
 	proxyCurve,
@@ -65,6 +69,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	foliageStrengths,
 	landscapeStrengths,
 	equipmentStrengths,
+	everythingElseGroupStrengths,
+	playerStrengths,
+	npcStrengths,
+	creatureStrengths,
 	depthAwareResolve,
 	alternateFrames,
 	debugCategoryView,
@@ -88,6 +96,7 @@ namespace
 		{
 			static_cast<uint>(NeuralRendering::Placement::kFinishedImage),
 			0,      // Default style
+			0,      // Performance network
 			1.0f,   // intensity
 			1.0f,   // localToneStrength
 			1.0f,   // localStructureStrength
@@ -110,12 +119,17 @@ namespace
 				kNeutralCategory,                   // Foliage
 				kNeutralCategory,                   // Landscape
 				kNeutralCategory,                   // Equipment
+				kNeutralCategory,                   // Everything Else (group)
+				kNeutralCategory,                   // Player
+				kNeutralCategory,                   // NPCs
+				kNeutralCategory,                   // Creatures
 			} },
 		},
 		// Vanilla-Plus
 		{
 			static_cast<uint>(NeuralRendering::Placement::kAfterUpscaling),
 			2,      // Cinematic style
+			0,      // Performance network
 			0.8f,   // intensity
 			0.75f,  // localToneStrength
 			0.9f,   // localStructureStrength
@@ -138,6 +152,10 @@ namespace
 				kNeutralCategory,
 				kNeutralCategory,
 				kNeutralCategory,
+				kNeutralCategory,
+				kNeutralCategory,
+				kNeutralCategory,
+				kNeutralCategory,
 			} },
 		},
 	};
@@ -150,7 +168,8 @@ namespace
 	/// JSON key of each per-category block, in CategorySettings() order.
 	constexpr std::array<const char*, NeuralRendering::kMaterialCategoryCount> kCategoryKeys{ "everythingElseStrengths",
 		"skinStrengths", "hairStrengths", "eyesStrengths", "foliageStrengths", "landscapeStrengths",
-		"equipmentStrengths" };
+		"equipmentStrengths", "everythingElseGroupStrengths", "playerStrengths", "npcStrengths",
+		"creatureStrengths" };
 
 	/// Format of a user preset file, for a future migration to key off.
 	constexpr int kUserPresetFormat = 1;
@@ -171,6 +190,8 @@ namespace
 		}
 		if (a_values.style > 2)
 			a_values.style = 2;
+		if (a_values.network > 1)
+			a_values.network = 0;
 		SanitizeFloat(a_values.intensity, 0.8f, 0.0f, 2.0f);
 		SanitizeFloat(a_values.colorStrength, 1.0f, 0.0f, 2.0f);
 		SanitizeFloat(a_values.localToneStrength, 1.0f, 0.0f, 2.0f);
@@ -189,6 +210,8 @@ namespace
 			SanitizeFloat(category.transferStrength, 1.0f, 0.0f, 2.0f);
 			SanitizeFloat(category.broadLuminosity, 1.0f, 0.0f, 2.0f);
 			SanitizeFloat(category.detailLuminosity, 1.0f, 0.0f, 2.0f);
+			SanitizeFloat(category.localTone, 1.0f, 0.0f, 2.0f);
+			SanitizeFloat(category.localStructure, 1.0f, 0.0f, 2.0f);
 		}
 	}
 
@@ -198,6 +221,7 @@ namespace
 			{ "format", kUserPresetFormat },
 			{ "placement", a_values.placement },
 			{ "style", a_values.style },
+			{ "network", a_values.network },
 			{ "intensity", a_values.intensity },
 			{ "localToneStrength", a_values.localToneStrength },
 			{ "localStructureStrength", a_values.localStructureStrength },
@@ -224,6 +248,7 @@ namespace
 		PresetValues values = a_fallback;
 		values.placement = a_json.value("placement", values.placement);
 		values.style = a_json.value("style", values.style);
+		values.network = a_json.value("network", values.network);
 		values.intensity = a_json.value("intensity", values.intensity);
 		values.localToneStrength = a_json.value("localToneStrength", values.localToneStrength);
 		values.localStructureStrength = a_json.value("localStructureStrength", values.localStructureStrength);
@@ -305,6 +330,7 @@ namespace
 		inputs.highlightWhite = options.highlightWhite;
 		inputs.wipePosition = options.wipePosition;
 		inputs.staticMotion = options.staticMotion;
+		inputs.continuousColorSource = options.continuousColorSource;
 		std::copy_n(options.display.postProcessAdaptationRange, 2, inputs.display.postProcessAdaptationRange);
 		inputs.intensity = options.intensity;
 		inputs.colorStrength = options.colorStrength;
@@ -314,12 +340,16 @@ namespace
 		inputs.bandRadius = options.bandRadius;
 		inputs.maxRatio = options.maxRatio;
 		inputs.ratioGuardEnabled = options.ratioGuardEnabled;
+		static_assert(NeuralRendering::kMaterialCategoryCount == NeuralRenderingBackend::FrameInputs::kCategoryCount &&
+					  NeuralRendering::kMaterialSlotCount == NeuralRenderingBackend::FrameInputs::kMaterialCount);
 		for (std::size_t index = 0; index < options.categoryStrengths.size(); ++index) {
 			inputs.categoryColorStrengths[index] = options.categoryStrengths[index].colorStrength;
 			inputs.categoryTransferStrengths[index] = options.categoryStrengths[index].transferStrength;
 			inputs.categoryBroadLuminosity[index] = options.categoryStrengths[index].broadLuminosity;
 			inputs.categoryDetailLuminosity[index] = options.categoryStrengths[index].detailLuminosity;
 			inputs.categoryHueGuard[index] = options.categoryStrengths[index].hueGuard;
+			inputs.categoryLocalTone[index] = options.categoryStrengths[index].localTone;
+			inputs.categoryLocalStructure[index] = options.categoryStrengths[index].localStructure;
 		}
 		inputs.depthAwareResolve = options.depthAwareResolve;
 		inputs.alternateFrames = options.alternateFrames;
@@ -327,6 +357,7 @@ namespace
 		inputs.localStructureStrength = options.localStructureStrength;
 		inputs.skinStructureStrength = options.skinStructureStrength;
 		inputs.style = options.style;
+		inputs.network = options.network;
 		inputs.superResolutionQualityMode = options.superResolutionQualityMode;
 		inputs.superResolutionPreset = options.superResolutionPreset;
 		inputs.automaticMask = options.automaticMask;
@@ -420,7 +451,8 @@ namespace
 }
 
 NeuralRendering::NeuralRendering() :
-	backend(std::make_unique<NeuralRenderingBackend>())
+	backend(std::make_unique<NeuralRenderingBackend>()),
+	categoryPresence(std::make_unique<NeuralRenderingCategoryPresence>())
 {}
 
 NeuralRendering::~NeuralRendering() = default;
@@ -487,26 +519,69 @@ std::array<NeuralRendering::CategoryStrengths*, NeuralRendering::kMaterialCatego
 {
 	return { &settings.everythingElseStrengths, &settings.skinStrengths, &settings.hairStrengths,
 		&settings.eyesStrengths, &settings.foliageStrengths, &settings.landscapeStrengths,
-		&settings.equipmentStrengths };
+		&settings.equipmentStrengths, &settings.everythingElseGroupStrengths, &settings.playerStrengths,
+		&settings.npcStrengths, &settings.creatureStrengths };
 }
 
 std::array<const NeuralRendering::CategoryStrengths*, NeuralRendering::kMaterialCategoryCount> NeuralRendering::CategorySettings() const
 {
 	return { &settings.everythingElseStrengths, &settings.skinStrengths, &settings.hairStrengths,
 		&settings.eyesStrengths, &settings.foliageStrengths, &settings.landscapeStrengths,
-		&settings.equipmentStrengths };
+		&settings.equipmentStrengths, &settings.everythingElseGroupStrengths, &settings.playerStrengths,
+		&settings.npcStrengths, &settings.creatureStrengths };
 }
 
 bool NeuralRendering::BandsSeparated() const
 {
-	// The resolve scales the smooth band by global x category Broad and the remainder by
-	// global x category Detail; splitting only changes anything where those differ.
-	for (const auto* category : CategorySettings()) {
-		if (!NearlyEqual(settings.broadLuminosity * category->broadLuminosity,
-				settings.detailLuminosity * category->detailLuminosity))
-			return true;
+	// The resolve scales the smooth band by global x material x group Broad and the remainder by the
+	// matching Detail product; splitting only changes anything where those differ. Mirrors the check in
+	// NeuralRenderingBackend.
+	const auto categories = CategorySettings();
+	for (std::size_t material = 0; material < kMaterialSlotCount; ++material) {
+		for (std::size_t group = kMaterialSlotCount; group < kMaterialCategoryCount; ++group) {
+			const float broad = categories[material]->broadLuminosity * categories[group]->broadLuminosity;
+			const float detail = categories[material]->detailLuminosity * categories[group]->detailLuminosity;
+			if (!NearlyEqual(settings.broadLuminosity * broad, settings.detailLuminosity * detail))
+				return true;
+		}
 	}
 	return false;
+}
+
+std::uint32_t NeuralRendering::AffectedCategoryCodes() const
+{
+	// Mirrors the backend's switch to the control mask: any per-category model control off one.
+	const auto categories = CategorySettings();
+	const bool controlMask = std::ranges::any_of(categories, [](const CategoryStrengths* category) {
+		return !NearlyEqual(category->localTone, 1.0f) || !NearlyEqual(category->localStructure, 1.0f);
+	});
+	constexpr std::uint32_t kGroupCount = kMaterialCategoryCount - kMaterialSlotCount;
+	constexpr std::uint32_t kGroupShift = 3;  // NeuralRenderingCategories::GroupShift
+	constexpr auto kSkin = static_cast<std::size_t>(MaterialCategory::kSkin);
+
+	std::uint32_t codes = 0;
+	for (std::uint32_t group = 0; group < kGroupCount; ++group) {
+		const auto& groupStrengths = *categories[kMaterialSlotCount + group];
+		for (std::uint32_t material = 0; material < kMaterialSlotCount; ++material) {
+			const auto& materialStrengths = *categories[material];
+			const float transfer = settings.transferStrength * materialStrengths.transferStrength * groupStrengths.transferStrength;
+			const float tone = settings.localToneStrength * materialStrengths.localTone * groupStrengths.localTone;
+			// Skin takes Skin Structure Strength through the automatic skin mask, or through the control mask
+			// when one is set. The automatic value (-1) is the model's own and taken as nonzero; under the
+			// control mask the automatic mask is off and Skin follows Local Structure Strength.
+			float structureBase = settings.localStructureStrength;
+			if (material == kSkin && settings.automaticMask) {
+				if (settings.skinStructureStrength >= 0.0f)
+					structureBase = settings.skinStructureStrength;
+				else if (!controlMask)
+					structureBase = 1.0f;
+			}
+			const float structure = structureBase * materialStrengths.localStructure * groupStrengths.localStructure;
+			if (transfer > 0.0f && (tone > 0.0f || structure > 0.0f))
+				codes |= 1u << (material | (group << kGroupShift));
+		}
+	}
+	return codes;
 }
 
 const NeuralRendering::PresetValues& NeuralRendering::GetPreset(Preset a_preset)
@@ -532,6 +607,7 @@ NeuralRendering::PresetValues NeuralRendering::CapturePresetValues() const
 	PresetValues values{};
 	values.placement = settings.placement;
 	values.style = settings.style;
+	values.network = settings.network;
 	values.intensity = settings.intensity;
 	values.localToneStrength = settings.localToneStrength;
 	values.localStructureStrength = settings.localStructureStrength;
@@ -556,6 +632,7 @@ void NeuralRendering::ApplyPresetValues(const PresetValues& a_values)
 {
 	settings.placement = a_values.placement;
 	settings.style = a_values.style;
+	settings.network = a_values.network;
 	settings.intensity = a_values.intensity;
 	settings.localToneStrength = a_values.localToneStrength;
 	settings.localStructureStrength = a_values.localStructureStrength;
@@ -579,7 +656,7 @@ bool NeuralRendering::MatchesPresetValues(const PresetValues& a_values) const
 {
 	const auto& preset = a_values;
 	// Placement and NR Intensity are basic controls; moving either keeps the preset.
-	if (settings.style != preset.style || settings.automaticMask != preset.automaticMask ||
+	if (settings.style != preset.style || settings.network != preset.network || settings.automaticMask != preset.automaticMask ||
 		settings.proxyCurve != preset.proxyCurve || settings.ratioGuardEnabled != preset.ratioGuardEnabled ||
 		settings.depthAwareResolve != preset.depthAwareResolve)
 		return false;
@@ -606,7 +683,9 @@ bool NeuralRendering::MatchesPresetValues(const PresetValues& a_values) const
 			!NearlyEqual(current.colorStrength, expected.colorStrength) ||
 			!NearlyEqual(current.transferStrength, expected.transferStrength) ||
 			!NearlyEqual(current.broadLuminosity, expected.broadLuminosity) ||
-			!NearlyEqual(current.detailLuminosity, expected.detailLuminosity))
+			!NearlyEqual(current.detailLuminosity, expected.detailLuminosity) ||
+			!NearlyEqual(current.localTone, expected.localTone) ||
+			!NearlyEqual(current.localStructure, expected.localStructure))
 			return false;
 	}
 	return true;
@@ -767,6 +846,13 @@ void NeuralRendering::DrawSettings()
 		ImGui::TextUnformatted(T(TKEY("enabled_tooltip"),
 			"Enhances lighting, color, and detail with DLSS Neural Rendering. Requires a compatible nvngx_dlssnr.dll."));
 	}
+	if (settings.enabled && idle) {
+		ImGui::TextDisabled("%s", T(TKEY("idle"), "Paused: nothing on screen would change."));
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(T(TKEY("idle_tooltip"),
+				"Neural Rendering stops running while nothing on screen would change: everything visible has a Transfer Strength of 0, or both Local Tone and Local Structure of 0, counting the global value, its material category and its object group. With Automatic Mask on, skin also needs Skin Structure Strength at 0. It resumes a few frames after something it would change comes into view. Diagnostic views and comparisons keep it running."));
+		}
+	}
 
 	ImGui::BeginDisabled(!backendAvailable);
 	if (ImGui::Button(T(TKEY("compare_screenshot"), "Take Comparison Screenshot"))) {
@@ -827,21 +913,21 @@ void NeuralRendering::DrawSettings()
 			"Uniform scales model width and height equally. Per-Axis lets you adjust them separately to balance detail and performance."));
 	}
 	if (settings.resolutionMode == 0) {
-		ImGui::SliderFloat(T(TKEY("resolution_scale"), "Resolution Scale"), &settings.resolutionScale, 0.25f, 1.0f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("resolution_scale"), "Resolution Scale"), &settings.resolutionScale, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("resolution_scale_tooltip"),
-				"Model resolution relative to the image it processes. Lower values improve performance while preserving original image detail, but may reduce enhancement quality. Changes apply when the slider settles."));
+				"Model resolution relative to the image it processes. Lower values improve performance while preserving original image detail, but may reduce enhancement quality. Values above 1.00 enlarge the image for the model, which gives smaller, more distant subjects such as characters at normal viewing distance the strong effect it normally has on close-ups. Cost grows with the area: about 1.6x at 1.25 and 4x at 2.00, so it is most practical before upscaling. Changes apply when the slider settles."));
 		}
 	} else {
-		ImGui::SliderFloat(T(TKEY("resolution_scale_x"), "Horizontal Scale"), &settings.resolutionScaleX, 0.25f, 1.0f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("resolution_scale_x"), "Horizontal Scale"), &settings.resolutionScaleX, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("resolution_scale_x_tooltip"),
-				"Model width relative to the frame width. Changes apply once the slider settles."));
+				"Model width relative to the frame width. Values above 1.00 enlarge the image for the model at a cost that grows with the area. Changes apply once the slider settles."));
 		}
-		ImGui::SliderFloat(T(TKEY("resolution_scale_y"), "Vertical Scale"), &settings.resolutionScaleY, 0.25f, 1.0f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("resolution_scale_y"), "Vertical Scale"), &settings.resolutionScaleY, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("resolution_scale_y_tooltip"),
-				"Model height relative to the frame height. Changes apply once the slider settles."));
+				"Model height relative to the frame height. Values above 1.00 enlarge the image for the model at a cost that grows with the area. Changes apply once the slider settles."));
 		}
 	}
 	ImGui::Checkbox(T(TKEY("alternate_frames"), "Alternate Frames (Experimental)"), &settings.alternateFrames);
@@ -888,6 +974,21 @@ void NeuralRendering::DrawSettings()
 			ImGui::TextUnformatted(T(TKEY("style_tooltip"), "Choose the Neural Rendering visual style."));
 		}
 
+		const char* neuralNetworks[] = {
+			T(TKEY("network_performance"), "Performance"),
+			T(TKEY("network_quality"), "Quality")
+		};
+		{
+			int neuralNetwork = static_cast<int>(settings.network);
+			const SceneWidgetInterceptor::ProxyScope proxy(&settings.network, 1.0f);
+			if (ImGui::Combo(T(TKEY("network"), "NR Network"), &neuralNetwork, neuralNetworks, IM_ARRAYSIZE(neuralNetworks)) && !scenePage)
+				settings.network = static_cast<uint>(std::clamp(neuralNetwork, 0, 1));
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(T(TKEY("network_tooltip"),
+				"Choose which neural network the model runs. Performance is the smaller, faster network and is the default. Quality is the older network: it is slower and may look sharper. Older runtimes only include the older network, so this has no effect there. Changing it rebuilds the model."));
+		}
+
 		ImGui::SliderFloat(T(TKEY("local_tone"), "Local Tone Strength"), &settings.localToneStrength, 0.0f, 2.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("local_tone_tooltip"), "Adjust local tone detail."));
@@ -902,7 +1003,8 @@ void NeuralRendering::DrawSettings()
 		}
 		ImGui::Checkbox(T(TKEY("automatic_mask"), "Automatic Mask"), &settings.automaticMask);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextUnformatted(T(TKEY("automatic_mask_tooltip"), "Generates the skin mask automatically."));
+			ImGui::TextUnformatted(T(TKEY("automatic_mask_tooltip"),
+				"Generates the skin mask automatically. Off while any category's Model Local Tone or Model Local Structure differs from 1; Skin Structure Strength then applies to the Skin category."));
 		}
 		const bool finishedImage = IsPlacement(Placement::kFinishedImage);
 		const char* proxyCurveLabels[] = {
@@ -989,6 +1091,21 @@ void NeuralRendering::DrawSettings()
 			T(TKEY("category_everything_else_tooltip"),
 				"Architecture, clutter, water, sky, particles, and other unclassified areas."));
 
+		ImGui::TextUnformatted(T(TKEY("object_groups"), "Object Groups"));
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(T(TKEY("object_groups_tooltip"),
+				"Adjust everything that belongs to you, to NPCs, or to creatures, whatever it is made of. Every pixel has one group as well as one material category, and the group's strengths multiply the category's: a Transfer Strength of 0 on NPCs removes the enhancement from NPCs and everything they wear."));
+		}
+		DrawCategoryStrengths("Player", T(TKEY("group_player"), "Player"), settings.playerStrengths,
+			T(TKEY("group_player_tooltip"), "Your character: skin, hair, eyes, and worn and wielded equipment."));
+		DrawCategoryStrengths("NPCs", T(TKEY("group_npcs"), "NPCs"), settings.npcStrengths,
+			T(TKEY("group_npcs_tooltip"), "Characters of a humanoid race other than you: skin, hair, eyes, and worn and wielded equipment."));
+		DrawCategoryStrengths("Creatures", T(TKEY("group_creatures"), "Creatures"), settings.creatureStrengths,
+			T(TKEY("group_creatures_tooltip"), "Animals, monsters, and other actors that are not of a humanoid race."));
+		DrawCategoryStrengths("EverythingElseGroup", T(TKEY("group_everything_else"), "Everything Else"),
+			settings.everythingElseGroupStrengths,
+			T(TKEY("group_everything_else_tooltip"), "Everything no actor owns: architecture, landscape, plants, clutter, water, and sky."));
+
 		ImGui::Separator();
 		ImGui::Checkbox(T(TKEY("depth_aware_resolve"), "Depth-Aware Silhouette Preservation (Experimental)"), &settings.depthAwareResolve);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1013,7 +1130,7 @@ void NeuralRendering::DrawSettings()
 		ImGui::Checkbox(T(TKEY("debug_category_view"), "Show Material Categories"), &settings.debugCategoryView);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("debug_category_view_tooltip"),
-				"Show material categories by color: red for Skin, orange for Hair, yellow for Eyes, green for Foliage, cyan for Landscape, purple for Equipment, and near-black for Everything Else. Neural Rendering continues running."));
+				"Show material categories by color: red for Skin, orange for Hair, yellow for Eyes, green for Foliage, cyan for Landscape, purple for Equipment, and near-black for Everything Else. Object groups add diagonal stripes: white for Player, magenta for NPCs, and blue for Creatures. Neural Rendering continues running."));
 		}
 
 		ImGui::BeginDisabled(!finishedImage);
@@ -1295,6 +1412,16 @@ void NeuralRendering::DrawCategoryStrengths(const char* a_id, const char* a_labe
 		&a_strengths.broadLuminosity, 0.0f, 2.0f, "%.2f");
 	ImGui::SliderFloat(T(TKEY("detail_luminosity"), "Detail Luminosity"),
 		&a_strengths.detailLuminosity, 0.0f, 2.0f, "%.2f");
+	ImGui::SliderFloat(T(TKEY("model_local_tone"), "Model Local Tone"), &a_strengths.localTone, 0.0f, 2.0f, "%.2f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("model_local_tone_tooltip"),
+			"Multiply Local Tone Strength for this category inside the model, rather than blending its result afterwards. Any value other than 1, on any category, switches the model to per-category control: Automatic Mask is then off, and Skin Structure Strength applies to the Skin category."));
+	}
+	ImGui::SliderFloat(T(TKEY("model_local_structure"), "Model Local Structure"), &a_strengths.localStructure, 0.0f, 2.0f, "%.2f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("model_local_structure_tooltip"),
+			"Multiply Local Structure Strength for this category inside the model, rather than blending its result afterwards. Any value other than 1, on any category, switches the model to per-category control: Automatic Mask is then off, and Skin Structure Strength applies to the Skin category."));
+	}
 	ImGui::Checkbox(T(TKEY("hue_guard"), "Neutral Colour Guard"), &a_strengths.hueGuard);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("hue_guard_tooltip"),
@@ -1321,10 +1448,9 @@ void NeuralRendering::LoadSettings(json& o_json)
 	}
 	if (settings.resolutionMode > 1)
 		settings.resolutionMode = 1;
-	// Scales above native are not offered; a saved one runs at native.
-	SanitizeFloat(settings.resolutionScale, 1.0f, 0.25f, 1.0f);
-	SanitizeFloat(settings.resolutionScaleX, 1.0f, 0.25f, 1.0f);
-	SanitizeFloat(settings.resolutionScaleY, 1.0f, 0.25f, 1.0f);
+	SanitizeFloat(settings.resolutionScale, 1.0f, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
+	SanitizeFloat(settings.resolutionScaleX, 1.0f, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
+	SanitizeFloat(settings.resolutionScaleY, 1.0f, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
 	if (settings.preset >= static_cast<uint>(Preset::kCount))
 		settings.preset = static_cast<uint>(Preset::kFull);
 
@@ -1403,10 +1529,15 @@ void NeuralRendering::DestroyFrameResources()
 	activePlacement = UINT_MAX;
 
 	ReleaseTexture(outputTexture);
-	ReleaseTexture(finishedImageTexture);
+	for (auto*& texture : finishedImageTextures)
+		ReleaseTexture(texture);
+	finishedImageLastSlot = 0;
 	ReleaseTexture(finishedImageDepthSnapshot);
 	finishedImageGuidesReady = false;
 	ReleaseTexture(materialCategoriesSnapshot);
+	categoryPresence->Release();
+	idle = false;
+	unaffectedFrames = 0;
 	ReleaseTexture(heldColor);
 	ReleaseTexture(heldDepth);
 	ReleaseTexture(heldCategories);
@@ -1442,6 +1573,59 @@ void NeuralRendering::BeginFrame()
 	if (heldColor && (!compareView.frameHold || !settings.enabled || !frameHoldPlacement ||
 						 heldPlacement != settings.placement))
 		ReleaseFrameHold();
+
+	UpdateIdle();
+}
+
+void NeuralRendering::UpdateIdle()
+{
+	// How long the screen must hold nothing affected before Neural Rendering stands down, so a character
+	// at the edge of the frame does not toggle it: every restart resets the model's history.
+	constexpr uint32_t kIdleDelayFrames = 30;
+
+	const bool wasIdle = idle;
+	idle = false;
+	// Diagnostic views and comparisons show the model's work, however little there is.
+	const bool showingModel = settings.debugCategoryView || settings.rawModelOutput || compareView.wipe ||
+	                          compareView.frameHold || debugState.guardClampView || debugState.broadBandView ||
+	                          debugState.detailBandView || debugState.measurePeak || compareStep != 0;
+	if (!settings.enabled || !IsDLSSActive() || !IsAvailable() || showingModel) {
+		unaffectedFrames = 0;
+		categoryPresence->Reset();
+		return;
+	}
+
+	const auto affected = AffectedCategoryCodes();
+	if (affected == 0) {
+		// Nothing anywhere would change. Drop old scans so a later change waits for a fresh one.
+		idle = true;
+		unaffectedFrames = 0;
+		categoryPresence->Reset();
+		return;
+	}
+
+	// The snapshot is complete here: FinishCategoryCapture() has added the forward draws.
+	std::optional<std::uint32_t> present;
+	if (materialCategoriesSnapshot && materialCategoriesSnapshot->srv) {
+		const auto guide = Util::ConvertToDynamic(float2{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight });
+		const auto width = std::min(static_cast<uint32_t>(guide.x), materialCategoriesSnapshot->desc.Width);
+		const auto height = std::min(static_cast<uint32_t>(guide.y), materialCategoriesSnapshot->desc.Height);
+		globals::profiler->BeginPass("NeuralRendering::CategoryPresence");
+		const bool scanned = categoryPresence->Scan(materialCategoriesSnapshot->srv.get(), width, height);
+		globals::profiler->EndPass();
+		if (scanned)
+			present = categoryPresence->Latest();
+	}
+	// A scan is a few frames old, so an affected character is picked up that late; without a scan, run.
+	if (present && (*present & affected) == 0)
+		unaffectedFrames = std::min(unaffectedFrames + 1, kIdleDelayFrames);
+	else
+		unaffectedFrames = 0;
+	idle = unaffectedFrames >= kIdleDelayFrames;
+
+	// The model's history stopped with it, so restart it clean.
+	if (wasIdle && !idle)
+		resetThisFrame = true;
 }
 
 Texture2D* NeuralRendering::EnsureOutputTexture()
@@ -1470,7 +1654,7 @@ Texture2D* NeuralRendering::EnsureOutputTexture()
 
 ID3D11Resource* NeuralRendering::PrepareUpscaleInput(ID3D11Resource* a_color, ID3D11Resource* a_superResolutionMotionVectors)
 {
-	if (!loaded || !settings.enabled ||
+	if (!loaded || !settings.enabled || idle ||
 		!(IsPlacement(Placement::kBeforeUpscaling) || IsPlacement(Placement::kSeparateUpscaling)) ||
 		!IsDLSSActive() || !IsAvailable())
 		return a_color;
@@ -1546,7 +1730,8 @@ void NeuralRendering::ResolveUpscaledFrame(Texture2D* a_upscaled)
 	if (!loaded)
 		return;
 
-	if (a_upscaled && settings.enabled && IsDLSSActive() &&
+	// Idle, Separate Upscaling must not apply a residual left from an earlier frame.
+	if (a_upscaled && settings.enabled && !idle && IsDLSSActive() &&
 		(IsPlacement(Placement::kAfterUpscaling) || IsPlacement(Placement::kSeparateUpscaling))) {
 		auto* output = EnsureOutputTexture();
 		bool resultValid = false;
@@ -1642,32 +1827,47 @@ void NeuralRendering::SetupGeometryCategory(RE::BSRenderPass* a_pass)
 	auto state = globals::state;
 	constexpr auto humanoidFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::IsHumanoidActor);
 	constexpr auto hairFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::IsHair);
+	constexpr auto groupLowFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::NeuralObjectGroupLow);
+	constexpr auto groupHighFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::NeuralObjectGroupHigh);
 
 	// Set category flags for both deferred and forward lighting draws.
 	const bool writesCategories = deferred->deferredPass || forwardCaptureActive;
 
 	bool isHumanoidActor = false;
 	bool isHair = false;
+	auto group = ObjectGroup::kEverythingElse;
 	if (writesCategories && settings.enabled && actorTypeNPCKeyword && a_pass->geometry) {
 		// Hair by shader authoring (wigs) or by head part (hairlines, braids and
 		// strands authored with other shader types); see Lighting.hlsl.
 		isHair = IsHairTintShader(a_pass);
-		if (auto userData = a_pass->geometry->GetUserData()) {
-			if (auto actor = userData->As<RE::Actor>()) {
-				// Humanoid equipment excludes skin, hair, and eyes, which the shader classifies first.
-				if (auto race = actor->GetRace())
-					isHumanoidActor = race->HasKeyword(actorTypeNPCKeyword);
-				isHair = isHair || IsHairHeadPartGeometry(actor, a_pass->geometry);
-			}
+		RE::Actor* actor = nullptr;
+		if (auto userData = a_pass->geometry->GetUserData())
+			actor = userData->As<RE::Actor>();
+		if (actor) {
+			// Humanoid equipment excludes skin, hair, and eyes, which the shader classifies first.
+			if (auto race = actor->GetRace())
+				isHumanoidActor = race->HasKeyword(actorTypeNPCKeyword);
+			isHair = isHair || IsHairHeadPartGeometry(actor, a_pass->geometry);
 		}
+		// Object group from the owning actor, after theosw/theosrenderpipeline (TRP); no actor is
+		// Everything Else.
+		if (actor && actor == RE::PlayerCharacter::GetSingleton())
+			group = ObjectGroup::kPlayer;
+		else if (actor)
+			group = isHumanoidActor ? ObjectGroup::kNpc : ObjectGroup::kCreature;
 	}
 
 	auto& descriptor = state->permutationData.ExtraShaderDescriptor;
-	descriptor &= ~(humanoidFlag | hairFlag);
+	descriptor &= ~(humanoidFlag | hairFlag | groupLowFlag | groupHighFlag);
 	if (isHumanoidActor)
 		descriptor |= humanoidFlag;
 	if (isHair)
 		descriptor |= hairFlag;
+	const auto groupBits = static_cast<uint32_t>(group);
+	if (groupBits & 1u)
+		descriptor |= groupLowFlag;
+	if (groupBits & 2u)
+		descriptor |= groupHighFlag;
 }
 
 void NeuralRendering::CaptureCategories()
@@ -1786,6 +1986,7 @@ NeuralRendering::Options NeuralRendering::MakeOptions() const
 	const auto& upscalingSettings = globals::features::upscaling.settings;
 	Options options{};
 	options.style = settings.style;
+	options.network = settings.network;
 	options.intensity = settings.intensity;
 	options.colorStrength = settings.colorStrength;
 	options.transferStrength = settings.transferStrength;
@@ -1804,6 +2005,10 @@ NeuralRendering::Options NeuralRendering::MakeOptions() const
 	setCategoryStrengths(MaterialCategory::kFoliage, settings.foliageStrengths);
 	setCategoryStrengths(MaterialCategory::kLandscape, settings.landscapeStrengths);
 	setCategoryStrengths(MaterialCategory::kEquipment, settings.equipmentStrengths);
+	setCategoryStrengths(MaterialCategory::kEverythingElseGroup, settings.everythingElseGroupStrengths);
+	setCategoryStrengths(MaterialCategory::kPlayer, settings.playerStrengths);
+	setCategoryStrengths(MaterialCategory::kNpc, settings.npcStrengths);
+	setCategoryStrengths(MaterialCategory::kCreature, settings.creatureStrengths);
 	options.depthAwareResolve = settings.depthAwareResolve;
 	options.alternateFrames = settings.alternateFrames;
 	options.localToneStrength = settings.localToneStrength;
@@ -2005,6 +2210,10 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 	options.colorDomain = sceneLinear ? ColorDomain::kSceneLinear : ColorDomain::kDisplayGamma;
 	// Finished Image uses an identity display transform regardless of the stored proxy curve.
 	options.proxyCurve = ProxyCurve::kDisplayMatched;
+	// The tonemap target switches between the framebuffer and an imagespace temp target as
+	// post-tonemap effects come and go; the image is the same, so keep history. Frame Hold
+	// requests its own resets on capture and release.
+	options.continuousColorSource = true;
 
 	// Frame Hold: evaluate one captured frame every frame instead of the live one. The live
 	// guides were still consumed above, so the one-evaluation-per-frame contract holds.
@@ -2167,14 +2376,17 @@ void NeuralRendering::CaptureFinishedImageGuides()
 
 Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DESC& a_targetDesc)
 {
-	auto*& texture = finishedImageTexture;
-	if (texture && texture->desc.Width == a_targetDesc.Width && texture->desc.Height == a_targetDesc.Height &&
-		texture->desc.Format == a_targetDesc.Format && texture->desc.SampleDesc.Count == a_targetDesc.SampleDesc.Count)
-		return texture;
+	for (std::size_t slot = 0; slot < finishedImageTextures.size(); ++slot) {
+		const auto* cached = finishedImageTextures[slot];
+		if (cached && cached->desc.Width == a_targetDesc.Width && cached->desc.Height == a_targetDesc.Height &&
+			cached->desc.Format == a_targetDesc.Format && cached->desc.SampleDesc.Count == a_targetDesc.SampleDesc.Count) {
+			finishedImageLastSlot = slot;
+			return finishedImageTextures[slot];
+		}
+	}
 
-	ReleaseTexture(texture);
-
-	// Require a single-sample typed UAV format compatible with CopyResource.
+	// Require a single-sample typed UAV format compatible with CopyResource. Checked before a slot
+	// is picked so a rejected format never evicts the other target's texture.
 	auto device = globals::d3d::device;
 	D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support2{ a_targetDesc.Format, 0 };
 	const bool uavCapable = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &support2, sizeof(support2))) &&
@@ -2189,6 +2401,18 @@ Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DES
 		}
 		return nullptr;
 	}
+
+	// Fill an empty slot first; otherwise replace the one not used last (a stale size after a
+	// resolution change, or a third format).
+	std::size_t replaceSlot = (finishedImageLastSlot + 1) % finishedImageTextures.size();
+	for (std::size_t slot = 0; slot < finishedImageTextures.size(); ++slot) {
+		if (!finishedImageTextures[slot]) {
+			replaceSlot = slot;
+			break;
+		}
+	}
+	auto*& texture = finishedImageTextures[replaceSlot];
+	ReleaseTexture(texture);
 
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = a_targetDesc.Width;
@@ -2209,14 +2433,15 @@ Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DES
 		return nullptr;
 	}
 
-	logger::debug("[NeuralRendering] Finished Image output allocated {}x{} format {}",
-		desc.Width, desc.Height, static_cast<int>(desc.Format));
+	finishedImageLastSlot = replaceSlot;
+	logger::debug("[NeuralRendering] Finished Image output allocated {}x{} format {} (slot {})",
+		desc.Width, desc.Height, static_cast<int>(desc.Format), replaceSlot);
 	return texture;
 }
 
 void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
 {
-	if (!loaded || !settings.enabled || !IsPlacement(Placement::kFinishedImage))
+	if (!loaded || !settings.enabled || idle || !IsPlacement(Placement::kFinishedImage))
 		return;
 	// Matches every pipeline pass's own DisableInMainLoadingMenu()-style guard - nothing should
 	// be editing the main menu background or a loading screen.
