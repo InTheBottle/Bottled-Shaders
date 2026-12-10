@@ -476,9 +476,10 @@ void RadianceReflections::Draw()
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Pack");
 		ProfilePass profilePass("RadianceReflections::Pack");
-		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depth->srv.get(), result->srv.get(), texNormalRough->srv.get(), texHitDist->srv.get() };
+		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depth->srv.get(), result->srv.get(), texNormalRough->srv.get(), texHitDist->srv.get(),
+			REX::W32::AsReal(rts[NORMALROUGHNESS].SRV) };
 		ID3D11UnorderedAccessView* uavs[] = { texPacked->uav.get() };
-		context->CSSetShaderResources(0, 5, srvs);
+		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		context->CSSetShader(packCS.get(), nullptr, 0);
 		context->Dispatch(((uint)std::ceil(fullDyn.x) + 7) / 8, ((uint)std::ceil(fullDyn.y) + 7) / 8, 1);
