@@ -4263,6 +4263,7 @@
     "feature.radiance_cascades.voxel_gi": "Voxel GI",
     "feature.radiance_cascades.voxel_gi_section": "Voxel Scene",
     "feature.radiance_cascades.voxel_gi_tooltip": "Light from off screen is traced through a voxel copy of the loaded world, lit by the sun, sky, lamps and glowing surfaces, in place of the far and interior layers. The voxels cover the loaded cells and, further out, the worldspace's LOD.",
+    "feature.radiance_cascades.voxel_lod_trees": "Billboard tree LOD: %zu blocks, %zu trees",
     "feature.radiance_cascades.voxel_mode_albedo": "Albedo",
     "feature.radiance_cascades.voxel_mode_emissive": "Emissive",
     "feature.radiance_cascades.voxel_mode_faces": "Facing",

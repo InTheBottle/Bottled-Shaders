@@ -31,6 +31,8 @@ public:
 		size_t modelsPending = 0;
 		size_t poolEntries = 0;
 		size_t emitters = 0;
+		size_t treeBlocks = 0;
+		size_t lodTrees = 0;
 	};
 
 	/** @brief Creates the clipmap textures and work buffers. */
@@ -46,14 +48,17 @@ public:
 	/** @brief Renders the debug view from the camera this frame. */
 	void DrawDebugView(uint a_mode, bool a_behind);
 
-	/** @brief Whether the clipmap has been filled since the last reset, so the cascades can trace it. */
+	/** @brief Whether the clipmap has been filled since the last reset or jump past a level's window, so the cascades can trace it. */
 	bool Active() const { return Ready() && valid && filled; }
 	/** @brief Sets the share of the game's ambient that lights the voxels; mirrors the cascades' AmbientBounce. */
 	void SetAmbientScale(float a_scale) { cbData.AmbientScale = a_scale; }
+	/** @brief Sets the share of the voxels' own gathered light that bounces again; mirrors the cascades' multi-bounce on the screen radiance. */
+	void SetBounce(float a_bounce) { cbData.Bounce = a_bounce; }
 	/** @brief Constant buffer holding the level windows (VoxelCB), as the last Update left it. */
 	ID3D11Buffer* GetCB() const { return cb ? cb->CB() : nullptr; }
 	ID3D11ShaderResourceView* GetGeometrySRV() const { return geometry ? geometry->srv.get() : nullptr; }
 	ID3D11ShaderResourceView* GetRadianceSRV() const { return radiance ? radiance->srv.get() : nullptr; }
+	ID3D11ShaderResourceView* GetAveragesSRV() const { return averages ? averages->srv.get() : nullptr; }
 
 	Texture2D* GetDebugTexture() const { return debugTexture.get(); }
 	const Stats& GetStats() const { return stats; }
@@ -67,6 +72,7 @@ private:
 		float radius = 0.0f;
 		const void* model = nullptr;  ///< Key of the cached model; null for landscape, which always takes the triangle path.
 		bool lod = false;
+		bool prebuilt = false;  ///< Cells built here and stored with VoxelModels::Submit, with no triangles behind them.
 		TriShapeRef data;  ///< Keeps vertexBuffer and indexBuffer alive after the shape drops or swaps them.
 		ID3D11Buffer* vertexBuffer = nullptr;
 		ID3D11Buffer* indexBuffer = nullptr;
@@ -89,6 +95,7 @@ private:
 		std::array<int, 3> lo{};
 		std::array<int, 3> hi{};
 		bool started = false;
+		bool scroll = false;
 		std::vector<std::shared_ptr<const Mesh>> meshes;
 		size_t next = 0;
 	};
@@ -133,14 +140,19 @@ private:
 		uint DebugSize[2];
 		uint DebugBehind;
 		float AmbientScale;
-		uint LightLevel;
-		uint LightSlice;
+		uint LightPeriod;
+		uint LightFreshPeriod;
 		uint LightCount;
 		uint LightFlags;
 		float EmitterSphere[kMaxEmitters][4];
 		float EmitterColor[kMaxEmitters][4];
 		uint EmitterCount;
-		uint EmitterPad[3];
+		uint LightFrame;
+		float LightBlend;
+		float Bounce;
+		float EmitterWeight[kMaxEmitters];
+		float TraceCamera[4];
+		float EmitterGain[kMaxEmitters];
 	};
 	static_assert(sizeof(VoxelCB) % 16 == 0);
 
@@ -187,8 +199,9 @@ private:
 	static_assert(sizeof(StampItem) == 144);
 
 	void Gather();
-	/// Picks the brightest glowing meshes as sphere emitters that light the voxels and are sampled directly by the cascades.
+	/// Picks the glowing meshes that light the camera's surroundings most as sphere emitters that light the voxels and are sampled directly by the cascades.
 	void SelectEmitters();
+	void WriteEmitters();
 	/// Texture slots of one per-texture GPU table, filled by one compute pass per texture.
 	struct SlotTable
 	{
@@ -196,18 +209,33 @@ private:
 		std::vector<uint16_t> free;
 	};
 
-	void Visit(RE::NiAVObject* a_object, int a_depth, bool a_lod, std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found);
-	std::shared_ptr<const Mesh> MakeMesh(RE::BSTriShape& a_shape, bool a_lod) const;
+	/// A billboard tree LOD block's visible trees as one prebuilt model of forest cells at the LOD levels.
+	struct TreeBlock
+	{
+		std::unique_ptr<char> key;  ///< Model key unique to this record for its lifetime.
+		uint64_t signature = 0;
+		std::shared_ptr<const Mesh> mesh;
+		size_t trees = 0;
+		bool seen = false;
+	};
+
+	void GatherTreeLOD(std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found);
+	void AddTreeBlock(RE::BGSDistantTreeBlock& a_block, std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found);
+	void Visit(RE::NiAVObject* a_object, int a_depth, bool a_lod, std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found, const RE::NiTransform* a_parentWorld = nullptr);
+	std::shared_ptr<const Mesh> MakeMesh(RE::BSTriShape& a_shape, bool a_lod, const RE::NiTransform* a_world = nullptr) const;
 	bool Qualifies(const Mesh& a_mesh, uint a_level) const;
+	bool IsSubVoxel(const Mesh& a_mesh, uint a_level) const;
+	bool JobFits(const Job& a_job, const Batch& a_batch) const;
 	bool BoundsBox(const Mesh& a_mesh, uint a_level, std::array<int, 3>& o_lo, std::array<int, 3>& o_hi) const;
 	void MarkDirty(const Mesh& a_mesh);
-	void AddJob(uint a_level, const std::array<int, 3>& a_lo, const std::array<int, 3>& a_hi, bool a_front);
+	void AddJob(uint a_level, const std::array<int, 3>& a_lo, const std::array<int, 3>& a_hi, bool a_scroll);
 	void Scroll(const RE::NiPoint3& a_camera);
 	void Clear(uint a_level, const std::array<int, 3>& a_lo, const std::array<int, 3>& a_hi, bool a_radiance);
 	bool TextureSlot(RE::NiSourceTexture* a_texture, SlotTable& a_table, ID3D11ComputeShader* a_shader, Buffer& a_output, uint a_groups, uint& o_slot, uint& a_budget);
 	void PruneTextures();
 	void Voxelize();
 	Emit EmitMesh(const Mesh& a_mesh, uint a_level, const std::array<int, 3>& a_lo, const std::array<int, 3>& a_hi, Batch& a_batch);
+	Emit EmitSubVoxel(const Mesh& a_mesh, uint a_level, const std::array<int, 3>& a_lo, const std::array<int, 3>& a_hi, Batch& a_batch);
 	void Dispatch(uint a_triangles, uint a_entries);
 	void Light();
 	void BindClipmap(bool a_writable);
@@ -240,6 +268,16 @@ private:
 	SlotTable thumbSlots;
 	std::deque<Job> jobs;
 	std::deque<Addition> additions;
+	/// A selected emitter fading in while wanted and out once dropped, so the set changes without a step in light.
+	struct Emitter
+	{
+		std::shared_ptr<const Mesh> mesh;
+		float weight = 0.0f;
+		bool wanted = true;
+	};
+	std::vector<Emitter> emitters;
+	std::vector<std::shared_ptr<const Mesh>> wantedEmitters;
+	std::unordered_map<const RE::BGSDistantTreeBlock*, TreeBlock> treeBlocks;
 	std::vector<Item> batch;
 	std::vector<StampItem> stamps;
 	VoxelModels models;
@@ -249,6 +287,7 @@ private:
 	bool filled = false;  ///< Every job queued since the last reset has run once.
 	const void* owner = nullptr;
 	uint32_t lastGather = 0;
-	uint lightStep = 0;
+	uint lightFrame = 0;
 	Stats stats;
+	uint32_t skinnedSeen = 0;  ///< Skinned shapes Visit has met, so a switch can tell its drawn child held only those.
 };

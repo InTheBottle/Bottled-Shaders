@@ -6,7 +6,7 @@
 Texture3D<uint> Geometry : register(t0);
 Texture3D<uint> Albedo : register(t1);
 Texture3D<uint> Emissive : register(t2);
-Texture3D<float3> Radiance : register(t3);
+Texture3D<uint> Radiance : register(t3);
 RWTexture2D<float4> Output : register(u0);
 
 static const uint kMaxSteps = 1024;
@@ -63,11 +63,10 @@ static const float3 kLevelTint[kVoxelLevels] = { float3(1.0, 0.45, 0.45), float3
 				uint face = axis * 2 + (local[axis] < 0 ? 1 : 0);
 				if (!(geometry & (1u << face)))
 					face = firstbitlow(geometry & kVoxelFaceMask);
-				const float3 radiance = Radiance[uint3(texel.x + face * kVoxelDim, texel.y, texel.z)];
+				const float3 radiance = UnpackVoxelRadiance(Radiance[uint3(texel.x + face * kVoxelDim, texel.y, texel.z)]);
 				colour = pow(max(radiance, 0) / (1.0 + max(radiance, 0)), 1.0 / 2.2);
 				glow = 0;
-			}
-			else
+			} else
 				colour = albedo * shade + emissive;
 			break;
 		}

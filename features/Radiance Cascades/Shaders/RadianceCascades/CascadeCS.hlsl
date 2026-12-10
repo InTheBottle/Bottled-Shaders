@@ -29,7 +29,8 @@ Texture2D<float> ParentShare : register(t20);
 
 #define VOXEL_RADIANCE
 Texture3D<uint> Geometry : register(t15);
-Texture3D<float3> VoxelRadiance : register(t16);  // VoxelLightCS, six faces stacked along x
+Texture3D<uint> VoxelRadiance : register(t16);  // VoxelLightCS, six packed faces stacked along x
+StructuredBuffer<uint> VoxelAverages : register(t18);
 #include "RadianceCascades/Voxel/VoxelTrace.hlsli"
 
 RWTexture2D<float4> OutCascade : register(u0);
@@ -156,7 +157,7 @@ float3 VoxelOffscreenRadiance(float3 P, float3 N, float3 direction, float jitter
 	const float3 nWS = normalize(FrameBuffer::ViewToWorld(N, false));
 	const float3 dWS = normalize(FrameBuffer::ViewToWorld(direction, false));
 	const float3 surface = FrameBuffer::ViewToWorld(P) + FrameBuffer::CameraPosAdjust.xyz;
-	const float4 hit = VoxelCone(surface + (nWS * 0.5 + dWS * jitter) * kVoxelSize0, dWS, kVoxelSpread, kVoxelSteps, surface);
+	const float4 hit = VoxelCone(surface + (nWS * 0.5 + dWS * jitter) * kVoxelSize0, dWS, kVoxelSpread, kVoxelSteps, 0, surface, nWS);
 	float3 L = hit.rgb;
 	[branch] if (!SharedData::InInterior && FarSky > 0 && hit.a > 0)
 		L += hit.a * FarSky * ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(dWS))));
@@ -164,16 +165,22 @@ float3 VoxelOffscreenRadiance(float3 P, float3 N, float3 direction, float jitter
 }
 
 static const float kEmitterEdgeFade = 0.05;  // screen share over which an emitter leaving the view hands over from the screen trace
+static const float kEmitterTapSpread = 0.7;  // radii from the centre of the four outer depth taps that measure how much of an emitter is in view
+static const float2 kEmitterTaps[5] = { float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };
 
 // Light from the voxel scene's strong emitters, each sampled directly with a voxel shadow ray so it holds when the emitter leaves the screen.
-// An emitter in view and in front of the depth buffer is left to the screen trace. moment gets the view direction weighted by luminance.
-float3 VoxelEmitterRadiance(float3 P, float3 N, out float3 moment)
+// An emitter in view and in front of the depth buffer is left to the screen trace. moment: view direction and total weighted by luminance arriving before the cosine.
+float3 VoxelEmitterRadiance(float3 P, float3 N, float2 random, out float4 moment)
 {
 	const float3 nWS = normalize(FrameBuffer::ViewToWorld(N, false));
 	const float3 surface = FrameBuffer::ViewToWorld(P) + FrameBuffer::CameraPosAdjust.xyz;
 	const float3 origin = surface + nWS * (0.5 * kVoxelSize0);
 	float3 L = 0;
 	moment = 0;
+	const float z = random.y * 2.0 - 1.0;
+	float s, c;
+	sincos(random.x * Math::TAU, s, c);
+	const float3 target = float3(float2(c, s) * sqrt(saturate(1.0 - z * z)), z) * 0.8;
 	[loop] for (uint i = 0; i < EmitterCount; ++i)
 	{
 		const float3 centreView = FrameBuffer::WorldToView(EmitterSphere[i].xyz - FrameBuffer::CameraPosAdjust.xyz);
@@ -183,14 +190,23 @@ float3 VoxelEmitterRadiance(float3 P, float3 N, out float3 moment)
 			const float2 uv = (centreView.xy / centreView.z - NDCToViewAdd) / NDCToViewMul;
 			const float2 edge = saturate(min(uv, 1.0 - uv) / kEmitterEdgeFade);
 			[branch] if (all(uv > 0 && uv < 1))
-				onScreen = edge.x * edge.y * (DepthNormal[(uint2)(uv * WorkSize)].x > centreView.z - EmitterSphere[i].w);
+			{
+				const float2 spread = kEmitterTapSpread * EmitterSphere[i].w / (centreView.z * NDCToViewMul);
+				float visible = 0;
+				[unroll] for (uint k = 0; k < 5; ++k)
+				{
+					const float2 tap = saturate(uv + spread * kEmitterTaps[k]);
+					visible += DepthNormal[min((uint2)(tap * WorkSize), WorkSize - 1)].x > centreView.z - EmitterSphere[i].w;
+				}
+				onScreen = edge.x * edge.y * visible * 0.2;
+			}
 		}
 		[branch] if (onScreen < 1)
 		{
 			float3 direction;
-			const float3 incoming = EmitterLight(i, origin, surface, true, direction) * (saturate(dot(nWS, direction)) * (1.0 - onScreen));
-			L += incoming;
-			moment += FrameBuffer::WorldToView(direction, false) * dot(incoming, float3(0.2126, 0.7152, 0.0722));
+			const float3 arriving = EmitterLight(i, origin, 0, surface, nWS, true, target, direction) * (1.0 - onScreen);
+			L += arriving * saturate(dot(nWS, direction));
+			moment += float4(FrameBuffer::WorldToView(direction, false), 1.0) * dot(arriving, float3(0.2126, 0.7152, 0.0722));
 		}
 	}
 	return L;
@@ -200,6 +216,16 @@ float3 SliceTangent(float3 P, float3 N, float3 rayStep)
 {
 	const float3 tangent = P * dot(N, rayStep) - rayStep * dot(N, P);
 	return tangent * ((dot(tangent, rayStep) < 0 ? -1.0 : 1.0) * rsqrt(max(dot(tangent, tangent), 1e-20)));
+}
+
+// A direction in this probe direction's azimuth sector, cosine-weighted between cosLo and cosHi from the normal, as the cascades' open share weighs light.
+float3 OffscreenDirection(float3 P, float3 N, float2 dir, float cosLo, float cosHi, float2 random)
+{
+	float s, c;
+	sincos((random.x - 0.5) * (Math::TAU / (kTile0 * kTile0)), s, c);
+	const float2 rotated = float2(dir.x * c - dir.y * s, dir.x * s + dir.y * c);
+	const float cosine = clamp(sqrt(lerp(cosLo * cosLo, cosHi * cosHi, random.y)), 0.02, 1.0);
+	return cosine * N + sqrt(saturate(1.0 - cosine * cosine)) * SliceTangent(P, N, float3(NDCToViewMul * rotated * RcpWorkSize, 0));
 }
 
 static const float kMeanCosine = 0.65625;  // cosine-weighted mean of the four elevation bands below
@@ -304,6 +330,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 	// Jitter the start per frame so the fixed sample count doesn't band.
 	const float ign = frac(frac(52.9829189 * frac(dot(probePos, float2(0.06711056, 0.00583715)))) + (reversebits(FrameIndex & 3u) >> 30) * 0.25);
 	const float jitter = frac(ign + j * 0.61803399);
+	const float2 coneRandom = frac(float2(ign, frac(ign * 13.6180339)) + (FrameIndex & 1023u) * float2(0.7548776662, 0.5698402910) + j * float2(0.38196601, 0.61803399));
 	const float stepLen = IntervalLength / StepCount;
 	const float3 rayStep = float3(NDCToViewMul * dir * RcpWorkSize, 0);
 	const float minLength2 = viewZ * viewZ * 1e-6;
@@ -465,10 +492,14 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 			[branch] if (CascadeIndex == 0)
 			{
 				const float meanCosine = openCosine / openShare;
-				const float3 direction = meanCosine * N + sqrt(saturate(1.0 - meanCosine * meanCosine)) * SliceTangent(P, N, rayStep);
+				float3 direction = meanCosine * N + sqrt(saturate(1.0 - meanCosine * meanCosine)) * SliceTangent(P, N, rayStep);
 				float3 L;
 				[branch] if (VoxelEnabled)
+				{
+					const float band = 0.5 * min(meanCosine, 1.0 - meanCosine);
+					direction = OffscreenDirection(P, N, dir, meanCosine - band, meanCosine + band, coneRandom);
 					L = VoxelOffscreenRadiance(P, N, direction, jitter);
+				}
 				else if (InteriorEnabled)
 					L = InteriorRadiance(P, N, direction);
 				else L = OffscreenRadiance(P, N, direction, jitter);
@@ -484,10 +515,13 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 	[branch] if (CascadeIndex == 0 && share > 1e-4)
 	{
 		const float meanCosine = 0.5 * (1.0 + sqrt(saturate(1.0 - 2.0 * share)));
-		const float3 direction = meanCosine * N + sqrt(1.0 - meanCosine * meanCosine) * SliceTangent(P, N, rayStep);
+		float3 direction = meanCosine * N + sqrt(1.0 - meanCosine * meanCosine) * SliceTangent(P, N, rayStep);
 		float3 L = 0;
 		[branch] if (VoxelEnabled)
+		{
+			direction = OffscreenDirection(P, N, dir, sqrt(saturate(1.0 - 2.0 * share)), 1.0, coneRandom);
 			L = VoxelOffscreenRadiance(P, N, direction, jitter);
+		}
 		else if (InteriorEnabled)
 			L = InteriorRadiance(P, N, direction);
 		else if (FarEnabled)
@@ -496,13 +530,13 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 		moment += float4(direction, 1.0) * (dot(L, kLuminance) * 2.0 * share);
 	}
 
-	// Emitters once per probe, in its first direction: the resolve averages a probe's four directions and doubles them.
-	[branch] if (CascadeIndex == 0 && VoxelEnabled && EmitterCount > 0 && j == 0)
+	// Emitters sampled in each of the probe's four directions with its own quarter of the shadow target's azimuth (the resolve averages four and doubles, so each carries half).
+	[branch] if (CascadeIndex == 0 && VoxelEnabled && EmitterCount > 0)
 	{
-		float3 emitterMoment;
-		const float3 L = VoxelEmitterRadiance(P, N, emitterMoment);
-		merged += 2.0 * L;
-		moment += float4(4.0 * emitterMoment, 4.0 * dot(L, kLuminance));
+		float4 emitterMoment;
+		const float3 L = VoxelEmitterRadiance(P, N, float2((j + coneRandom.x) / dirCount, coneRandom.y), emitterMoment);
+		merged += (2.0 / dirCount) * L;
+		moment += (2.0 / dirCount) * emitterMoment;
 	}
 
 	OutCascade[dtid.xy] = float4(merged, visibility);

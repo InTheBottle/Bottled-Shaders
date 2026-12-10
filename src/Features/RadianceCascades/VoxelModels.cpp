@@ -51,7 +51,7 @@ namespace
 		return bits;
 	}
 
-	// Conservative dominant-axis column raster, mirroring the loop in VoxelizeCS.hlsl; positions are in cells.
+	// Conservative dominant-axis column raster, mirroring the loop in VoxelizeCS.hlsl; positions are in cells. Visits (x, y, z, column wholly inside the triangle, cells in the column).
 	template <class F>
 	void Raster(const Vec (&p)[3], const Vec& n, const int (&dims)[3], F&& a_visit)
 	{
@@ -74,6 +74,7 @@ namespace
 		for (int v = cellMinY; v <= cellMaxY; ++v) {
 			for (int u = cellMinX; u <= cellMaxX; ++u) {
 				bool overlaps = true;
+				bool inside = true;
 				for (int e = 0; e < 3 && overlaps; ++e) {
 					const Vec& a = q[e];
 					const Vec& b = q[(e + 1) % 3];
@@ -84,6 +85,9 @@ namespace
 					const float cx = static_cast<float>(u) + (gx > 0.0f ? 1.0f : 0.0f);
 					const float cy = static_cast<float>(v) + (gy > 0.0f ? 1.0f : 0.0f);
 					overlaps = winding * (dx * (cy - a.y) - dy * (cx - a.x)) >= 0.0f;
+					const float fx = static_cast<float>(u) + (gx > 0.0f ? 0.0f : 1.0f);
+					const float fy = static_cast<float>(v) + (gy > 0.0f ? 0.0f : 1.0f);
+					inside = inside && winding * (dx * (fy - a.y) - dy * (fx - a.x)) >= 0.0f;
 				}
 				if (!overlaps)
 					continue;
@@ -94,7 +98,7 @@ namespace
 				const int w1 = std::min(static_cast<int>(std::floor(hi)), static_cast<int>(size.z) - 1);
 				for (int w = w0; w <= w1; ++w) {
 					const auto cell = Unswizzle(u, v, w, axis);
-					a_visit(cell[0], cell[1], cell[2]);
+					a_visit(cell[0], cell[1], cell[2], inside, w1 - w0 + 1);
 				}
 			}
 		}
@@ -105,6 +109,7 @@ namespace
 		uint faces = 0;
 		uint r = 0, g = 0, b = 0, count = 0;
 		float area = 0.0f;
+		float share = 0.0f;  // surface in the cell over its face area: a column the triangle wholly covers counts one per column, the rest of its projected area spreads over its edge cells
 		uint uv = 0;
 	};
 
@@ -128,6 +133,14 @@ namespace
 		};
 		return quantize(a_u) | (quantize(a_v) << 12);
 	}
+}
+
+// Read by VoxelStampCS as (step + 1) / 4; a gain of 2 makes a plane through the cell (share about 1, or 0.5 in each of two it straddles) opaque.
+uint VoxelModels::OpacityStep(float a_share)
+{
+	constexpr float kCoverageGain = 2.0f;
+	const float opacity = std::min(1.0f, kCoverageGain * a_share);
+	return static_cast<uint>(std::clamp(static_cast<int>(std::ceil(opacity * 4.0f)) - 1, 0, 3)) << 6;
 }
 
 struct VoxelModels::Shared
@@ -197,6 +210,13 @@ namespace
 		o_built.origin = { lo.x, lo.y, lo.z };
 
 		std::unordered_map<uint, Accum> cells;
+		struct Touch
+		{
+			uint key;
+			bool inside;
+			int column;
+		};
+		std::vector<Touch> touched;
 		for (uint level = a_firstLevel; level < VoxelModels::kLevels; ++level) {
 			const float size = VoxelScene::kVoxelSize0 * static_cast<float>(1u << level);
 			int dims[3];
@@ -257,8 +277,11 @@ namespace
 						colour[c] = sum / 3;
 					}
 				}
-				Raster(p, n, dims, [&](int x, int y, int z) {
-					auto& cell = cells[static_cast<uint>(x) | (static_cast<uint>(y) << 10) | (static_cast<uint>(z) << 20)];
+				touched.clear();
+				Raster(p, n, dims, [&](int x, int y, int z, bool a_inside, int a_column) {
+					const uint key = static_cast<uint>(x) | (static_cast<uint>(y) << 10) | (static_cast<uint>(z) << 20);
+					touched.push_back({ key, a_inside, a_column });
+					auto& cell = cells[key];
 					cell.faces |= faces;
 					cell.r += colour[0];
 					cell.g += colour[1];
@@ -269,18 +292,31 @@ namespace
 						cell.uv = uv;
 					}
 				});
+				const float projected = 0.5f * area * std::max({ std::abs(n.x), std::abs(n.y), std::abs(n.z) });
+				float insideColumns = 0.0f;
+				size_t edgeCells = 0;
+				for (const auto& touch : touched) {
+					if (touch.inside)
+						insideColumns += 1.0f / static_cast<float>(touch.column);
+					else
+						++edgeCells;
+				}
+				const float edgeShare = edgeCells ? std::max(projected - insideColumns, 0.0f) / static_cast<float>(edgeCells) : 0.0f;
+				for (const auto& touch : touched)
+					cells[touch.key].share += touch.inside ? 1.0f / static_cast<float>(touch.column) : edgeShare;
 			}
 			auto& entries = o_built.entries[level];
 			entries.reserve(cells.size());
 			for (const auto& [key, cell] : cells) {
+				const uint opacity = VoxelModels::OpacityStep(cell.share);
 				if (a_uv) {
-					entries.push_back({ key, cell.faces | (cell.uv << 8) });
+					entries.push_back({ key, cell.faces | opacity | (cell.uv << 8) });
 					continue;
 				}
 				const uint r = cell.r / cell.count;
 				const uint g = cell.g / cell.count;
 				const uint b = cell.b / cell.count;
-				entries.push_back({ key, cell.faces | (r << 8) | (g << 16) | (b << 24) });
+				entries.push_back({ key, cell.faces | opacity | (r << 8) | (g << 16) | (b << 24) });
 			}
 		}
 		o_built.ok = true;
@@ -373,6 +409,50 @@ const VoxelModels::Model* VoxelModels::Request(RE::BSTriShape& a_shape, uint a_f
 	return &record.model;
 }
 
+const VoxelModels::Model* VoxelModels::Submit(const void* a_key, const std::array<std::vector<Entry>, kLevels>& a_entries)
+{
+	if (!a_key || !pool)
+		return nullptr;
+	auto [it, inserted] = models.try_emplace(a_key);
+	Record& record = it->second;
+	if (!inserted) {
+		for (auto& range : record.model.ranges)
+			Free(range);
+	}
+	record.model = {};
+	record.used = true;
+	record.pinned = true;
+	auto context = globals::d3d::context;
+	for (uint level = 0; level < kLevels; ++level) {
+		const auto& entries = a_entries[level];
+		if (entries.empty())
+			continue;
+		auto& range = record.model.ranges[level];
+		if (!Allocate(static_cast<uint>(entries.size()), range.offset)) {
+			for (auto& allocated : record.model.ranges) {
+				Free(allocated);
+				allocated = {};
+			}
+			record.model.failed = true;
+			return &record.model;
+		}
+		range.count = static_cast<uint>(entries.size());
+		const D3D11_BOX box{ range.offset * static_cast<uint>(sizeof(Entry)), 0, 0, (range.offset + range.count) * static_cast<uint>(sizeof(Entry)), 1, 1 };
+		context->UpdateSubresource(pool->resource.get(), 0, &box, entries.data(), 0, 0);
+	}
+	record.model.ready = true;
+	return &record.model;
+}
+
+void VoxelModels::Remove(const void* a_key)
+{
+	const auto it = models.find(a_key);
+	if (it == models.end())
+		return;
+	Release(it->second);
+	models.erase(it);
+}
+
 void VoxelModels::Integrate(std::unordered_set<const void*>& o_changed)
 {
 	if (!shared)
@@ -432,7 +512,7 @@ void VoxelModels::Integrate(std::unordered_set<const void*>& o_changed)
 void VoxelModels::Prune()
 {
 	for (auto it = models.begin(); it != models.end();) {
-		if (it->second.used) {
+		if (it->second.used || it->second.pinned) {
 			it->second.used = false;
 			++it;
 			continue;

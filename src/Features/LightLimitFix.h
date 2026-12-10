@@ -26,6 +26,13 @@ struct LightLimitFix : OverlayFeature
 		RE::NiPoint3 position;
 		RE::NiColorA color;
 		float radius;
+		RE::BSGeometry* geometry = nullptr;
+	};
+
+	struct RememberedParticleLight
+	{
+		ResolvedParticleLight light;
+		uint32_t lastSeen = 0;
 	};
 
 	struct VertexColorCacheEntry
@@ -42,6 +49,7 @@ struct LightLimitFix : OverlayFeature
 	eastl::hash_map<RE::BSGeometry*, VertexColorCacheEntry> vertexColorCache;
 	eastl::vector<ResolvedParticleLight> queuedParticleLights;
 	eastl::vector<ResolvedParticleLight> currentParticleLights;
+	eastl::hash_map<RE::BSGeometry*, RememberedParticleLight> rememberedParticleLights;  ///< Particle lights kept while their geometry stays in the world off screen.
 	std::shared_mutex particleLightsMutex;
 
 	bool CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique);

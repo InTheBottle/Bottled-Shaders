@@ -14,6 +14,13 @@ class VoxelModels
 public:
 	static constexpr uint kLevels = 6;  ///< Mirrors VoxelScene::kLevels.
 
+	/// Mirrors the entry encoding read by VoxelStampCS.hlsl.
+	struct Entry
+	{
+		uint cell;     ///< x | y << 10 | z << 20
+		uint payload;  ///< object-space face bits | opacity step << 6 | rgb vertex colour << 8, or u << 8 | v << 20 (12 bits each) for UV models
+	};
+
 	struct Range
 	{
 		uint offset = 0;
@@ -40,6 +47,12 @@ public:
 		const auto it = models.find(a_key);
 		return it != models.end() ? &it->second.model : nullptr;
 	}
+	/** @brief Stores cells built by the caller under a_key at once, replacing any it held; Prune leaves them until Remove. */
+	const Model* Submit(const void* a_key, const std::array<std::vector<Entry>, kLevels>& a_entries);
+	/** @brief Frees a model stored with Submit. */
+	void Remove(const void* a_key);
+	/** @brief Two-bit opacity step for a cell whose surfaces cover a_share of its face, placed above the payload's face bits. */
+	static uint OpacityStep(float a_share);
 	/** @brief Uploads finished builds into the pool, at most a budget per call; returns the meshes that became usable. */
 	void Integrate(std::unordered_set<const void*>& o_changed);
 	/** @brief Frees every model not requested since the previous call. */
@@ -49,13 +62,6 @@ public:
 	size_t GetModelCount() const { return models.size(); }
 	size_t GetPendingCount() const { return pending; }
 	size_t GetUsedEntries() const { return used; }
-
-	/// Mirrors the entry encoding read by VoxelStampCS.hlsl.
-	struct Entry
-	{
-		uint cell;     ///< x | y << 10 | z << 20
-		uint payload;  ///< object-space face bits | rgb vertex colour << 8, or u << 8 | v << 20 (12 bits each) for UV models
-	};
 
 private:
 	struct Built
@@ -73,6 +79,7 @@ private:
 		TriShapeRef data;  ///< Keeps the key's TriShape alive, so the address is not reused while the record exists.
 		Model model;
 		bool used = true;
+		bool pinned = false;  ///< Stored with Submit: kept until Remove.
 	};
 
 	struct Shared;

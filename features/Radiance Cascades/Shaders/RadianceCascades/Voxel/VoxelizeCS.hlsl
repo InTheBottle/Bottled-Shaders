@@ -112,6 +112,8 @@ int3 UnswizzleAxis(int3 v, uint axis)
 			vertexNormal += UnpackRGBA8(Vertices.Load(base[k] + item.NormalOffset)).xyz * 2.0 - 1.0;
 		vertexNormal = Rotate(item, vertexNormal);
 		faces = FaceBits(dot(n, vertexNormal) < 0 ? -n : n);
+		if (item.Flags & kItemTwoSided)
+			faces |= MirrorFaces(faces);
 	} else {
 		faces = FaceBits(n) | FaceBits(-n);
 	}
@@ -124,6 +126,7 @@ int3 UnswizzleAxis(int3 v, uint axis)
 	}
 
 	float3 albedo;
+	float alpha = 1.0;
 	if (item.Flags & kItemLandscape) {
 		float4 w1 = 0;
 		float2 w2 = 0;
@@ -144,9 +147,13 @@ int3 UnswizzleAxis(int3 v, uint axis)
 			const uint packed = Vertices.Load(base[k] + item.UVOffset);
 			uv += float2(f16tof32(packed), f16tof32(packed >> 16)) / 3.0;
 		}
-		albedo = UnpackRGBA8(Thumbs[ThumbIndex(item.ThumbSlot, uv)]).rgb;
+		const float4 texel = UnpackRGBA8(Thumbs[ThumbIndex(item.ThumbSlot, uv)]);
+		albedo = texel.rgb;
+		alpha = texel.a;
 	} else {
-		albedo = TextureAverage(item, 0).rgb;
+		const float4 average = TextureAverage(item, 0);
+		albedo = average.rgb;
+		alpha = average.a;
 	}
 	albedo *= colour.rgb;
 
@@ -161,7 +168,10 @@ int3 UnswizzleAxis(int3 v, uint axis)
 	const bool emits = any(emissive > 1e-3);
 	if (glow && !emits)
 		return;
-	const uint bits = glow ? kVoxelGlow : (faces | ((item.Flags & kItemFoliage) ? kVoxelFoliage : 0));
+	uint opacity = kVoxelOpacity;
+	if (!glow && (item.Flags & kItemAlphaCoverage) && !CutoutOpacity(opacity, alpha))
+		return;
+	const uint bits = glow ? kVoxelGlow : (faces | opacity | ((item.Flags & kItemFoliage) ? kVoxelFoliage : 0));
 
 	const float3 an = abs(n);
 	const uint axis = an.x >= an.y && an.x >= an.z ? 0 : (an.y >= an.z ? 1 : 2);

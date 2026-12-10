@@ -1214,6 +1214,7 @@ bool LightLimitFix::QueueParticleLight(RE::BSRenderPass* a_pass, VertexColorCach
 	resolved.position = a_pass->geometry->world.translate;
 	resolved.color = color;
 	resolved.radius = a_pass->geometry->worldBound.radius;
+	resolved.geometry = a_pass->geometry;
 
 	std::unique_lock lock{ particleLightsMutex };
 	queuedParticleLights.push_back(resolved);
@@ -1265,6 +1266,39 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 	currentParticleLights.clear();
 	std::swap(currentParticleLights, queuedParticleLights);
 
+	const uint32_t frame = globals::state->frameCount;
+	for (const auto& pl : currentParticleLights)
+		rememberedParticleLights[pl.geometry] = { pl, frame };
+
+	auto* worldRoot = RE::Main::WorldRootNode();
+	auto* sceneRoot = globals::game::smState->shadowSceneNode[0];
+	auto inWorld = [&](RE::NiAVObject* a_object) {
+		for (int depth = 0; a_object && depth < 128; ++depth, a_object = a_object->parent) {
+			if (a_object->GetFlags().any(RE::NiAVObject::Flag::kHidden))
+				return false;
+			if (a_object == worldRoot || a_object == sceneRoot)
+				return true;
+		}
+		return false;
+	};
+	currentParticleLights.clear();
+	static eastl::vector<ResolvedParticleLight> offscreen;
+	offscreen.clear();
+	for (auto it = rememberedParticleLights.begin(); it != rememberedParticleLights.end();) {
+		auto& remembered = it->second;
+		if (remembered.lastSeen == frame) {
+			currentParticleLights.push_back(remembered.light);
+		} else if (it->first && inWorld(it->first)) {
+			remembered.light.position = it->first->world.translate;
+			offscreen.push_back(remembered.light);
+		} else {
+			it = rememberedParticleLights.erase(it);
+			continue;
+		}
+		++it;
+	}
+	currentParticleLights.insert(currentParticleLights.end(), offscreen.begin(), offscreen.end());
+
 	auto& effects11 = globals::features::effects11;
 
 	for (const auto& pl : currentParticleLights) {
@@ -1314,6 +1348,7 @@ void LightLimitFix::Hooks::BSGeometry_Destroy::thunk(RE::BSGeometry* This)
 	{
 		std::unique_lock lock{ globals::features::lightLimitFix.particleLightsMutex };
 		globals::features::lightLimitFix.vertexColorCache.erase(This);
+		globals::features::lightLimitFix.rememberedParticleLights.erase(This);
 	}
 	func(This);
 }

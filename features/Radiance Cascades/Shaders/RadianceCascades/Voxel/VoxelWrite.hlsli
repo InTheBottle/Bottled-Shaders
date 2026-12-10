@@ -55,7 +55,10 @@ void MaxEmissive(uint3 texel, float3 emissive)
 
 void WriteVoxel(uint3 texel, uint bits, float3 albedo, bool writeAlbedo, float3 emissive, bool emits)
 {
-	InterlockedOr(Geometry[texel], bits);
+	uint previous;
+	InterlockedOr(Geometry[texel], bits, previous);
+	if ((previous & kVoxelLit) && (bits & ~(previous | (previous >> kVoxelPreviousShift)) & (kVoxelFaceMask | kVoxelGlow)))
+		InterlockedAnd(Geometry[texel], ~kVoxelLit);
 	if (writeAlbedo)
 		AccumulateAlbedo(texel, albedo);
 	if (emits)

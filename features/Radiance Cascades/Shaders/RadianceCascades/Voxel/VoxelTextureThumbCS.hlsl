@@ -16,8 +16,15 @@ static const uint kMaxTaps = 4;
 	const uint2 lo = dtid.xy * size / kThumbSize;
 	const uint2 taps = clamp((dtid.xy + 1) * size / kThumbSize - lo, 1u, kMaxTaps);
 	float4 sum = 0;
+	float3 weighted = 0;
 	for (uint y = 0; y < taps.y; ++y)
-		for (uint x = 0; x < taps.x; ++x)
-			sum += Source.Load(int3(min(lo + uint2(x, y), size - 1), mip));
-	Thumbs[TextureSlot * kThumbSize * kThumbSize + dtid.y * kThumbSize + dtid.x] = PackRGBA8(sum / (float)(taps.x * taps.y));
+		for (uint x = 0; x < taps.x; ++x) {
+			const float4 texel = Source.Load(int3(min(lo + uint2(x, y), size - 1), mip));
+			sum += texel;
+			weighted += texel.rgb * texel.a;
+		}
+	// Cut-out texels hold no colour the game draws, so rgb is weighted by alpha, as in VoxelTextureAverageCS.
+	const float count = (float)(taps.x * taps.y);
+	const float3 colour = sum.a > 1e-3 ? weighted / sum.a : sum.rgb / count;
+	Thumbs[TextureSlot * kThumbSize * kThumbSize + dtid.y * kThumbSize + dtid.x] = PackRGBA8(float4(colour, sum.a / count));
 }

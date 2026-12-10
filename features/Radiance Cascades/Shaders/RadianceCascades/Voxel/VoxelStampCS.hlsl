@@ -51,11 +51,24 @@ uint FindItem(uint index)
 	const uint local = index - item.EntryStart;
 	if (local >= item.EntryCount)
 		return;
+	const uint level = (uint)item.BoxMin.w;
+	[branch] if (item.Flags & kItemSubVoxel)
+	{
+		const int3 voxel = (int3)floor(item.Origin.xyz / VoxelSize(level));
+		const float4 diffuse = UnpackRGBA8(Averages[item.DiffuseSlot]);
+		float3 glowEmissive = item.Emissive.rgb * diffuse.rgb * ((item.Flags & kItemGlow) ? diffuse.a : 1.0);
+		if (item.Flags & kItemGlowTexture)
+			glowEmissive *= UnpackRGBA8(Averages[item.GlowSlot]).rgb;
+		if (all(voxel >= item.BoxMin.xyz) && all(voxel < item.BoxMax.xyz) && any(glowEmissive > 1e-3))
+			WriteVoxel(VoxelTexel(voxel, level), kVoxelGlow, 0, false, glowEmissive, true);
+		return;
+	}
 	const uint2 entry = Entries[item.EntryOffset + local];
 	const float3 cell = float3(entry.x & 1023u, (entry.x >> 10) & 1023u, (entry.x >> 20) & 1023u);
-	const uint objectFaces = entry.y & kVoxelFaceMask;
+	uint objectFaces = entry.y & kVoxelFaceMask;
+	if (item.Flags & kItemTwoSided)
+		objectFaces |= MirrorFaces(objectFaces);
 
-	const uint level = (uint)item.BoxMin.w;
 	const float rcpSize = 1.0 / VoxelSize(level);
 	const float3x3 m = float3x3(item.Transform[0].xyz, item.Transform[1].xyz, item.Transform[2].xyz);
 	const float3 translate = float3(item.Transform[0].w, item.Transform[1].w, item.Transform[2].w);
@@ -91,7 +104,11 @@ uint FindItem(uint index)
 	const bool emits = any(emissive > 1e-3);
 	if (glow && !emits)
 		return;
-	const uint bits = glow ? kVoxelGlow : (faces | ((item.Flags & kItemFoliage) ? kVoxelFoliage : 0));
+	// Coverage thins only coarse voxels, where a pole or fence fills a sliver; at level 0 a misjudged wall would leak between rooms.
+	uint opacity = level == 0 ? kVoxelOpacity : OpacityBits((entry.y >> 6) & 3u);
+	if ((item.Flags & kItemAlphaCoverage) && !CutoutOpacity(opacity, diffuse.a))
+		return;
+	const uint bits = glow ? kVoxelGlow : (faces | opacity | ((item.Flags & kItemFoliage) ? kVoxelFoliage : 0));
 
 	[loop] for (int z = lo.z; z <= hi.z; ++z)
 	{

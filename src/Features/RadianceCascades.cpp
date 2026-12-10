@@ -407,6 +407,7 @@ void RadianceCascades::DrawDebugSection()
 		ImGui::Text(T(TKEY("voxel_stamps"), "This frame: %zu stamped instances, %zu cells"), stats.stamps, stats.entries);
 		ImGui::Text(T(TKEY("voxel_models"), "Models: %zu cached, %zu building, %zu pool cells"), stats.models, stats.modelsPending, stats.poolEntries);
 		ImGui::Text(T(TKEY("voxel_emitters"), "Emitters: %zu"), stats.emitters);
+		ImGui::Text(T(TKEY("voxel_lod_trees"), "Billboard tree LOD: %zu blocks, %zu trees"), stats.treeBlocks, stats.lodTrees);
 		const char* modes[] = { T(TKEY("voxel_mode_albedo"), "Albedo"), T(TKEY("voxel_mode_levels"), "Levels"), T(TKEY("voxel_mode_emissive"), "Emissive"), T(TKEY("voxel_mode_faces"), "Facing"), T(TKEY("voxel_mode_lit"), "Lit") };
 		ImGui::Combo(T(TKEY("voxel_debug_mode"), "View"), &voxelDebugMode, modes, IM_ARRAYSIZE(modes));
 		ImGui::Checkbox(T(TKEY("voxel_debug_behind"), "Look Behind"), &voxelDebugBehind);
@@ -1123,6 +1124,7 @@ void RadianceCascades::Draw()
 
 	if (settings.VoxelGI) {
 		voxelScene.SetAmbientScale(cb.AmbientBounce);
+		voxelScene.SetBounce(cb.MultiBounce * cb.Strength);
 		voxelScene.Update();
 		if (globals::menu->IsOpen())
 			voxelScene.DrawDebugView(static_cast<uint>(voxelDebugMode), voxelDebugBehind);
@@ -1292,6 +1294,7 @@ void RadianceCascades::Draw()
 			if (voxelActive && c == 0) {
 				srvs[15] = voxelScene.GetGeometrySRV();
 				srvs[16] = voxelScene.GetRadianceSRV();
+				srvs[18] = voxelScene.GetAveragesSRV();
 				ID3D11Buffer* voxelCB = voxelScene.GetCB();
 				context->CSSetConstantBuffers(0, 1, &voxelCB);
 			}

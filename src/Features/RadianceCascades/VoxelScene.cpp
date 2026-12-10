@@ -7,6 +7,8 @@
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 
+#include <DirectXPackedVector.h>
+#include <numbers>
 #include <unordered_set>
 
 namespace
@@ -27,14 +29,22 @@ namespace
 	constexpr uint kScratchIndexBytes = 4u << 20;
 	constexpr int kScrollStep = 8;
 	constexpr float kMinRadius = 0.25f;
+	constexpr float kMinSubVoxelRadius = 0.1f;
 	constexpr uint kDebugWidth = 640;
 	constexpr uint kDebugHeight = 360;
 	constexpr uint8_t kCellAttached = 7;
-	constexpr int kLightSlabDepth = 32;
-	constexpr uint kLightSlabs = VoxelScene::kDim / kLightSlabDepth;
+	constexpr uint kLightPeriod = 12;
+	constexpr uint kLightFreshPeriod = 4;  // divides kLightPeriod: VoxelLightCS skips threads off the fresh period before reading the voxel
+	static_assert(kLightPeriod % kLightFreshPeriod == 0);
 	constexpr uint kLightSun = 1;
 	constexpr uint kLightSky = 2;
-	constexpr float kEmitterMinEmissive = 4.0f;  // brightest channel of a mesh's emissive colour times multiplier at which it lights as an emitter
+	constexpr uint kLightSunShadow = 4;
+	constexpr float kEmitterMinEmissive = 2.0f;  // brightest channel of a mesh's emissive colour times multiplier at which it lights as an emitter
+	constexpr float kEmitterMaxGlowMapRadius = 128.0f;
+	constexpr float kEmitterNear = 256.0f;
+	constexpr float kEmitterKeep = 1.5f;  // hysteresis for emitters already chosen
+	constexpr float kEmitterFadeFrames = 30.0f;
+	constexpr float kLightBlend = 0.5f;
 	constexpr int kMaxDepth = 48;
 
 	constexpr uint kItemNormals = 1u << 1;
@@ -44,6 +54,29 @@ namespace
 	constexpr uint kItemGlow = 1u << 5;
 	constexpr uint kItemGlowTexture = 1u << 6;
 	constexpr uint kItemAtlas = 1u << 7;
+	constexpr uint kItemSubVoxel = 1u << 8;
+	constexpr uint kItemTwoSided = 1u << 9;
+	constexpr uint kItemAlphaCoverage = 1u << 10;
+	constexpr uint kAllFaces = 0x3Fu;
+	constexpr float kCellUnits = 4096.0f;
+	constexpr float kTreeFill = 0.5f;         // share of a billboard tree's quad its leaves cover
+	constexpr float kMinTreeShare = 0.0625f;  // forest share below which a cell stays open
+
+	// A terrain node layer is loaded and shown while its state bits read 3 or 4, as SetVisibleRecurse (140511b40) tests.
+	bool LayerLive(uint32_t a_flags)
+	{
+		const uint32_t state = a_flags & 0x70000000u;
+		return state == 0x30000000u || state == 0x40000000u;
+	}
+
+	uint PackUV(float a_u, float a_v)
+	{
+		auto quantize = [](float a_value) {
+			const float wrapped = std::isfinite(a_value) ? a_value - std::floor(a_value) : 0.0f;
+			return std::min(static_cast<uint>(wrapped * 4096.0f), 4095u);
+		};
+		return quantize(a_u) | (quantize(a_v) << 12);
+	}
 
 	using Box = std::array<int, 3>;
 
@@ -152,10 +185,10 @@ void VoxelScene::SetupResources()
 	albedo = make("RadianceCascades::VoxelAlbedo");
 	emissive = make("RadianceCascades::VoxelEmissive");
 
-	// Six faces of radiance per voxel, stacked along x; mirrors Store in VoxelLightCS.hlsl.
+	// Six faces of packed radiance per voxel, stacked along x; mirrors Store in VoxelLightCS.hlsl.
 	D3D11_TEXTURE3D_DESC radianceDesc = desc;
 	radianceDesc.Width = kDim * 6;
-	radianceDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+	radianceDesc.Format = DXGI_FORMAT_R32_UINT;
 	srvDesc.Format = radianceDesc.Format;
 	uavDesc.Format = radianceDesc.Format;
 	radiance = eastl::make_unique<Texture3D>(radianceDesc, "RadianceCascades::VoxelRadiance");
@@ -216,6 +249,7 @@ void VoxelScene::Reset()
 	if (!valid && !owner && meshes.empty() && jobs.empty() && !averageSlots.free.empty() && models.GetModelCount() == 0)
 		return;
 	meshes.clear();
+	treeBlocks.clear();
 	models.Reset();
 	jobs.clear();
 	additions.clear();
@@ -227,6 +261,8 @@ void VoxelScene::Reset()
 		thumbSlots.free.push_back(static_cast<uint16_t>(slot));
 	valid = false;
 	filled = false;
+	emitters.clear();
+	wantedEmitters.clear();
 	cbData.EmitterCount = 0;
 	owner = nullptr;
 	lastGather = 0;
@@ -267,7 +303,7 @@ void VoxelScene::Update()
 	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
 	Scroll({ camera.x, camera.y, camera.z });
 	Voxelize();
-	filled = filled || (valid && jobs.empty());
+	filled = filled || (valid && jobs.empty() && additions.empty() && models.GetPendingCount() == 0);
 	Light();
 	Unbind();
 	globals::profiler->EndPass();
@@ -277,7 +313,11 @@ void VoxelScene::Update()
 	stats.textures = averageSlots.slots.size();
 	stats.lodMeshes = static_cast<size_t>(std::ranges::count_if(meshes, [](const auto& a_entry) { return a_entry.second->lod; }));
 	stats.models = models.GetModelCount();
-	stats.emitters = cbData.EmitterCount;
+	stats.emitters = emitters.size();
+	stats.treeBlocks = treeBlocks.size();
+	stats.lodTrees = 0;
+	for (const auto& [block, tree] : treeBlocks)
+		stats.lodTrees += tree.trees;
 	stats.modelsPending = models.GetPendingCount();
 	stats.poolEntries = models.GetUsedEntries();
 }
@@ -319,9 +359,10 @@ void VoxelScene::Gather()
 		}
 		// The terrain manager (14050dc50) attaches the terrain LOD node, with children per LOD level, and the object LOD node under this root.
 		Visit(tes->lodLandRoot, 0, true, found);
+		GatherTreeLOD(found);
 	}
 	for (const auto& [shape, mesh] : found) {
-		if (mesh->model)
+		if (mesh->model && !mesh->prebuilt)
 			models.Request(*mesh->shape, mesh->lod ? kFirstLODLevel : 0, (mesh->flags & kItemAtlas) != 0);
 	}
 	models.Prune();
@@ -353,21 +394,68 @@ void VoxelScene::Gather()
 void VoxelScene::SelectEmitters()
 {
 	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
-	std::vector<std::pair<float, const Mesh*>> candidates;
+	std::vector<std::pair<float, std::shared_ptr<const Mesh>>> candidates;
 	for (const auto& [shape, mesh] : meshes) {
 		const float peak = std::max({ mesh->emissive.x, mesh->emissive.y, mesh->emissive.z });
-		if (mesh->lod || (mesh->flags & kItemGlow) || peak < kEmitterMinEmissive)
+		if (mesh->lod || (mesh->flags & kItemGlow) || peak < kEmitterMinEmissive || ((mesh->flags & kItemGlowTexture) && mesh->radius > kEmitterMaxGlowMapRadius))
 			continue;
 		const RE::NiPoint3 offset{ mesh->center.x - camera.x, mesh->center.y - camera.y, mesh->center.z - camera.z };
-		if (offset.Length() - mesh->radius > kPersistentRange)
+		const float distance = std::max(offset.Length() - mesh->radius, 0.0f);
+		if (distance > kPersistentRange)
 			continue;
-		candidates.emplace_back(peak * mesh->radius * mesh->radius, mesh.get());
+		const float reach = std::max({ distance, 2.0f * mesh->radius, kEmitterNear });
+		float score = peak * mesh->radius * mesh->radius / (reach * reach);
+		if (std::ranges::any_of(emitters, [&](const Emitter& a_emitter) { return a_emitter.wanted && a_emitter.mesh->shape == mesh->shape; }))
+			score *= kEmitterKeep;
+		candidates.emplace_back(score, mesh);
 	}
 	const size_t count = std::min<size_t>(candidates.size(), kMaxEmitters);
-	std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-	cbData.EmitterCount = static_cast<uint>(count);
-	for (size_t i = 0; i < count; ++i) {
-		const Mesh& mesh = *candidates[i].second;
+	std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(), [](const auto& a, const auto& b) {
+		return a.first != b.first ? a.first > b.first : a.second->shape.get() < b.second->shape.get();
+	});
+	wantedEmitters.clear();
+	for (size_t i = 0; i < count; ++i)
+		wantedEmitters.push_back(std::move(candidates[i].second));
+	for (auto& emitter : emitters) {
+		const auto current = std::ranges::find_if(wantedEmitters, [&](const auto& a_mesh) { return a_mesh->shape == emitter.mesh->shape; });
+		emitter.wanted = current != wantedEmitters.end();
+		if (emitter.wanted)
+			emitter.mesh = *current;
+	}
+}
+
+void VoxelScene::WriteEmitters()
+{
+	// Live emissive over the stamped one: the stamp keeps a snapshot until it changes past 2x, while a controller (the Blackreach sun's pulse) moves it every frame.
+	auto emissiveGain = [](const Mesh& a_mesh) {
+		const float kept = a_mesh.emissive.x + a_mesh.emissive.y + a_mesh.emissive.z;
+		auto* lighting = a_mesh.shape ? netimmerse_cast<RE::BSLightingShaderProperty*>(a_mesh.shape->GetGeometryRuntimeData().shaderProperty.get()) : nullptr;
+		if (!lighting || !lighting->emissiveColor || kept <= 1e-4f)
+			return 1.0f;
+		const auto& colour = *lighting->emissiveColor;
+		const float now = (std::max(colour.red, 0.0f) + std::max(colour.green, 0.0f) + std::max(colour.blue, 0.0f)) * std::max(lighting->emissiveMult, 0.0f);
+		return std::clamp(now / kept, 0.0f, 4.0f);
+	};
+	for (auto& emitter : emitters)
+		emitter.weight = std::clamp(emitter.weight + (emitter.wanted ? 1.0f : -1.0f) / kEmitterFadeFrames, 0.0f, 1.0f);
+	std::erase_if(emitters, [](const Emitter& a_emitter) { return !a_emitter.wanted && a_emitter.weight <= 0.0f; });
+	for (const auto& mesh : wantedEmitters) {
+		if (emitters.size() >= kMaxEmitters)
+			break;
+		if (std::ranges::none_of(emitters, [&](const Emitter& a_emitter) { return a_emitter.mesh->shape == mesh->shape; }))
+			emitters.push_back({ mesh, 0.0f, true });
+	}
+
+	auto slotOf = [&](const RE::NiPointer<RE::NiSourceTexture>& a_texture, uint a_fallback) {
+		const auto known = a_texture ? averageSlots.slots.find(a_texture.get()) : averageSlots.slots.end();
+		return known != averageSlots.slots.end() ? static_cast<uint>(known->second) : a_fallback;
+	};
+	cbData.EmitterCount = static_cast<uint>(emitters.size());
+	for (size_t i = 0; i < emitters.size(); ++i) {
+		const Mesh& mesh = *emitters[i].mesh;
+		cbData.EmitterWeight[i] = emitters[i].weight;
+		cbData.EmitterGain[i] = emissiveGain(mesh);
+		const uint glowSlot = (mesh.flags & kItemGlowTexture) ? slotOf(mesh.textures[1], kSlotGrey) : kSlotWhite;
 		cbData.EmitterSphere[i][0] = mesh.center.x;
 		cbData.EmitterSphere[i][1] = mesh.center.y;
 		cbData.EmitterSphere[i][2] = mesh.center.z;
@@ -375,34 +463,240 @@ void VoxelScene::SelectEmitters()
 		cbData.EmitterColor[i][0] = mesh.emissive.x;
 		cbData.EmitterColor[i][1] = mesh.emissive.y;
 		cbData.EmitterColor[i][2] = mesh.emissive.z;
-		cbData.EmitterColor[i][3] = 0.0f;
+		cbData.EmitterColor[i][3] = std::bit_cast<float>(slotOf(mesh.textures[0], kSlotGrey) | (glowSlot << 16));
 	}
 }
 
-void VoxelScene::Visit(RE::NiAVObject* a_object, int a_depth, bool a_lod, std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found)
+void VoxelScene::GatherTreeLOD(std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found)
+{
+	for (auto& [block, tree] : treeBlocks)
+		tree.seen = false;
+	auto* manager = RE::BGSTerrainManager::GetActiveManager();
+	const auto& treeRoot = RE::BGSTerrainManager::GetTreeNode();
+	if (manager && manager->rootNode && treeRoot && !treeRoot->GetFlags().any(RE::NiAVObject::Flag::kHidden) && !RE::BGSDistantTreeBlock::GetTreeTypes().empty()) {
+		// Children are four contiguous nodes, walked while the node is above the manager's finest level (140511b40).
+		auto walk = [&](auto&& a_self, RE::BGSTerrainNode* a_node, int a_depth) -> void {
+			if (!a_node || a_depth > 16)
+				return;
+			if (auto* layer = a_node->trees; layer && layer->block && LayerLive(layer->flags))
+				AddTreeBlock(*layer->block, a_found);
+			if (a_node->children && manager->minLevel < a_node->GetLODLevel()) {
+				auto* children = reinterpret_cast<RE::BGSTerrainNode*>(a_node->children);
+				for (int i = 0; i < 4; ++i)
+					a_self(a_self, children + i, a_depth + 1);
+			}
+		};
+		walk(walk, manager->rootNode, 0);
+	}
+	for (auto it = treeBlocks.begin(); it != treeBlocks.end();) {
+		if (it->second.seen) {
+			++it;
+			continue;
+		}
+		models.Remove(it->second.key.get());
+		it = treeBlocks.erase(it);
+	}
+}
+
+// Instances hold half floats, x and y from the block's base cell (Load 1405039f0); bit 0 of +0x10 hides a tree whose own reference is drawn (140503ff0); each type is two crossed quads width wide from z to z + height (140504780).
+void VoxelScene::AddTreeBlock(RE::BGSDistantTreeBlock& a_block, std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found)
+{
+	using DirectX::PackedVector::XMConvertHalfToFloat;
+	if (!a_block.doneLoading || !a_block.attached || !a_block.node)
+		return;
+	auto hidden = [&](const RE::BGSDistantTreeBlock::InstanceData& a_instance) {
+		return !a_block.allVisible && (reinterpret_cast<const uint8_t&>(a_instance.hidden) & 1);
+	};
+	RE::BSTriShape* anchor = nullptr;
+	uint64_t signature = 1469598103934665603ull;
+	auto mix = [&](uint64_t a_value) { signature = (signature ^ a_value) * 1099511628211ull; };
+	for (auto* group : a_block.treeGroups) {
+		if (!group || !group->geometry)
+			continue;
+		// SetHidden (1405042c0) hides the whole block through its group geometries.
+		if (group->geometry->GetFlags().any(RE::NiAVObject::Flag::kHidden))
+			return;
+		if (!anchor)
+			anchor = group->geometry.get();
+		mix(reinterpret_cast<uintptr_t>(group->geometry.get()));
+		for (const auto& instance : group->instances)
+			mix(hidden(instance) ? 1 : 2);
+	}
+	if (!anchor || a_found.contains(anchor))
+		return;
+	auto& tree = treeBlocks[&a_block];
+	tree.seen = true;
+	if (tree.mesh && tree.signature == signature && tree.mesh->shape.get() == anchor) {
+		a_found.emplace(anchor, tree.mesh);
+		return;
+	}
+	tree.signature = signature;
+	if (!tree.key)
+		tree.key = std::make_unique<char>();
+
+	struct Tree
+	{
+		float x, y, z, width, height;
+		uint uv;
+	};
+	std::vector<Tree> trees;
+	const auto& types = RE::BGSDistantTreeBlock::GetTreeTypes();
+	float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+	float hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+	for (auto* group : a_block.treeGroups) {
+		if (!group || !group->geometry || group->treeType >= types.size())
+			continue;
+		const auto& type = types[group->treeType];
+		if (!(type.width > 0.0f) || !(type.height > 0.0f))
+			continue;
+		const uint uv = PackUV(0.5f * (type.uvMinX + type.uvMaxX), 0.5f * (type.uvMinY + type.uvMaxY));
+		for (const auto& instance : group->instances) {
+			const float scale = XMConvertHalfToFloat(instance.scale);
+			if (hidden(instance) || !(scale > 0.0f))
+				continue;
+			const Tree item{ XMConvertHalfToFloat(instance.x), XMConvertHalfToFloat(instance.y), XMConvertHalfToFloat(instance.z), type.width * scale, type.height * scale, uv };
+			if (!std::isfinite(item.x) || !std::isfinite(item.y) || !std::isfinite(item.z) || !std::isfinite(item.height))
+				continue;
+			trees.push_back(item);
+			const float bottom[3] = { item.x, item.y, item.z };
+			const float top[3] = { item.x, item.y, item.z + item.height };
+			for (int k = 0; k < 3; ++k) {
+				lo[k] = std::min(lo[k], bottom[k]);
+				hi[k] = std::max(hi[k], top[k]);
+			}
+		}
+	}
+	tree.trees = trees.size();
+	if (trees.empty()) {
+		models.Remove(tree.key.get());
+		tree.mesh.reset();
+		return;
+	}
+
+	// Cells align with every LOD level's grid: x and y from the base cell, z from a multiple of the coarsest voxel.
+	const float coarsest = VoxelSize(kLevels - 1);
+	const float zOrigin = std::floor(lo[2] / coarsest) * coarsest;
+	struct Cell
+	{
+		float share = 0.0f;
+		float biggest = 0.0f;
+		uint uv = 0;
+	};
+	std::array<std::vector<VoxelModels::Entry>, kLevels> entries;
+	std::unordered_map<uint, Cell> cells;
+	for (uint level = kFirstLODLevel; level < kLevels; ++level) {
+		const float size = VoxelSize(level);
+		cells.clear();
+		for (const auto& item : trees) {
+			const int x = static_cast<int>(std::floor(item.x / size));
+			const int y = static_cast<int>(std::floor(item.y / size));
+			const int z0 = static_cast<int>(std::floor((item.z - zOrigin) / size));
+			const int z1 = static_cast<int>(std::floor((item.z + item.height - zOrigin) / size));
+			if (x < 0 || y < 0 || z0 < 0 || x > 1023 || y > 1023 || z1 > 1023)
+				continue;
+			for (int z = z0; z <= z1; ++z) {
+				const float overlap = std::min(item.z + item.height, zOrigin + (z + 1) * size) - std::max(item.z, zOrigin + z * size);
+				if (overlap <= 0.0f)
+					continue;
+				auto& cell = cells[static_cast<uint>(x) | (static_cast<uint>(y) << 10) | (static_cast<uint>(z) << 20)];
+				const float area = overlap * item.width;
+				cell.share += area * kTreeFill / (size * size);
+				if (area > cell.biggest) {
+					cell.biggest = area;
+					cell.uv = item.uv;
+				}
+			}
+		}
+		for (const auto& [key, cell] : cells) {
+			if (cell.share >= kMinTreeShare)
+				entries[level].push_back({ key, kAllFaces | VoxelModels::OpacityStep(cell.share) | (cell.uv << 8) });
+		}
+	}
+
+	auto mesh = std::make_shared<Mesh>();
+	mesh->shape = RE::NiPointer<RE::BSTriShape>(anchor);
+	const float baseX = a_block.node->baseCellX * kCellUnits;
+	const float baseY = a_block.node->baseCellY * kCellUnits;
+	mesh->world.translate = { baseX, baseY, zOrigin };
+	mesh->center = { baseX + 0.5f * (lo[0] + hi[0]), baseY + 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2]) };
+	mesh->radius = 0.5f * std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2])) + coarsest;
+	mesh->model = tree.key.get();
+	mesh->prebuilt = true;
+	mesh->lod = true;
+	if (auto* atlas = netimmerse_cast<RE::NiSourceTexture*>(RE::BGSDistantTreeBlock::GetAtlasTexture().get())) {
+		mesh->textures[0] = RE::NiPointer<RE::NiSourceTexture>(atlas);
+		mesh->flags |= kItemAtlas;
+	}
+	models.Submit(tree.key.get(), entries);
+	tree.mesh = mesh;
+	a_found.emplace(anchor, std::move(mesh));
+}
+
+// Lighting meshes read their emissive colour through a pointer each draw (1414dd040), which external emittance retargets (windows lit at night) and controllers animate; only a change past 2x restamps, so a pulsing glow does not re-voxelize its box every gather.
+static bool EmissiveCurrent(const std::array<float, 3>& a_kept, RE::BSTriShape& a_shape)
+{
+	auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape.GetGeometryRuntimeData().shaderProperty.get());
+	if (!lighting || !lighting->emissiveColor)
+		return true;
+	const auto& colour = *lighting->emissiveColor;
+	const float mult = lighting->emissiveMult;
+	const float now[3] = { colour.red * mult, colour.green * mult, colour.blue * mult };
+	for (int k = 0; k < 3; ++k) {
+		const float lo = std::min(std::max(now[k], 0.0f), std::max(a_kept[k], 0.0f));
+		const float hi = std::max(std::max(now[k], 0.0f), std::max(a_kept[k], 0.0f));
+		if (hi > 0.05f && hi > 2.0f * lo)
+			return false;
+	}
+	return true;
+}
+
+void VoxelScene::Visit(RE::NiAVObject* a_object, int a_depth, bool a_lod, std::unordered_map<RE::BSTriShape*, std::shared_ptr<const Mesh>>& a_found, const RE::NiTransform* a_parentWorld)
 {
 	if (!a_object || a_depth > kMaxDepth || a_object->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 		return;
 	if (auto* ref = a_object->GetUserData(); ref && ref->As<RE::Actor>())
 		return;
+	// Below an undrawn switch child the engine leaves world transforms stale, so they are rebuilt from the switch's own.
+	const RE::NiTransform world = a_parentWorld ? *a_parentWorld * a_object->local : a_object->world;
+	const RE::NiTransform* placed = a_parentWorld ? &world : nullptr;
 	if (auto* node = a_object->AsNode()) {
-		for (auto& child : node->GetChildren())
-			Visit(child.get(), a_depth + 1, a_lod, a_found);
+		auto& children = node->GetChildren();
+		// NiSwitchNode::OnVisible (140d29700) culls and draws only children[index], and UpdateDownwardPass (140d29240) may update only that one.
+		if (auto* switchNode = netimmerse_cast<RE::NiSwitchNode*>(node)) {
+			const int active = switchNode->GetSwitchRuntimeData().index;
+			if (active < 0 || static_cast<size_t>(active) >= children.size())
+				return;
+			const size_t found = a_found.size();
+			const uint32_t skinned = skinnedSeen;
+			Visit(children[static_cast<uint16_t>(active)].get(), a_depth + 1, a_lod, a_found, placed);
+			// A tree draws its skinned copy, which the voxelizer cannot read; its static sibling stands in, placed from the switch.
+			if (a_found.size() == found && skinnedSeen != skinned) {
+				for (uint16_t i = 0; i < children.size() && a_found.size() == found; ++i) {
+					if (i != active)
+						Visit(children[i].get(), a_depth + 1, a_lod, a_found, &world);
+				}
+			}
+			return;
+		}
+		for (auto& child : children)
+			Visit(child.get(), a_depth + 1, a_lod, a_found, placed);
 		return;
 	}
 	auto* shape = a_object->AsTriShape();
 	if (!shape || a_found.contains(shape))
 		return;
+	if (shape->GetGeometryRuntimeData().skinInstance)
+		++skinnedSeen;
 	const auto known = meshes.find(shape);
-	if (known != meshes.end() && known->second->world == shape->world && known->second->data.get() == shape->GetGeometryRuntimeData().rendererData) {
+	if (known != meshes.end() && !known->second->prebuilt && known->second->world == world && known->second->data.get() == shape->GetGeometryRuntimeData().rendererData && EmissiveCurrent({ known->second->emissive.x, known->second->emissive.y, known->second->emissive.z }, *shape)) {
 		a_found.emplace(shape, known->second);
 		return;
 	}
-	if (auto mesh = MakeMesh(*shape, a_lod))
+	if (auto mesh = MakeMesh(*shape, a_lod, placed))
 		a_found.emplace(shape, std::move(mesh));
 }
 
-std::shared_ptr<const VoxelScene::Mesh> VoxelScene::MakeMesh(RE::BSTriShape& a_shape, bool a_lod) const
+std::shared_ptr<const VoxelScene::Mesh> VoxelScene::MakeMesh(RE::BSTriShape& a_shape, bool a_lod, const RE::NiTransform* a_world) const
 {
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 	using Feature = RE::BSShaderMaterial::Feature;
@@ -431,8 +725,11 @@ std::shared_ptr<const VoxelScene::Mesh> VoxelScene::MakeMesh(RE::BSTriShape& a_s
 		auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(lighting->material);
 		if (!material)
 			return nullptr;
+		// BGSDistantObjectBlock::Prepare (1404fdcf0) alpha-tests every object LOD shape, rock or leaf, so LOD coverage comes from the texture's alpha instead.
 		if (alpha && alpha->GetAlphaTesting())
-			mesh->flags |= kItemFoliage;
+			mesh->flags |= a_lod ? kItemAlphaCoverage : kItemFoliage;
+		if (lighting->flags.any(Flag::kTwoSided))
+			mesh->flags |= kItemTwoSided;
 		const auto feature = material->GetFeature();
 		mesh->textures[0] = material->diffuseTexture;
 		if ((feature == Feature::kMultiTexLand || feature == Feature::kMultiTexLandLODBlend) && desc.HasFlag(Vertex::VF_LANDDATA)) {
@@ -450,7 +747,8 @@ std::shared_ptr<const VoxelScene::Mesh> VoxelScene::MakeMesh(RE::BSTriShape& a_s
 			mesh->flags |= kItemColors;
 			mesh->colorOffset = desc.GetAttributeOffset(Vertex::VA_COLOR);
 		}
-		if (lighting->flags.any(Flag::kOwnEmit, Flag::kGlowMap) && lighting->emissiveColor) {
+		// BSLightingShader::SetupGeometry (1414dd040) sets EmitColor to emissiveColor * emissiveMult for every mesh, flag or not, and Lighting.hlsl always adds it.
+		if (lighting->emissiveColor) {
 			const auto& colour = *lighting->emissiveColor;
 			const float mult = lighting->emissiveMult;
 			mesh->emissive = { colour.red * mult, colour.green * mult, colour.blue * mult };
@@ -464,7 +762,7 @@ std::shared_ptr<const VoxelScene::Mesh> VoxelScene::MakeMesh(RE::BSTriShape& a_s
 		}
 	} else if (auto* effect = netimmerse_cast<RE::BSEffectShaderProperty*>(property)) {
 		auto* material = effect->GetMaterial();
-		if (!material)
+		if (!material || (alpha && alpha->GetAlphaBlending() && alpha->GetDestBlendMode() != RE::NiAlphaProperty::AlphaFunction::kOne) || globals::features::lightLimitFix.IsParticleLightEmitter(&a_shape))
 			return nullptr;
 		const auto& colour = material->baseColor;
 		const float scale = material->baseColorScale * colour.alpha;
@@ -506,15 +804,46 @@ std::shared_ptr<const VoxelScene::Mesh> VoxelScene::MakeMesh(RE::BSTriShape& a_s
 		mesh->model = data;
 	mesh->lod = a_lod;
 	mesh->shape = RE::NiPointer<RE::BSTriShape>(&a_shape);
-	mesh->world = a_shape.world;
-	mesh->center = a_shape.worldBound.center;
-	mesh->radius = a_shape.worldBound.radius;
+	if (a_world) {
+		const auto& bound = a_shape.GetModelData().modelBound;
+		mesh->world = *a_world;
+		mesh->center = *a_world * bound.center;
+		mesh->radius = bound.radius * a_world->scale;
+	} else {
+		mesh->world = a_shape.world;
+		mesh->center = a_shape.worldBound.center;
+		mesh->radius = a_shape.worldBound.radius;
+	}
 	return mesh;
 }
 
 bool VoxelScene::Qualifies(const Mesh& a_mesh, uint a_level) const
 {
-	return a_mesh.radius >= kMinRadius * VoxelSize(a_level) && (!a_mesh.lod || a_level >= kFirstLODLevel);
+	return (a_mesh.radius >= kMinRadius * VoxelSize(a_level) || IsSubVoxel(a_mesh, a_level)) && (!a_mesh.lod || a_level >= kFirstLODLevel);
+}
+
+bool VoxelScene::IsSubVoxel(const Mesh& a_mesh, uint a_level) const
+{
+	const float size = VoxelSize(a_level);
+	return !a_mesh.lod && a_mesh.radius < kMinRadius * size && a_mesh.radius >= kMinSubVoxelRadius * size && std::max({ a_mesh.emissive.x, a_mesh.emissive.y, a_mesh.emissive.z }) > 0.0f;
+}
+
+bool VoxelScene::JobFits(const Job& a_job, const Batch& a_batch) const
+{
+	size_t entries = 0;
+	size_t triangles = 0;
+	for (const auto& mesh : a_job.meshes) {
+		if (IsSubVoxel(*mesh, a_job.level)) {
+			++entries;
+			continue;
+		}
+		const VoxelModels::Model* model = mesh->model ? models.Find(mesh->model) : nullptr;
+		if (model && model->ready)
+			entries += model->ranges[a_job.level].count;
+		else if (!mesh->model || (model && model->failed))
+			triangles += mesh->triangleCount;
+	}
+	return entries <= a_batch.entryBudget && triangles <= a_batch.triangleBudget && a_job.meshes.size() + std::max(batch.size(), stamps.size()) <= kMaxItems;
 }
 
 bool VoxelScene::BoundsBox(const Mesh& a_mesh, uint a_level, Box& o_lo, Box& o_hi) const
@@ -539,10 +868,10 @@ void VoxelScene::MarkDirty(const Mesh& a_mesh)
 	}
 }
 
-void VoxelScene::AddJob(uint a_level, const Box& a_lo, const Box& a_hi, bool a_front)
+void VoxelScene::AddJob(uint a_level, const Box& a_lo, const Box& a_hi, bool a_scroll)
 {
 	for (auto& job : jobs) {
-		if (job.started || job.level != a_level)
+		if (job.started || job.level != a_level || job.scroll != a_scroll)
 			continue;
 		Box lo, hi;
 		for (int k = 0; k < 3; ++k) {
@@ -559,7 +888,8 @@ void VoxelScene::AddJob(uint a_level, const Box& a_lo, const Box& a_hi, bool a_f
 	job.level = a_level;
 	job.lo = a_lo;
 	job.hi = a_hi;
-	if (a_front)
+	job.scroll = a_scroll;
+	if (a_scroll)
 		jobs.push_front(std::move(job));
 	else
 		jobs.push_back(std::move(job));
@@ -568,9 +898,11 @@ void VoxelScene::AddJob(uint a_level, const Box& a_lo, const Box& a_hi, bool a_f
 void VoxelScene::Scroll(const RE::NiPoint3& a_camera)
 {
 	const float position[3] = { a_camera.x, a_camera.y, a_camera.z };
+	for (int k = 0; k < 3; ++k)
+		cbData.TraceCamera[k] = position[k];
 	if (!valid) {
-		const float zero[4] = {};
-		globals::d3d::context->ClearUnorderedAccessViewFloat(radiance->uav.get(), zero);
+		const UINT zero[4] = {};
+		globals::d3d::context->ClearUnorderedAccessViewUint(radiance->uav.get(), zero);
 	}
 	for (uint level = 0; level < kLevels; ++level) {
 		const float size = VoxelSize(level);
@@ -588,6 +920,8 @@ void VoxelScene::Scroll(const RE::NiPoint3& a_camera)
 		for (int k = 0; k < 3; ++k)
 			whole = whole || std::abs(desired[k] - previous[k]) >= kDim;
 		if (whole) {
+			// A jump past the window empties the level for frames: traces would see open sky and unshadowed emitters until it is refilled.
+			filled = false;
 			Clear(level, desired, top, true);
 			AddJob(level, desired, top, true);
 			continue;
@@ -699,8 +1033,47 @@ void VoxelScene::PruneTextures()
 	}
 }
 
+VoxelScene::Emit VoxelScene::EmitSubVoxel(const Mesh& a_mesh, uint a_level, const Box& a_lo, const Box& a_hi, Batch& a_batch)
+{
+	if (stamps.size() >= kMaxItems || (!stamps.empty() && a_batch.entryBudget == 0))
+		return Emit::Stalled;
+	uint diffuseSlot = (a_mesh.flags & kItemGlow) ? kSlotWhite : kSlotGrey;
+	uint glowSlot = kSlotWhite;
+	bool texturesReady = TextureSlot(a_mesh.textures[0].get(), averageSlots, averageCS.get(), *averages, 1, diffuseSlot, a_batch.textureBudget);
+	if (a_mesh.flags & kItemGlowTexture)
+		texturesReady = TextureSlot(a_mesh.textures[1].get(), averageSlots, averageCS.get(), *averages, 1, glowSlot, a_batch.textureBudget) && texturesReady;
+	if (!texturesReady)
+		return Emit::Stalled;
+	const float size = VoxelSize(a_level);
+	const float coverage = std::min(1.0f, std::numbers::pi_v<float> * a_mesh.radius * a_mesh.radius / (size * size));
+	StampItem item{};
+	for (int i = 0; i < 3; ++i) {
+		item.boxMin[i] = a_lo[i];
+		item.boxMax[i] = a_hi[i];
+	}
+	item.boxMin[3] = static_cast<int>(a_level);
+	item.origin[0] = a_mesh.center.x;
+	item.origin[1] = a_mesh.center.y;
+	item.origin[2] = a_mesh.center.z;
+	item.entryStart = a_batch.entryStart;
+	item.entryCount = 1;
+	item.flags = (a_mesh.flags & (kItemGlow | kItemGlowTexture)) | kItemSubVoxel;
+	item.diffuseSlot = diffuseSlot;
+	item.glowSlot = glowSlot;
+	item.thumbSlot = kThumbNone;
+	item.emissive[0] = a_mesh.emissive.x * coverage;
+	item.emissive[1] = a_mesh.emissive.y * coverage;
+	item.emissive[2] = a_mesh.emissive.z * coverage;
+	stamps.push_back(item);
+	a_batch.entryStart += 1;
+	a_batch.entryBudget -= std::min<size_t>(a_batch.entryBudget, 1);
+	return Emit::Emitted;
+}
+
 VoxelScene::Emit VoxelScene::EmitMesh(const Mesh& a_mesh, uint a_level, const Box& a_lo, const Box& a_hi, Batch& a_batch)
 {
+	if (IsSubVoxel(a_mesh, a_level))
+		return EmitSubVoxel(a_mesh, a_level, a_lo, a_hi, a_batch);
 	const VoxelModels::Model* model = a_mesh.model ? models.Find(a_mesh.model) : nullptr;
 	if (a_mesh.model && (!model || (!model->ready && !model->failed)))
 		return Emit::Skipped;
@@ -716,7 +1089,7 @@ VoxelScene::Emit VoxelScene::EmitMesh(const Mesh& a_mesh, uint a_level, const Bo
 	const uint indexBytes = Align16(a_mesh.indexBytes);
 	auto known = a_batch.staged.find(a_mesh.shape.get());
 	if (!stamp) {
-		if (vertexBytes > kScratchVertexBytes || indexBytes > kScratchIndexBytes)
+		if (!a_mesh.vertexBuffer || vertexBytes > kScratchVertexBytes || indexBytes > kScratchIndexBytes)
 			return Emit::Skipped;
 		if (known == a_batch.staged.end() && (a_batch.vertexCursor + vertexBytes > kScratchVertexBytes || a_batch.indexCursor + indexBytes > kScratchIndexBytes))
 			return Emit::Stalled;
@@ -724,7 +1097,7 @@ VoxelScene::Emit VoxelScene::EmitMesh(const Mesh& a_mesh, uint a_level, const Bo
 	uint slots[6];
 	bool texturesReady = true;
 	for (size_t i = 0; i < 6; ++i) {
-		slots[i] = kSlotGrey;
+		slots[i] = i == 0 && (a_mesh.flags & kItemGlow) ? kSlotWhite : kSlotGrey;
 		texturesReady = TextureSlot(a_mesh.textures[i].get(), averageSlots, averageCS.get(), *averages, 1, slots[i], a_batch.textureBudget) && texturesReady;
 	}
 	uint thumbSlot = kThumbNone;
@@ -852,12 +1225,17 @@ void VoxelScene::Voxelize()
 			continue;
 		}
 		if (!job.started) {
-			job.started = true;
+			job.meshes.clear();
 			for (const auto& [shape, mesh] : meshes) {
 				Box meshLo, meshHi;
 				if (Qualifies(*mesh, job.level) && BoundsBox(*mesh, job.level, meshLo, meshHi) && Overlaps(meshLo, meshHi, lo, hi))
 					job.meshes.push_back(mesh);
 			}
+			if (!job.scroll && (!batch.empty() || !stamps.empty()) && !JobFits(job, state)) {
+				job.meshes.clear();
+				break;
+			}
+			job.started = true;
 			Clear(job.level, lo, hi, false);
 		}
 		for (; job.next < job.meshes.size(); ++job.next) {
@@ -915,25 +1293,32 @@ void VoxelScene::Light()
 	auto context = globals::d3d::context;
 	const auto& llf = globals::features::lightLimitFix;
 	ID3D11ShaderResourceView* lights = llf.loaded && llf.lights ? llf.lights->srv.get() : nullptr;
-	cbData.LightLevel = lightStep / kLightSlabs;
-	cbData.LightSlice = lightStep % kLightSlabs;
+	cbData.LightPeriod = kLightPeriod;
+	cbData.LightFreshPeriod = kLightFreshPeriod;
 	cbData.LightCount = lights ? llf.lightCount : 0;
-	cbData.LightFlags = (globals::game::tes && !globals::game::tes->interiorCell ? kLightSun : 0u) | (Util::IsInterior() ? 0u : kLightSky);
-	lightStep = (lightStep + 1) % (kLevels * kLightSlabs);
+	// Sky::Update (14040ab40) gives an interior cell's directional colour to the sun light (14040ba70 -> 1402b62c0 reads INTERIOR_DATA +4), which Lighting.hlsl draws without a directional shadow.
+	const bool interiorCell = globals::game::tes && globals::game::tes->interiorCell;
+	cbData.LightFlags = kLightSun | (interiorCell ? 0u : kLightSunShadow) | (Util::IsInterior() ? 0u : kLightSky);
+	cbData.LightFrame = ++lightFrame;
+	cbData.LightBlend = kLightBlend;
+	WriteEmitters();
 	BindClipmap(false);
+	ID3D11ShaderResourceView* nullGeometry = nullptr;
+	context->CSSetShaderResources(0, 1, &nullGeometry);
 	cb->Update(cbData);
 	ID3D11Buffer* shared[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	context->CSSetConstantBuffers(5, 2, shared);
-	context->CSSetShaderResources(3, 1, &lights);
+	ID3D11ShaderResourceView* lightViews[2] = { lights, averages->srv.get() };
+	context->CSSetShaderResources(3, 2, lightViews);
 	auto& physicalSky = globals::features::physicalSky;
 	ID3D11ShaderResourceView* transmittance = physicalSky.loaded && physicalSky.texTrLut ? physicalSky.texTrLut->srv.get() : nullptr;
 	ID3D11SamplerState* sampler = linearSampler.get();
 	context->CSSetShaderResources(61, 1, &transmittance);
 	context->CSSetSamplers(0, 1, &sampler);
-	ID3D11UnorderedAccessView* output = radiance->uav.get();
-	context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+	ID3D11UnorderedAccessView* outputs[2] = { radiance->uav.get(), geometry->uav.get() };
+	context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
 	context->CSSetShader(lightCS.get(), nullptr, 0);
-	context->Dispatch(kDim / 4, kDim / 4, kLightSlabDepth / 4);
+	context->Dispatch(kDim / 4, kDim / 4, kDim * kLevels / 4);
 	ID3D11ShaderResourceView* nullSRV = nullptr;
 	context->CSSetShaderResources(61, 1, &nullSRV);
 }
