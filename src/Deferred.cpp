@@ -11,14 +11,14 @@
 
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
-#include "Features/RadianceCascades.h"
-#include "Features/RadianceReflections.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/FurShells.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/ReverseZ.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowDeformation.h"
@@ -499,7 +499,7 @@ void Deferred::DeferredPasses()
 	}
 
 	// Keep the finished image for next frame's reflections.
-	radianceReflections.CaptureScene(radianceReflections.loaded ? main.SRV : nullptr);
+	radianceReflections.CaptureScene(radianceReflections.loaded ? REX::W32::AsReal(main.SRV) : nullptr);
 
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();

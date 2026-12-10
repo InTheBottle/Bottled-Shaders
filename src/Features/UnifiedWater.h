@@ -131,7 +131,7 @@ struct UnifiedWater : OverlayFeature
 	ID3D11ShaderResourceView* GetFlowmapSRV() const
 	{
 		RE::NiPointer<RE::NiSourceTexture> texture;
-		return flowmap && flowmap->TryGetFlowmap(texture) && texture && texture->rendererTexture ? texture->rendererTexture->resourceView : nullptr;
+		return flowmap && flowmap->TryGetFlowmap(texture) && texture && texture->rendererTexture ? REX::W32::AsReal(texture->rendererTexture->resourceView) : nullptr;
 	}
 
 	/** @brief How world cells map onto the flow map: a world position in cells plus the offset, divided by the size, is a flow map coordinate (the vertical one is flipped).

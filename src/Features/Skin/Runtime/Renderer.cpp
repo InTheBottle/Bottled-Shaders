@@ -366,9 +366,9 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 			if (!subsurface || !subsurface->rendererTexture)
 				subsurface = material->rimSoftLightingTexture.get();
 			if (subsurface && subsurface->rendererTexture)
-				pendingSubsurface = subsurface->rendererTexture->resourceView;
+				pendingSubsurface = REX::W32::AsReal(subsurface->rendererTexture->resourceView);
 			else if (const auto black = globals::game::graphicsState->GetRuntimeData().defaultTextureBlack; black && black->rendererTexture)
-				pendingSubsurface = black->rendererTexture->resourceView;
+				pendingSubsurface = REX::W32::AsReal(black->rendererTexture->resourceView);
 			auto& entry = Observe(a_pass->geometry, a_pass->shaderProperty);
 			data.profile = MakeData(Resolve({}, settings.DefaultProfile), entry.head);
 			data.profile.skinDetailParams.w = 0;

@@ -5,11 +5,14 @@ RWTexture2D<unorm float> BlendedDepthTexture16 : register(u1);
 
 #ifdef REVERSE_Z
 Texture2D<float> MainDepthTexture : register(t0);
+#	if !defined(MERGE)
 Texture2D<float> TerrainDepthTexture : register(t1);
+#	endif
 #else
 Texture2D<unorm float> MainDepthTexture : register(t0);
-#if !defined(MERGE)
+#	if !defined(MERGE)
 Texture2D<unorm float> TerrainDepthTexture : register(t1);
+#	endif
 #endif
 
 [numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {

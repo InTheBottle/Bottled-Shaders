@@ -38,14 +38,14 @@ static const float kMaxSlope = 0.2;
 		return;
 
 	const float2 fullUV = (dtid.xy + 0.5) * RcpWorkSize * FullUVScale;
-	const float depth = SrcDepth.SampleLevel(samplerPointClamp, fullUV, 0);
-	const float viewZ = SharedData::GetScreenDepth(depth);
-	OutDepth[dtid.xy] = viewZ;
-
 	// The four full-resolution pixels under this work pixel (the dynamic-resolution region maps 2:1).
 	uint2 srcSize, depthSize;
 	SrcNormalRoughness.GetDimensions(srcSize.x, srcSize.y);
 	SrcDepth.GetDimensions(depthSize.x, depthSize.y);
+	const int3 fullPixel = int3(min(dtid.xy * 2 + 1, depthSize - 1), 0);
+	const float depth = SrcDepth.Load(fullPixel);
+	const float viewZ = SharedData::GetScreenDepth(depth);
+	OutDepth[dtid.xy] = viewZ;
 	float3 normalSum = 0;
 	float glossSum = 0;
 	bool reflective = false;
@@ -82,7 +82,7 @@ static const float kMaxSlope = 0.2;
 	float3 radiance = ColorManagement::SceneToLinear(PreExposure::Decode(SrcRadiance.SampleLevel(samplerLinearClamp, fullUV, 0).rgb));
 	[branch] if (PrevSceneValid && !sky)
 	{
-		const float2 prevPos = ((dtid.xy + 0.5) * RcpWorkSize + MotionVectors.SampleLevel(samplerPointClamp, fullUV, 0)) * WorkSize - 0.5;
+		const float2 prevPos = ((dtid.xy + 0.5) * RcpWorkSize + MotionVectors.Load(fullPixel)) * WorkSize - 0.5;
 		const float3 prevWS = FrameBuffer::ViewToWorld(UVToViewPosition((dtid.xy + 0.5) * RcpWorkSize, viewZ)) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 		const float stillZ = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1)).w;
 		float2 slope = float2(quadZ[1] - quadZ[0] + quadZ[3] - quadZ[2], quadZ[2] - quadZ[0] + quadZ[3] - quadZ[1]) / max(viewZ, 1e-3);

@@ -4,7 +4,6 @@
 #include "Editor/Effects11Editor.h"
 #include "Features/Effects11.h"
 #include "Features/LinearLighting.h"
-#include "Utils/Sun.h"
 #include "Features/RainRefraction.h"
 #include "Features/ReverseZ.h"
 #include "Features/SkySync.h"
@@ -13,6 +12,7 @@
 #include "Overlays/PresetOverlays.h"
 #include "State.h"
 #include "Utils/Game.h"
+#include "Utils/Sun.h"
 
 #include "PresetManager.h"
 #include "SettingManager.h"
@@ -639,7 +639,7 @@ void EffectManager::CreateStandardDepthShader()
 ID3D11ShaderResourceView* EffectManager::GetEffectDepthSRV()
 {
 	auto renderer = globals::game::renderer;
-	auto* sceneDepthSRV = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV;
+	auto* sceneDepthSRV = REX::W32::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
 	if (!globals::features::reverseZ.IsActive() || !standardDepthComputeShader || !sceneDepthSRV)
 		return sceneDepthSRV;
 
@@ -1335,14 +1335,14 @@ void EffectManager::CopyToMain(TextureManager::Texture& a_result)
 	auto context = globals::d3d::context;
 	D3D11_TEXTURE2D_DESC srcDesc{}, dstDesc{};
 	a_result.texture->GetDesc(&srcDesc);
-	textureMain.texture->GetDesc(&dstDesc);
+	REX::W32::AsReal(textureMain.texture)->GetDesc(&dstDesc);
 	const bool layoutsMatch = srcDesc.Format == dstDesc.Format && srcDesc.Width == dstDesc.Width && srcDesc.Height == dstDesc.Height &&
 	                          srcDesc.MipLevels == dstDesc.MipLevels && srcDesc.ArraySize == dstDesc.ArraySize &&
 	                          srcDesc.SampleDesc.Count == dstDesc.SampleDesc.Count && srcDesc.SampleDesc.Quality == dstDesc.SampleDesc.Quality;
 	if (layoutsMatch) {
-		context->CopyResource(textureMain.texture, a_result.texture.get());
+		context->CopyResource(REX::W32::AsReal(textureMain.texture), a_result.texture.get());
 	} else if (a_result.srv && textureMain.RTV) {
-		CopyTexture(a_result.srv.get(), textureMain.RTV, false);
+		CopyTexture(a_result.srv.get(), REX::W32::AsReal(textureMain.RTV), false);
 		ID3D11RenderTargetView* nullRTV = nullptr;
 		context->OMSetRenderTargets(1, &nullRTV, nullptr);
 	}
