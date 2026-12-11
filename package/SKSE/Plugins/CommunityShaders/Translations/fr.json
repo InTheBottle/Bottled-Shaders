@@ -1532,6 +1532,7 @@
   "feature.ibl.dalc_mode": "Mode DALC",
   "feature.ibl.dalc_mode_color_ratio": "Ratio de couleur",
   "feature.ibl.dalc_mode_dalc_plus_sky": "DALC + ciel",
+  "feature.ibl.dalc_mode_dalc_plus_sky_directional": "DALC + ciel (directionnel)",
   "feature.ibl.dalc_mode_luminance_ratio": "Ratio de luminance",
   "feature.ibl.dalc_mode_tooltip": "Mode de calcul du ratio de luminosité DALC vers IBL :\nRatio de luminance : ratio scalaire basé sur la luminance globale (perd la teinte de couleur du DALC).\nRatio de couleur : ratio par canal (conserve la teinte de couleur du DALC).\nDALC + ciel : utilise l'ambiance vanilla comme base, avec l'IBL du ciel par-dessus. La Skylighting n'affecte que le ciel.\nDALC + ciel (directionnel) : identique, mais la Skylighting assombrit aussi l'ambiance vanilla par direction.",
   "feature.ibl.description": "Remplace l'éclairage ambiant du jeu par une IBL fondée sur la physique, dérivée des harmoniques sphériques des cubemaps.",

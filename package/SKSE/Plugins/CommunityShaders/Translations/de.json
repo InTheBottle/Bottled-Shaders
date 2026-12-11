@@ -1532,6 +1532,7 @@
   "feature.ibl.dalc_mode": "DALC-Modus",
   "feature.ibl.dalc_mode_color_ratio": "Farbverhältnis",
   "feature.ibl.dalc_mode_dalc_plus_sky": "DALC + Himmel",
+  "feature.ibl.dalc_mode_dalc_plus_sky_directional": "DALC + Himmel (richtungsabhängig)",
   "feature.ibl.dalc_mode_luminance_ratio": "Helligkeitsverhältnis",
   "feature.ibl.dalc_mode_tooltip": "So wird das Helligkeitsverhältnis von DALC zu IBL berechnet:\nHelligkeitsverhältnis: Skalarverhältnis aus der Gesamthelligkeit (verliert den DALC-Farbstich).\nFarbverhältnis: Verhältnis pro Kanal (erhält den DALC-Farbstich).\nDALC + Himmel: Nutzt das Vanilla-Umgebungslicht als Basis, darüber die Himmels-IBL. Die Himmelsbeleuchtung wirkt nur auf den Himmel.\nDALC + Himmel (richtungsabhängig): Wie zuvor, aber die Himmelsbeleuchtung dämpft das Vanilla-Umgebungslicht zusätzlich je Richtung.",
   "feature.ibl.description": "Ersetzt das Umgebungslicht des Spiels durch physikalisch basierte IBL, die aus den sphärischen Harmonischen der Cubemaps berechnet wird.",

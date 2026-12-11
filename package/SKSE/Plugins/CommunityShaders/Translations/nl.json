@@ -1532,6 +1532,7 @@
   "feature.ibl.dalc_mode": "DALC-modus",
   "feature.ibl.dalc_mode_color_ratio": "Kleurverhouding",
   "feature.ibl.dalc_mode_dalc_plus_sky": "DALC + lucht",
+  "feature.ibl.dalc_mode_dalc_plus_sky_directional": "DALC + lucht (richting)",
   "feature.ibl.dalc_mode_luminance_ratio": "Helderheidsverhouding",
   "feature.ibl.dalc_mode_tooltip": "Hoe de verhouding tussen DALC en IBL-helderheid wordt berekend:\nHelderheidsverhouding: scalaire verhouding op basis van de totale helderheid (verliest de kleurtint van DALC).\nKleurverhouding: verhouding per kanaal (behoudt de kleurtint van DALC).\nDALC + lucht: gebruikt de vanilla-omgeving als basis, met lucht-IBL erbovenop. Skylighting beïnvloedt alleen de lucht.\nDALC + lucht (richting): hetzelfde, maar Skylighting verduistert ook de vanilla-omgeving per richting.",
   "feature.ibl.description": "Vervangt de omgevingsverlichting van het spel door op natuurkunde gebaseerde IBL, afgeleid van sferische harmonischen van cubemaps.",

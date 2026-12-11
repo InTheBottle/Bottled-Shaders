@@ -349,8 +349,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
 				}
 #		if defined(SKYLIGHTING)
-				if (!SharedData::InInterior && SharedData::iblSettings.SkylightingAffectsEnv != 0)
-					envSpecular *= skylightingVisibility;
+				envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
 				skySpecular *= skylightingSpecular;
 #		elif defined(INTERIOR)
 				skySpecular = 0;

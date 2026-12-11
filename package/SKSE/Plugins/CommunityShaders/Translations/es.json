@@ -1532,6 +1532,7 @@
   "feature.ibl.dalc_mode": "Modo DALC",
   "feature.ibl.dalc_mode_color_ratio": "Relación de Color",
   "feature.ibl.dalc_mode_dalc_plus_sky": "DALC + cielo",
+  "feature.ibl.dalc_mode_dalc_plus_sky_directional": "DALC + cielo (direccional)",
   "feature.ibl.dalc_mode_luminance_ratio": "Relación de luminancia",
   "feature.ibl.dalc_mode_tooltip": "Cómo se calcula la relación de brillo entre DALC e IBL:\nRelación de luminancia: relación escalar a partir de la luminancia general (pierde el tinte de color de DALC).\nRelación de color: relación por canal (conserva el tinte de color de DALC).\nDALC + cielo: usa el ambiente original como base, con IBL del cielo encima. El sombreado del cielo solo afecta al cielo.\nDALC + cielo (direccional): igual, pero el sombreado del cielo también atenúa el ambiente original por dirección.",
   "feature.ibl.description": "Sustituye la iluminación ambiental del juego por IBL basada en la física, derivada de los armónicos esféricos de los cubemaps.",

@@ -1526,6 +1526,7 @@
   "feature.ibl.dalc_mode": "DALC モード",
   "feature.ibl.dalc_mode_color_ratio": "色の比率",
   "feature.ibl.dalc_mode_dalc_plus_sky": "DALC + 空",
+  "feature.ibl.dalc_mode_dalc_plus_sky_directional": "DALC + 空 (方向性)",
   "feature.ibl.dalc_mode_luminance_ratio": "輝度の比率",
   "feature.ibl.dalc_mode_tooltip": "DALC と IBL の明るさの比率の計算方法です:\n輝度の比率: 全体の輝度からのスカラー比率です (DALC の色のティントは失われます)。\n色の比率: チャンネルごとの比率です (DALC の色のティントを保ちます)。\nDALC + 空: バニラの環境光を基準とし、その上に空の IBL を重ねます。空の陰影は空にのみ影響します。\nDALC + 空 (方向性): 同じですが、空の陰影は方向ごとにバニラの環境光も暗くします。",
   "feature.ibl.description": "ゲームの環境照明を、キューブマップの球面調和関数から得られる物理ベースの IBL に置き換えます。",

@@ -1517,6 +1517,7 @@
   "feature.ibl.dalc_mode": "DALC-läge",
   "feature.ibl.dalc_mode_color_ratio": "Färgförhållande",
   "feature.ibl.dalc_mode_dalc_plus_sky": "DALC + himmel",
+  "feature.ibl.dalc_mode_dalc_plus_sky_directional": "DALC + himmel (riktad)",
   "feature.ibl.dalc_mode_luminance_ratio": "Luminansförhållande",
   "feature.ibl.dalc_mode_tooltip": "Hur ljusstyrkeförhållandet DALC till IBL beräknas:\nLuminansförhållande: skalärt förhållande från total luminans (förlorar DALC:s färgton).\nFärgförhållande: förhållande per kanal (bevarar DALC:s färgton).\nDALC + himmel: använder vaniljspelets omgivningsljus som grund och himmel-IBL ovanpå. Skylighting påverkar endast himlen.\nDALC + himmel (riktat): samma, men Skylighting tonar även ned vaniljspelets omgivningsljus per riktning.",
   "feature.ibl.description": "Ersätter spelets omgivningsbelysning med fysikbaserad IBL från sfäriska harmoniska funktioner för kubkartor.",

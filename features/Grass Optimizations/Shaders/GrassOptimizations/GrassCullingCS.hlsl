@@ -302,9 +302,9 @@ uint CullInstance(uint idx, GrassInstance::CullGroup group, out float2 wind, out
 	const float4 clip = ProjectDirection(dv) + clipOffset;
 #ifdef REVERSE_Z
 	const float clipZ = dot(CameraViewProj[2].xyz, CameraViewProj[3].xyz) < 0.0 ? clip.w - clip.z : clip.z;
-	const float distFade = 1.0 - saturate((length(float3(clip.xy, clipZ)) - AlphaParam1) / AlphaParam2);
+	float distFade = 1.0 - saturate((length(float3(clip.xy, clipZ)) - AlphaParam1) / AlphaParam2);
 #else
-	const float distFade = 1.0 - saturate((length(clip.xyz) - AlphaParam1) / AlphaParam2);
+	float distFade = 1.0 - saturate((length(clip.xyz) - AlphaParam1) / AlphaParam2);
 #endif
 	const float spawnFade = saturate((FadeNow - group.FadeStart) * FadeInTimeRcp);
 

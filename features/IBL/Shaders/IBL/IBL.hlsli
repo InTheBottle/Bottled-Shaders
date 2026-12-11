@@ -182,7 +182,7 @@ namespace ImageBasedLighting
 	float3 GetDiffuseIBLOccluded(DiffuseIBLTerms terms, float visibility, float3 positionMS = float3(0, 0, 0))
 	{
 		float3 linEnv = terms.env;
-		if (SharedData::iblSettings.DALCMode == 3 || (!SharedData::InInterior && SharedData::iblSettings.SkylightingAffectsEnv != 0))
+		if (SharedData::iblSettings.DALCMode == 3)
 			linEnv *= visibility;
 		return ApplyAmbientReflectionFallback(linEnv, terms.sky * visibility, positionMS);
 	}
@@ -195,11 +195,8 @@ namespace ImageBasedLighting
 	/// Combined env + sky IBL color with a visibility factor applied to the sky term.
 	float3 GetIBLColorOccluded(float3 rayDir, float visibility, float3 positionMS = float3(0, 0, 0))
 	{
-		float3 envColor = GetEnvIBLColor(rayDir);
-		if (!SharedData::InInterior && SharedData::iblSettings.SkylightingAffectsEnv != 0)
-			envColor *= visibility;
 		const float3 skyColor = GetSkyIBLColor(rayDir) * visibility;
-		return ApplyIBLReflectionFallback(envColor + skyColor, skyColor, positionMS);
+		return ApplyIBLReflectionFallback(GetEnvIBLColor(rayDir) + skyColor, skyColor, positionMS);
 	}
 
 	// Integrate radiance against the normalized HG phase, rather than a surface cosine lobe.
@@ -212,8 +209,6 @@ namespace ImageBasedLighting
 									   dot(EnvIBLTexture.Load(int3(1, 0, 0)), phase),
 									   dot(EnvIBLTexture.Load(int3(2, 0, 0)), phase)));
 		envColor = Color::Saturation(envColor, SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * GetCachedIBLRatio();
-		if (!SharedData::InInterior && SharedData::iblSettings.SkylightingAffectsEnv != 0)
-			envColor *= visibility;
 		float3 skyColor = 0.0;
 		if (!SharedData::InInterior) {
 			skyColor = max(0.0, float3(

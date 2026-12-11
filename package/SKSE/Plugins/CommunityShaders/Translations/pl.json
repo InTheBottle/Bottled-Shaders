@@ -1532,6 +1532,7 @@
   "feature.ibl.dalc_mode": "Tryb DALC",
   "feature.ibl.dalc_mode_color_ratio": "Stosunek kolorów",
   "feature.ibl.dalc_mode_dalc_plus_sky": "DALC + Kolor nieba",
+  "feature.ibl.dalc_mode_dalc_plus_sky_directional": "DALC + Kierunkowe niebo",
   "feature.ibl.dalc_mode_luminance_ratio": "Stosunek luminancji",
   "feature.ibl.dalc_mode_tooltip": "Określa matematyczną metodę łączenia oświetlenia otoczenia z mapą nieba",
   "feature.ibl.description": "Oświetlenie oparte na obrazie (Image-Based Lighting). Projektuje barwy oraz jasność nieba i horyzontu na obiekty jako realistyczne światło otoczenia.",
