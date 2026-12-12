@@ -240,7 +240,7 @@ void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 	}
 }
 
-void State::Draw()
+void State::Draw(bool a_isCompute)
 {
 	ZoneScoped;
 	if (globals::features::sceneManager.loaded)
@@ -314,6 +314,10 @@ void State::Draw()
 				}
 			}
 		}
+
+		// SetDirtyStates also runs for dispatches, and currentShader keeps the last graphics technique
+		if (currentShader && !a_isCompute)
+			Feature::ApplyDrawHooks();
 
 		if (globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
 			Debug();
@@ -472,6 +476,13 @@ void State::Reset()
 		isLoadingMenuOpen = false;
 		isMapMenuOpen = false;
 		isStatsMenuOpen = false;
+	}
+
+	// The first frame the Loading Menu is open, and the first frame it is closed again, bracket a scene transition
+	if (isLoadingMenuOpen != wasLoadingMenuOpen) {
+		wasLoadingMenuOpen = isLoadingMenuOpen;
+		const bool opening = isLoadingMenuOpen;
+		Feature::ForEachLoadedFeature("OnSceneTransitionReset", [opening](Feature* feature) { feature->OnSceneTransitionReset(opening); });
 	}
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
@@ -1561,6 +1572,7 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 					a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::AdditionalAlphaMask;
 				}
 
+				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
 
 				if (deferred->deferredPass || a_forceDeferred)

@@ -66,6 +66,7 @@
 #include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
+#include "Features/WindFeature.h"
 #include "HiZPyramid.h"
 #include "Menu.h"
 #include "ShaderCache.h"
@@ -121,6 +122,7 @@ namespace globals
 		WaterEffects waterEffects{};
 		PerformanceOverlay performanceOverlay{};
 		WetnessEffects wetnessEffects{};
+		WindFeature wind{};
 		ExtendedTranslucency extendedTranslucency{};
 		ReverseZ reverseZ{};
 		Upscaling upscaling{};

@@ -874,7 +874,9 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
 	if (globals::features::snowDeformation.loaded)
 		globals::features::snowDeformation.UpdateFieldOnce();
+	Feature::ApplyPreShadowMapsHooks();
 	func();
+	Feature::ApplyPostShadowMapsHooks();
 	globals::deferred->EarlyPrepasses();
 };
 

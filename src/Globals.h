@@ -39,6 +39,7 @@ struct PerformanceOverlay;
 struct WetnessEffects;
 struct WaterCustomization;
 struct EyeShading;
+struct WindFeature;
 struct ExtendedTranslucency;
 struct ReverseZ;
 struct Upscaling;
@@ -155,6 +156,7 @@ namespace globals
 		extern WaterEffects waterEffects;
 		extern PerformanceOverlay performanceOverlay;
 		extern WetnessEffects wetnessEffects;
+		extern WindFeature wind;
 		extern ExtendedTranslucency extendedTranslucency;
 		extern ReverseZ reverseZ;
 		extern Upscaling upscaling;
