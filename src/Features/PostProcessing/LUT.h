@@ -24,12 +24,14 @@ struct LUT : PostProcessFeature
 		std::string LutPath = "";
 		float3 InputMin{ 0.f };
 		float3 InputMax{ 1.f };
+		/// Mix between the ungraded (0) and fully graded (1) image. A float, so scene layers can blend it.
+		float Strength = 1.f;
 	} settings;
 
 	struct alignas(16) LUTCB
 	{
 		float3 InputMin;
-		float pad;
+		float Strength;
 		float3 InputMax;
 		int LutType;
 	};
