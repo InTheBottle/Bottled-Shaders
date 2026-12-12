@@ -55,8 +55,20 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSky", "cloudMap", "procedural", "parameters", "modelingGain", "exponent" },
 		{ "PhysicalSky", "cloudMap", "procedural", "parameters", "heightVariation", "noise" },
 		// Debug visualisation, never a look
+		{ "ParticleSim", "SurfaceOverride" },
 		{ "LightLimitFix", "EnableLightsVisualisation" },
 		{ "LightLimitFix", "LightsVisualisationMode" },
+		// Panel layout and debug views, never a look
+		{ "NeuralRendering", "showAdvanced" },
+		{ "NeuralRendering", "debugCategoryView" },
+		{ "NeuralRendering", "rawModelOutput" },
+		// Size the model raster: every 2-pixel step of a blend reallocates the shared textures.
+		{ "NeuralRendering", "resolutionMode" },
+		{ "NeuralRendering", "resolutionScale" },
+		{ "NeuralRendering", "resolutionScaleX" },
+		{ "NeuralRendering", "resolutionScaleY" },
+		// Fixed when the model is created: a blend would rebuild it.
+		{ "NeuralRendering", "network" },
 		{ "LinearLighting", "enableACEScg" },
 		{ "LinearLighting", "useWithEffects11" },
 		{ "PostProcessing", "Border" },
@@ -78,6 +90,7 @@ namespace SceneSettingsPolicy
 		{ "ExponentialHeightFog" },
 		{ "HorizonFix" },
 		{ "ImageBasedLighting" },
+		{ "NeuralRendering" },
 		{ "LinearLighting" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
@@ -94,6 +107,7 @@ namespace SceneSettingsPolicy
 		{ "ExponentialHeightFog" },
 		{ "GrassLighting" },
 		{ "ImageBasedLighting" },
+		{ "NeuralRendering" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
 		{ "RadianceCascades" },

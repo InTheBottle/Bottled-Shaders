@@ -27,6 +27,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NeuralRendering.h"
 #include "Features/NightEye.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
@@ -500,8 +501,16 @@ namespace PostProcessingExtensions
 			// Night Eye grades later, before the interface (NightEye::DrawBeforeInterface).
 			if (!renderToUI)
 				globals::features::exponentialHeightFog.GradeMapWeather(input);
-			if (state->HandlePostProcessing(input, output))
+			if (state->HandlePostProcessing(input, output)) {
+				auto& neuralRendering = globals::features::neuralRendering;
+				if (neuralRendering.loaded) {
+					// The vanilla pass did not run, so there is no ISHDR exposure/grading to replicate.
+					neuralRendering.CaptureDisplayTransform(nullptr);
+					// Effects11 already wrote its finished, tonemapped frame into `output`.
+					neuralRendering.ApplyFinishedImage(output);
+				}
 				return;
+			}
 
 			auto& postProcessing = globals::features::postProcessing;
 			const bool previousFallback = state->IsPostProcessingFallback();
@@ -513,6 +522,15 @@ namespace PostProcessingExtensions
 			func(a1, a2, source, a4, a5);
 			if (renderToUI)
 				state->SetPostProcessingFallback(previousFallback);
+
+			// Capture vanilla grading for next frame's Neural Rendering proxy.
+			auto& neuralRendering = globals::features::neuralRendering;
+			if (neuralRendering.loaded)
+				neuralRendering.CaptureDisplayTransform(a5);
+
+			// Neural Rendering consumes the finished output after either vanilla or Post Processing tone mapping.
+			if (neuralRendering.loaded)
+				neuralRendering.ApplyFinishedImage(output);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

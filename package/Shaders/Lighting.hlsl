@@ -9,6 +9,7 @@
 #include "Common/LodLandscape.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/MotionBlur.hlsli"
+#include "Common/NeuralRenderingCategories.hlsli"
 #include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/Shading.hlsli"
@@ -377,6 +378,8 @@ struct PS_OUTPUT
 	float4 Diffuse: SV_Target0;
 	float4 MotionVectors: SV_Target1;
 	float4 NormalGlossiness: SV_Target2;
+	// Neural Rendering material category; bound only for forward lighting draws after the deferred pass.
+	float4 Masks2: SV_Target7;
 };
 #endif
 
@@ -4099,15 +4102,65 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (IsEyeMaterial())
 		psout.Masks.xy = float2(0.0, 4.0);
 
-	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
-	// for pixels that do not write to this RT (sky, water, grass, effects).
-	psout.Masks2 = float4(1.0 - vertexAO, characterLightFill / (1.0 + characterLightFill), 0, psout.Diffuse.w);
-
 	// Additive layers (e.g. weapon blood sheen) only add light, so keep the normals and glossiness beneath them
 	const bool additiveLighting = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
 	float stochasticBlend = !additiveLighting && (screenNoise * screenNoise) < psout.Diffuse.w ? 1.0 : 0.0;
 	psout.NormalGlossiness.w = stochasticBlend;
+#	endif  // defined(DEFERRED)
+
+	// Material category and object group, packed into the low bits of Masks2 next to vertex AO (stored as 1 - vertexAO so
+	// the cleared 0 means no occlusion). Runs for every lighting draw: forward-sorted geometry such as
+	// hair writes it through the Masks2 binding set up by NeuralRendering.
+	uint neuralRenderingCategory = NeuralRenderingCategories::EverythingElse;
+#	if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
+	neuralRenderingCategory = NeuralRenderingCategories::Skin;
+#	elif defined(HAIR)
+	neuralRenderingCategory = NeuralRenderingCategories::Hair;
+#	elif defined(EYE)
+	neuralRenderingCategory = NeuralRenderingCategories::Eyes;
+#	elif defined(TREE_ANIM)
+	neuralRenderingCategory = NeuralRenderingCategories::Foliage;
+#	elif defined(LANDSCAPE) || defined(LODLANDSCAPE) || defined(LODLANDNOISE)
+	neuralRenderingCategory = NeuralRenderingCategories::Landscape;
+#	else
+	// Most eyes render through ENVMAP rather than EYE and are only identifiable at runtime;
+	// VanillaFresnel::IsEyePass resolves them into ExtraFlags::IsEye.
+	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) {
+		neuralRenderingCategory = NeuralRenderingCategories::Eyes;
+	} else if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHumanoidActor) {
+		// Whatever a humanoid actor's earlier branches did not claim is Equipment: armor, clothing and
+		// weapons, including rigid (non-SKINNED) ones. IsHumanoidActor is set by
+		// NeuralRendering::SetupGeometryCategory.
+		neuralRenderingCategory = NeuralRenderingCategories::Equipment;
+	}
+#		if defined(SKINNED)
+	else {
+		neuralRenderingCategory = NeuralRenderingCategories::Skin;  // creature bodies
+	}
+#		endif
 #	endif
+#	if !defined(HAIR)
+	// Hairlines, braids and strands are often not authored with the hair-tint shader type, and wigs carry
+	// it without a head part. NeuralRendering resolves both at runtime (SetupGeometryCategory) and that
+	// wins over the technique above.
+	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHair)
+		neuralRenderingCategory = NeuralRenderingCategories::Hair;
+#	endif
+	// Masks2 follows the draw's alpha blend, and lerping packed values scrambles the category bits. Write
+	// a stochastic 0/1 coverage instead, so a pixel holds one surface's AO and category; DecodeColorCS's
+	// tent filter recovers a coverage-weighted mix. Additive layers keep the surface beneath.
+	// The noise is drawn per layer (seeded by depth), not the shared screenNoise: each translucent layer
+	// must pass with its own alpha for stacked layers such as hair cards to own a pixel in proportion to
+	// their composited opacity, 1 - prod(1 - alpha). A noise value shared by every layer would let them win
+	// only as often as their single most opaque layer, leaving dense hair with the background's category
+	// and group in a large share of its pixels.
+	const bool masks2Additive = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
+	const float masks2Noise = (Random::pcg3d(uint3(uint2(input.Position.xy), asuint(input.Position.z) ^ SharedData::FrameCount)).x >> 8) * (1.0 / 16777216.0);
+	float masks2Coverage = !masks2Additive && masks2Noise < psout.Diffuse.w ? 1.0 : 0.0;
+	// Object group (everything else, player, NPC, creature) is independent of the material above.
+	uint neuralRenderingGroup = ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupLow) ? 1u : 0u) |
+	                            ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupHigh) ? 2u : 0u);
+	psout.Masks2 = float4(NeuralRenderingCategories::Pack(1.0 - vertexAO, neuralRenderingCategory, neuralRenderingGroup), characterLightFill / (1.0 + characterLightFill), 0, masks2Coverage);
 
 #	if defined(ENABLE_LL)
 	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
