@@ -13,4 +13,7 @@ namespace CustomSceneControls
 
 	/** @brief Main-menu LUT loads bypass the widget interceptor, so report them like an intercepted edit. */
 	void RecordLutBaselineEdit(const LUT& lut);
+
+	/** @brief A layer's Load/Clear writes its path outside the widget interceptor, so report it as a baseline edit. */
+	void RecordLutLayerPathEdit(size_t layerIndex, const std::string& path);
 }

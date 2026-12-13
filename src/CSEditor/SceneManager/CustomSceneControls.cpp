@@ -143,4 +143,11 @@ namespace CustomSceneControls
 	{
 		SceneSettingsManager::GetSingleton()->RecordBaselineEdit(kLutPathSetting, lut.settings.LutPath);
 	}
+
+	void RecordLutLayerPathEdit(size_t layerIndex, const std::string& path)
+	{
+		const SceneSettingsManager::SettingIdentity setting{ "PostProcessing",
+			{ "LUT", "settings", std::format("Layer{}", layerIndex + 1) }, "Path" };
+		SceneSettingsManager::GetSingleton()->RecordBaselineEdit(setting, path);
+	}
 }

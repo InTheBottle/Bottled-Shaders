@@ -17,6 +17,19 @@ Texture3D<float3> TexSlot3D0 : register(t7);
 Texture3D<float3> TexSlot3D1 : register(t8);
 Texture3D<float3> TexSlot3D2 : register(t9);
 Texture3D<float3> TexSlot3D3 : register(t10);
+// Stacked layers: 2D in t11-t16, 3D in t17-t22
+Texture2D<float3> TexLayer0 : register(t11);
+Texture2D<float3> TexLayer1 : register(t12);
+Texture2D<float3> TexLayer2 : register(t13);
+Texture2D<float3> TexLayer3 : register(t14);
+Texture2D<float3> TexLayer4 : register(t15);
+Texture2D<float3> TexLayer5 : register(t16);
+Texture3D<float3> TexLayer3D0 : register(t17);
+Texture3D<float3> TexLayer3D1 : register(t18);
+Texture3D<float3> TexLayer3D2 : register(t19);
+Texture3D<float3> TexLayer3D3 : register(t20);
+Texture3D<float3> TexLayer3D4 : register(t21);
+Texture3D<float3> TexLayer3D5 : register(t22);
 
 cbuffer LUTCB : register(b1)
 {
@@ -27,7 +40,20 @@ cbuffer LUTCB : register(b1)
 	float4 SlotWeights : packoffset(c2);
 	int4 SlotTypes : packoffset(c3);
 	float BaseWeight : packoffset(c4.x);
+	int GammaInput : packoffset(c4.y);
+	int BaseTile : packoffset(c4.z);
+	int BaseRow : packoffset(c4.w);
+	float4 LayerWeights[2] : packoffset(c5);
+	int4 LayerTypes[2] : packoffset(c7);
+	int4 LayerTiles[2] : packoffset(c9);
+	int4 LayerRows[2] : packoffset(c11);
+	int4 LayerGamma[2] : packoffset(c13);
+	int4 SlotTiles : packoffset(c15);
 };
+
+// ENB / Resolve LUTs index gamma-encoded colour
+float3 GammaEncode(float3 color) { return pow(max(color, 0), 1.0 / 2.2); }
+float3 GammaDecode(float3 color) { return pow(max(color, 0), 2.2); }
 
 // x -> y -> z
 float3 biLerp(in float3 values[8], in float3 lerpFactors)
@@ -66,10 +92,9 @@ float3 ApplyLut1D(float3 color, bool perChannel, Texture2D<float3> lut, uint wid
 	return color;
 }
 
-float3 ApplyLut3D(float3 color, bool strip, Texture2D<float3> lut, Texture3D<float3> lut3D, uint3 dims)
+// strip: dims is (tile, tile, slices) and the strip starts rowOffset texels down (atlas rows)
+float3 ApplyLut3D(float3 color, bool strip, Texture2D<float3> lut, Texture3D<float3> lut3D, uint3 dims, uint rowOffset = 0)
 {
-	dims = strip ? uint3(dims.y, dims.y, dims.x / dims.y) : dims;
-
 	float3 pxCoord = (color - InputMin) / (InputMax - InputMin) * (dims - 1);
 	int3 px0 = clamp(int3(pxCoord), 0, dims - 1);
 	int3 px1 = min(px0 + 1, dims - 1);
@@ -78,14 +103,14 @@ float3 ApplyLut3D(float3 color, bool strip, Texture2D<float3> lut, Texture3D<flo
 	float3 lutSamples[8];
 	[branch] if (strip)
 	{
-		lutSamples[0] = lut[int2(px0.x + dims.y * px0.z, px0.y)];
-		lutSamples[1] = lut[int2(px1.x + dims.y * px0.z, px0.y)];
-		lutSamples[2] = lut[int2(px0.x + dims.y * px0.z, px1.y)];
-		lutSamples[3] = lut[int2(px1.x + dims.y * px0.z, px1.y)];
-		lutSamples[4] = lut[int2(px0.x + dims.y * px1.z, px0.y)];
-		lutSamples[5] = lut[int2(px1.x + dims.y * px1.z, px0.y)];
-		lutSamples[6] = lut[int2(px0.x + dims.y * px1.z, px1.y)];
-		lutSamples[7] = lut[int2(px1.x + dims.y * px1.z, px1.y)];
+		lutSamples[0] = lut[int2(px0.x + dims.y * px0.z, px0.y + rowOffset)];
+		lutSamples[1] = lut[int2(px1.x + dims.y * px0.z, px0.y + rowOffset)];
+		lutSamples[2] = lut[int2(px0.x + dims.y * px0.z, px1.y + rowOffset)];
+		lutSamples[3] = lut[int2(px1.x + dims.y * px0.z, px1.y + rowOffset)];
+		lutSamples[4] = lut[int2(px0.x + dims.y * px1.z, px0.y + rowOffset)];
+		lutSamples[5] = lut[int2(px1.x + dims.y * px1.z, px0.y + rowOffset)];
+		lutSamples[6] = lut[int2(px0.x + dims.y * px1.z, px1.y + rowOffset)];
+		lutSamples[7] = lut[int2(px1.x + dims.y * px1.z, px1.y + rowOffset)];
 	}
 	else
 	{
@@ -103,19 +128,39 @@ float3 ApplyLut3D(float3 color, bool strip, Texture2D<float3> lut, Texture3D<flo
 }
 
 // type: 0 - 1d luma, 1 - 1d per channel, 2 - 3d in 2d, 3 - 3d
-float3 ApplyLut(float3 color, int type, Texture2D<float3> lut, Texture3D<float3> lut3D)
+// tile: cube edge of a 3d-in-2d strip (0 = the texture height); row: which strip of an atlas
+float3 ApplyLut(float3 color, int type, Texture2D<float3> lut, Texture3D<float3> lut3D, int tile = 0, int row = 0)
 {
 	uint3 dims = 0;
 	[branch] if (type == 3)
 		lut3D.GetDimensions(dims.x, dims.y, dims.z);
 	else lut.GetDimensions(dims.x, dims.y);
 
+	const uint edge = tile > 0 ? uint(tile) : dims.y;
+	const uint3 stripDims = uint3(edge, edge, dims.x / edge);
+
 	float3 result;
 	[branch] if (type <= 1)
 		result = ApplyLut1D(color, type == 1, lut, dims.x);
-	else result = ApplyLut3D(color, type == 2, lut, lut3D, dims);
+	else result = ApplyLut3D(color, type == 2, lut, lut3D, type == 2 ? stripDims : dims, uint(row) * edge);
 	return result;
 }
+
+float3 ApplyLutEncoded(float3 color, bool gamma, int type, Texture2D<float3> lut, Texture3D<float3> lut3D, int tile = 0, int row = 0)
+{
+	float3 result = ApplyLut(gamma ? GammaEncode(color) : color, type, lut, lut3D, tile, row);
+	return gamma ? GammaDecode(result) : result;
+}
+
+// One stacked layer: color = lerp(color, LUT(color), weight)
+float3 ApplyLayer(float3 color, float weight, int type, int tile, int row, bool gamma, Texture2D<float3> lut, Texture3D<float3> lut3D)
+{
+	return lerp(color, ApplyLutEncoded(color, gamma, type, lut, lut3D, tile, row), weight);
+}
+
+#define APPLY_LAYER(reg, comp, tex2D, tex3D) \
+	[branch] if (LayerTypes[reg].comp >= 0 && LayerWeights[reg].comp > 0) \
+		color = ApplyLayer(color, LayerWeights[reg].comp, LayerTypes[reg].comp, LayerTiles[reg].comp, LayerRows[reg].comp, LayerGamma[reg].comp != 0, tex2D, tex3D);
 
 float4 main(FullscreenTriangleVSOutput input) : SV_Target
 {
@@ -124,17 +169,26 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 	const float3 original = TexColor[tid].rgb;
 
 	// Scene LUTs take their weights; the base LUT, or the ungraded image without one, takes the rest.
+	const bool gamma = GammaInput != 0;
 	float3 color = BaseWeight * original;
 	[branch] if (LutType >= 0 && BaseWeight > 0)
-		color = BaseWeight * ApplyLut(original, LutType, TexLut, TexLut3D);
+		color = BaseWeight * ApplyLutEncoded(original, gamma, LutType, TexLut, TexLut3D, BaseTile, BaseRow);
 	[branch] if (SlotTypes.x >= 0)
-		color += SlotWeights.x * ApplyLut(original, SlotTypes.x, TexSlot0, TexSlot3D0);
+		color += SlotWeights.x * ApplyLutEncoded(original, gamma, SlotTypes.x, TexSlot0, TexSlot3D0, SlotTiles.x);
 	[branch] if (SlotTypes.y >= 0)
-		color += SlotWeights.y * ApplyLut(original, SlotTypes.y, TexSlot1, TexSlot3D1);
+		color += SlotWeights.y * ApplyLutEncoded(original, gamma, SlotTypes.y, TexSlot1, TexSlot3D1, SlotTiles.y);
 	[branch] if (SlotTypes.z >= 0)
-		color += SlotWeights.z * ApplyLut(original, SlotTypes.z, TexSlot2, TexSlot3D2);
+		color += SlotWeights.z * ApplyLutEncoded(original, gamma, SlotTypes.z, TexSlot2, TexSlot3D2, SlotTiles.z);
 	[branch] if (SlotTypes.w >= 0)
-		color += SlotWeights.w * ApplyLut(original, SlotTypes.w, TexSlot3, TexSlot3D3);
+		color += SlotWeights.w * ApplyLutEncoded(original, gamma, SlotTypes.w, TexSlot3, TexSlot3D3, SlotTiles.w);
+
+	// Stacked layers, in order, each mixed in by its weight
+	APPLY_LAYER(0, x, TexLayer0, TexLayer3D0)
+	APPLY_LAYER(0, y, TexLayer1, TexLayer3D1)
+	APPLY_LAYER(0, z, TexLayer2, TexLayer3D2)
+	APPLY_LAYER(0, w, TexLayer3, TexLayer3D3)
+	APPLY_LAYER(1, x, TexLayer4, TexLayer3D4)
+	APPLY_LAYER(1, y, TexLayer5, TexLayer3D5)
 
 	color = lerp(original, color, saturate(Strength));
 

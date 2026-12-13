@@ -7,6 +7,7 @@
 #include "Util.h"
 
 #include "CSEditor/SceneManager/CustomSceneControls.h"
+#include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Presets/UnifiedPresetCatalog.h"
 
 #include <DDSTextureLoader.h>
@@ -19,18 +20,50 @@
 #include <imgui_stdlib.h>
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+	LUT::LutLayer,
+	Path,
+	Weight,
+	GammaInput,
+	AtlasRow)
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LUT::Settings,
 	LutPath,
 	InputMin,
 	InputMax,
 	Strength,
-	LutBlend)
+	LutBlend,
+	GammaInput,
+	AtlasRow,
+	Layer1,
+	Layer2,
+	Layer3,
+	Layer4,
+	Layer5,
+	Layer6)
 
 namespace
 {
 	std::string GetLowercaseExtension(const std::filesystem::path& path)
 	{
 		return Util::ToLower(path.extension().string());
+	}
+
+	/** @brief A 3D-in-2D LUT is N*N wide; an atlas stacks several N-high strips. */
+	void SetStripLayout(LUT::LoadedLut& loaded)
+	{
+		if (loaded.type != 2)
+			return;
+		const auto width = loaded.tex2D->desc.Width;
+		const auto height = loaded.tex2D->desc.Height;
+		const auto tile = static_cast<uint32_t>(std::lround(std::sqrt(static_cast<double>(width))));
+		if (tile > 1 && tile * tile == width && height % tile == 0) {
+			loaded.tile = static_cast<int>(tile);
+			loaded.rows = static_cast<int>(height / tile);
+		} else {
+			loaded.tile = static_cast<int>(height);
+			loaded.rows = 1;
+		}
 	}
 
 	/** @brief Load/Clear acting on the feature's own LUT, as the main menu shows it. */
@@ -74,6 +107,12 @@ void LUT::DrawSettings()
 
 	if (!CustomSceneControls::DrawLutSceneControls(*this))
 		DrawBaseLutControls(*this);
+	for (const auto& state : settings.LutBlend.states) {
+		const auto& value = state["value"];
+		if (value.contains("Path") && value["Path"].is_string())
+			ImGui::TextDisabled(T("feature.post_processing.lut.scene_blend_entry", "Scene LUT: %s (%.0f%%)"),
+				value["Path"].get_ref<const std::string&>().c_str(), state["weight"].get<float>() * 100.f);
+	}
 
 	{
 		// The format rules only matter while authoring a LUT, so they stay folded away
@@ -99,21 +138,72 @@ void LUT::DrawSettings()
 	ImGui::SliderFloat(T("feature.post_processing.lut.strength", "Strength"), &settings.Strength, 0.f, 1.f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.lut.strength_tooltip", "Mix between the ungraded image (0) and the full LUT result (1)."));
+	ImGui::Checkbox(T("feature.post_processing.lut.gamma_input", "Gamma LUT (ENB, Resolve)"), &settings.GammaInput);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.lut.gamma_input_tooltip", "The LUT was made for gamma-encoded colour, as ENB, Resolve and Photoshop LUTs are. Lets those files load as they are."));
+
+	if (lutRows > 1)
+		ImGui::SliderInt(T("feature.post_processing.lut.layer_atlas_row", "Atlas Row"), &settings.AtlasRow, 0, lutRows - 1);
+
+	ImGui::SeparatorText(T("feature.post_processing.lut.section_layers", "Layers"));
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.lut.layers_tooltip", "Extra LUTs stacked on top of the one above, in order, each mixed in by its weight like ENB presets do. Paths are set here; time-of-day and weather scenes can change the weights."));
+	DrawLayerControls(settings.Layer1, 0);
+	DrawLayerControls(settings.Layer2, 1);
+	DrawLayerControls(settings.Layer3, 2);
+	DrawLayerControls(settings.Layer4, 3);
+	DrawLayerControls(settings.Layer5, 4);
+	DrawLayerControls(settings.Layer6, 5);
+}
+
+void LUT::DrawLayerControls(LutLayer& layer, size_t index)
+{
+	ImGui::PushID(static_cast<int>(index));
+	ImGui::Text(T("feature.post_processing.lut.layer_title", "Layer %d"), static_cast<int>(index + 1));
+	if (!SceneWidgetInterceptor::IsArmed()) {
+		ImGui::InputText(T("feature.post_processing.lut.layer_path", "Path"), &layerTempPaths[index]);
+		if (Util::Button(T("feature.post_processing.lut.load", "Load"))) {
+			layer.Path = layerTempPaths[index];
+			CustomSceneControls::RecordLutLayerPathEdit(index, layer.Path);
+		}
+		ImGui::SameLine();
+		if (Util::Button(T("feature.post_processing.lut.clear", "Clear"))) {
+			layer.Path.clear();
+			layerTempPaths[index].clear();
+			CustomSceneControls::RecordLutLayerPathEdit(index, layer.Path);
+		}
+	} else if (!layer.Path.empty())
+		ImGui::TextDisabled("%s", layer.Path.c_str());
+	const LoadedLut* loaded = layer.Path.empty() ? nullptr : GetCachedLut(layer.Path);
+	if (loaded && !loaded->error.empty())
+		Util::Text::Error("%s", loaded->error.c_str());
+	ImGui::SliderFloat(T("feature.post_processing.lut.layer_weight", "Weight"), &layer.Weight, 0.f, 1.f, "%.2f");
+	ImGui::Checkbox(T("feature.post_processing.lut.gamma_input", "Gamma LUT (ENB, Resolve)"), &layer.GammaInput);
+	if (loaded && loaded->rows > 1)
+		ImGui::SliderInt(T("feature.post_processing.lut.layer_atlas_row", "Atlas Row"), &layer.AtlasRow, 0, loaded->rows - 1);
+	ImGui::PopID();
 }
 
 void LUT::RestoreDefaultSettings()
 {
 	settings = {};
 	tempPath = {};
+	layerTempPaths = {};
 	Clear();
 }
 
 void LUT::LoadSettings(json& o_json)
 {
 	const auto previousPath = settings.LutPath;
+	std::array<std::string, kLayers> previousLayerPaths;
+	for (size_t i = 0; i < kLayers; ++i)
+		previousLayerPaths[i] = Layers()[i]->Path;
 	settings = o_json;
 	if (settings.LutPath != previousPath)
 		tempPath = settings.LutPath;
+	for (size_t i = 0; i < kLayers; ++i)
+		if (Layers()[i]->Path != previousLayerPaths[i])
+			layerTempPaths[i] = Layers()[i]->Path;
 }
 
 void LUT::UpdateTexture()
@@ -198,6 +288,7 @@ LUT::LoadedLut LUT::LoadLutFile(const std::string& requestedPath)
 			loaded.tex2D = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(pRsrc));
 			loaded.tex2D->srv.attach(pSrv);
 			loaded.type = loaded.tex2D->desc.Height == 1 ? 0 : 2;
+			SetStripLayout(loaded);
 		} else if (texType == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
 			loaded.tex3D = eastl::make_unique<Texture3D>(reinterpret_cast<ID3D11Texture3D*>(pRsrc));
 			loaded.tex3D->srv.attach(pSrv);
@@ -241,6 +332,7 @@ LUT::LoadedLut LUT::LoadLutFile(const std::string& requestedPath)
 	};
 	loaded.tex2D->CreateSRV(srvDesc);
 	loaded.type = loaded.tex2D->desc.Height == 1 ? 0 : 2;
+	SetStripLayout(loaded);
 	return loaded;
 }
 
@@ -258,16 +350,25 @@ void LUT::ReadTexture(std::string requestedPath)
 	texLUT2D = std::move(loaded.tex2D);
 	texLUT3D = std::move(loaded.tex3D);
 	LutType = loaded.type;
+	lutTile = loaded.tile;
+	lutRows = loaded.rows;
 }
 
-std::vector<LUT::BlendSlot> LUT::ResolveBlendSlots()
+const LUT::LoadedLut* LUT::GetCachedLut(const std::string& path)
 {
 	const auto packId = UnifiedPresetCatalog::GetSingleton().GetActivePackId();
 	if (packId != blendCachePackId) {
 		blendCache.clear();
 		blendCachePackId = packId;
 	}
+	auto it = blendCache.find(path);
+	if (it == blendCache.end())
+		it = blendCache.emplace(path, LoadLutFile(path)).first;
+	return &it->second;
+}
 
+std::vector<LUT::BlendSlot> LUT::ResolveBlendSlots()
+{
 	std::vector<std::pair<std::string, float>> states;
 	float total = 0.f;
 	for (const auto& state : settings.LutBlend.states) {
@@ -294,11 +395,9 @@ std::vector<LUT::BlendSlot> LUT::ResolveBlendSlots()
 
 	std::vector<BlendSlot> slots;
 	for (const auto& [path, weight] : states) {
-		auto it = blendCache.find(path);
-		if (it == blendCache.end())
-			it = blendCache.emplace(path, LoadLutFile(path)).first;
-		if (it->second.type >= 0)
-			slots.push_back({ &it->second, weight * scale });
+		const auto* lut = GetCachedLut(path);
+		if (lut->type >= 0)
+			slots.push_back({ lut, weight * scale });
 	}
 	return slots;
 }
@@ -334,7 +433,22 @@ void LUT::CompileRasterShaders()
 void LUT::Draw(TextureInfo& inout_tex)
 {
 	const auto slots = ResolveBlendSlots();
-	if (LutType == -1 && slots.empty())
+
+	struct ActiveLayer
+	{
+		const LoadedLut* lut;
+		const LutLayer* layer;
+	};
+	std::vector<ActiveLayer> activeLayers;
+	for (const auto* layer : Layers()) {
+		if (layer->Path.empty() || !(layer->Weight > 0.f))
+			continue;
+		const auto* lut = GetCachedLut(layer->Path);
+		if (lut->type >= 0)
+			activeLayers.push_back({ lut, layer });
+	}
+
+	if (LutType == -1 && slots.empty() && activeLayers.empty())
 		return;
 
 	if (!owner || !owner->GetFullscreenVS())
@@ -359,9 +473,14 @@ void LUT::Draw(TextureInfo& inout_tex)
 		.LutType = LutType,
 		.SlotWeights = { 0.f, 0.f, 0.f, 0.f },
 		.SlotTypes = { -1, -1, -1, -1 },
-		.BaseWeight = 1.f
+		.BaseWeight = 1.f,
+		.GammaInput = settings.GammaInput ? 1 : 0,
+		.BaseTile = lutTile,
+		.BaseRow = std::clamp(settings.AtlasRow, 0, std::max(lutRows - 1, 0)),
+		.LayerTypes = { -1, -1, -1, -1, -1, -1, -1, -1 }
 	};
-	constexpr size_t kSrvCount = 3 + 2 * kBlendSlots;
+	constexpr size_t kLayerSrvStart = 3 + 2 * kBlendSlots;
+	constexpr size_t kSrvCount = kLayerSrvStart + 2 * kLayers;
 	ID3D11ShaderResourceView* srv[kSrvCount] = {
 		inout_tex.srv,
 		texLUT2D ? texLUT2D->srv.get() : nullptr,
@@ -371,11 +490,22 @@ void LUT::Draw(TextureInfo& inout_tex)
 	for (size_t i = 0; i < slots.size(); ++i) {
 		weights[i] = slots[i].weight;
 		data.SlotTypes[i] = slots[i].lut->type;
+		data.SlotTiles[i] = slots[i].lut->tile;
 		data.BaseWeight -= slots[i].weight;
 		srv[3 + i] = slots[i].lut->tex2D ? slots[i].lut->tex2D->srv.get() : nullptr;
 		srv[3 + kBlendSlots + i] = slots[i].lut->tex3D ? slots[i].lut->tex3D->srv.get() : nullptr;
 	}
 	data.BaseWeight = std::max(data.BaseWeight, 0.f);
+	for (size_t i = 0; i < activeLayers.size(); ++i) {
+		const auto& [lut, layer] = activeLayers[i];
+		data.LayerWeights[i] = std::min(layer->Weight, 1.f);
+		data.LayerTypes[i] = lut->type;
+		data.LayerTiles[i] = lut->tile;
+		data.LayerRows[i] = std::clamp(layer->AtlasRow, 0, std::max(lut->rows - 1, 0));
+		data.LayerGamma[i] = layer->GammaInput ? 1 : 0;
+		srv[kLayerSrvStart + i] = lut->tex2D ? lut->tex2D->srv.get() : nullptr;
+		srv[kLayerSrvStart + kLayers + i] = lut->tex3D ? lut->tex3D->srv.get() : nullptr;
+	}
 	lutCB->Update(data);
 
 	{
