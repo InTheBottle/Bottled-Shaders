@@ -291,12 +291,11 @@ void PlanFootstep(ParticleSim::SpawnEvent footstep)
 	uint plannedKind = footstep.LeafKind & 0xFFu;
 	bool firefly = plannedKind == ParticleSim::LeafKindFirefly || plannedKind == ParticleSim::LeafKindPollen || plannedKind == ParticleSim::LeafKindGnat ||
 	               plannedKind == ParticleSim::LeafKindButterfly || plannedKind == ParticleSim::LeafKindMoth || plannedKind == ParticleSim::LeafKindDragonfly || plannedKind == ParticleSim::LeafKindBird ||
-	               plannedKind == ParticleSim::LeafKindMote || plannedKind == ParticleSim::LeafKindBat || plannedKind == ParticleSim::LeafKindFish || plannedKind == ParticleSim::LeafKindEmber ||
-	               plannedKind == ParticleSim::LeafKindRipple;
+	               plannedKind == ParticleSim::LeafKindMote || plannedKind == ParticleSim::LeafKindBat || plannedKind == ParticleSim::LeafKindEmber;
 	float wetCut = chaff ? lerp(1.0, 0.0, smoothstep(0.15, 0.6, wetness)) : lerp(1.0, 0.6, smoothstep(0.3, 0.9, wetness));
 	float leafScale = firefly ? 1.0 - snowWeight : (surface == ParticleSim::SurfaceWater ? 0.0 : (1.0 - snowWeight) * wetCut);
 	if (plannedKind == ParticleSim::LeafKindMoth || plannedKind == ParticleSim::LeafKindBird || plannedKind == ParticleSim::LeafKindMote || plannedKind == ParticleSim::LeafKindBat ||
-		plannedKind == ParticleSim::LeafKindFish || plannedKind == ParticleSim::LeafKindEmber || plannedKind == ParticleSim::LeafKindRipple)
+		plannedKind == ParticleSim::LeafKindEmber)
 		leafScale = 1.0;
 #if defined(SKYLIGHTING)
 	if ((footstep.LeafEventFlags & ParticleSim::LeafEventAmbient) && !chaff && !firefly)
@@ -470,34 +469,6 @@ void SpawnLeaf(ParticleSim::SpawnEvent footstep, uint localIndex)
 		bat.Opacity = 1.0;
 		bat.Extra = float4(centre, radius);
 		Particles[slot] = bat;
-		return;
-	}
-	if (kind == ParticleSim::LeafKindRipple) {
-		ParticleSim::Particle ripple = (ParticleSim::Particle)0;
-		ripple.Position = float3(footstep.Position.xy, footstep.WaterZ + 1.5);
-		ripple.Lifetime = lerp(2.2, 3.0, r6);
-		ripple.Color = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.7, 0.74, 0.78)));
-		ripple.Size = lerp(6.0, 10.0, r8) * scale;
-		ripple.Growth = lerp(45.0, 65.0, r9) * sqrt(scale);
-		ripple.Type = ParticleSim::TypeLeaf | ParticleSim::FlagRipple;
-		ripple.GroundZ = footstep.WaterZ;
-		ripple.Opacity = 1.0;
-		Particles[slot] = ripple;
-		return;
-	}
-	if (kind == ParticleSim::LeafKindFish) {
-		ParticleSim::Particle fish = (ParticleSim::Particle)0;
-		fish.Position = float3(footstep.Position.xy, footstep.WaterZ - 2.0);
-		fish.Velocity = footstep.Velocity;
-		fish.Lifetime = 2.0 * max(footstep.Velocity.z, 1.0) / ParticleSim::Gravity + 0.3;
-		fish.Color = Color::Albedo(ColorManagement::DiffuseToWorking(lerp(float3(0.36, 0.38, 0.38), float3(0.42, 0.4, 0.36), r7)));
-		fish.Size = footstep.Scale * lerp(9.0, 14.0, r8);
-		fish.Type = ParticleSim::TypeLeaf | ParticleSim::FlagFish;
-		fish.GroundZ = footstep.Position.z;
-		fish.Growth = r9 * Math::TAU;
-		fish.Opacity = 1.0;
-		fish.Extra = float4(0.0, 0.0, footstep.WaterZ, 0.0);
-		Particles[slot] = fish;
 		return;
 	}
 	if (kind == ParticleSim::LeafKindEmber) {

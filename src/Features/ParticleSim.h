@@ -30,7 +30,7 @@ struct ParticleSim : Feature
 				T("feature.particle_sim.key_feature_13", "Power attacks and shield bashes push the leaves and dust around them"),
 				T("feature.particle_sim.key_feature_14", "Pollen drifting in the sunlight over meadows and gnat swarms over water and marsh on warm, calm days"),
 				T("feature.particle_sim.key_feature_15", "Dust motes hanging in the shafts of sunlight that Interior Sun lets through windows"),
-				T("feature.particle_sim.key_feature_16", "Bats flitting at dusk around caves, ruins and towns, fish leaping on calm lakes, and embers rising from fires on the wind") } };
+				T("feature.particle_sim.key_feature_16", "Bats flitting at dusk around caves, ruins and towns, and embers rising from fires on the wind") } };
 	}
 
 	enum class LeafKind : uint32_t
@@ -48,9 +48,7 @@ struct ParticleSim : Feature
 		Bird,
 		Mote,
 		Bat,
-		Fish,
 		Ember,
-		Ripple,
 		Count
 	};
 
@@ -111,7 +109,6 @@ struct ParticleSim : Feature
 		float DragonflyIntensity = 0.5f;
 		float BirdIntensity = 0.5f;
 		float BatIntensity = 0.5f;
-		float FishIntensity = 0.5f;
 		float EmberIntensity = 0.6f;
 		bool BloodInWater = true;
 		bool UndeadBleed = false;
@@ -235,7 +232,6 @@ struct ParticleSim : Feature
 		lastLeafTime = -1000.0f;
 		nearbyActors.clear();
 		forces.clear();
-		pendingRipples.clear();
 		batLocation = nullptr;
 		batLocationFactor = 0.5f;
 		wildlifeWorld = nullptr;
@@ -354,7 +350,6 @@ private:
 		uint32_t mothLights = 0;
 		uint32_t birdFlocks = 0;
 		uint32_t batFlocks = 0;
-		uint32_t fishJumps = 0;
 		uint32_t emberSources = 0;
 		uint32_t driftThisSecond = 0;
 		uint32_t driftLastSecond = 0;
@@ -474,18 +469,8 @@ private:
 	void BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
 	const RE::TESWorldSpace* wildlifeWorld = nullptr;
 	bool wildlifeAllowed = true;
-	/** @brief False in skyless and otherworldly worldspaces (Apocrypha, Soul Cairn, Oblivion realms, Sovngarde), where no birds, fish or insects belong. */
+	/** @brief False in skyless and otherworldly worldspaces (Apocrypha, Soul Cairn, Oblivion realms, Sovngarde), where no birds, bats or insects belong. */
 	bool IsWildlifeWorld();
-	float fishBudget = 0.0f;
-	struct PendingRipple
-	{
-		RE::NiPoint3 position;
-		float time = 0.0f;
-		float splash = 1.0f;
-	};
-	std::vector<PendingRipple> pendingRipples;
-	/** @brief Throws a fish out of calm open water near the camera at dawn and dusk, with a splash and engine ripples where it leaves and re-enters. */
-	void BuildFishEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
 	float emberBudget = 0.0f;
 	std::vector<RE::NiPoint4> emberSources;
 	float emberScanTimer = 0.5f;

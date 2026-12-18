@@ -44,9 +44,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	bool insect = winged || dragonfly;
 	bool bird = (particle.Type & ParticleSim::FlagBird) != 0;
 	bool bat = (particle.Type & ParticleSim::FlagBat) != 0;
-	bool fish = (particle.Type & ParticleSim::FlagFish) != 0;
 	bool ember = (particle.Type & ParticleSim::FlagEmber) != 0;
-	bool ripple = (particle.Type & ParticleSim::FlagRipple) != 0;
 	bool resting = (particle.Type & ParticleSim::FlagResting) != 0;
 	bool floating = (particle.Type & ParticleSim::FlagFloating) != 0;
 
@@ -87,14 +85,6 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	if (bird) {
 		halfLength = particle.Size * 0.6;
 		halfWidth = particle.Size;
-	}
-	if (fish) {
-		halfLength = particle.Size;
-		halfWidth = particle.Size * 0.4;
-	}
-	if (ripple) {
-		halfLength = particle.Size + particle.Growth * particle.Age;
-		halfWidth = halfLength;
 	}
 	if (winged) {
 		uint species = ParticleSim::WingSpecies(particle.Type, seed);
@@ -179,21 +169,6 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 		float flapping = (particle.Extra.w > 0.0 && !bat) ? smoothstep(0.6, 0.9, sin(particle.Age * 0.45 + seed * 17.0)) : 1.0;
 		puff = float2(lerp(1.0, lerp(0.55, 1.0, beat), flapping), 0.0);
 	}
-	if (fish && !highlight) {
-		float speed = length(particle.Velocity);
-		lengthAxis = speed > 1e-3 ? particle.Velocity / speed : float3(1.0, 0.0, 0.0);
-		float3 side = cross(normalize(center), lengthAxis);
-		float sideLength = length(side);
-		widthAxis = sideLength > 1e-3 ? side / sideLength : float3(0.0, 0.0, 1.0);
-		normal = normalize(cross(lengthAxis, widthAxis));
-		puff = float2(sin(particle.Age * 28.0 + particle.Growth), widthAxis.z >= 0.0 ? 1.0 : -1.0);
-	}
-	if (ripple && !highlight) {
-		lengthAxis = float3(1.0, 0.0, 0.0);
-		widthAxis = float3(0.0, 1.0, 0.0);
-		normal = up;
-		puff = 0.0;
-	}
 	float3 positionWS = center + lengthAxis * corner.x * halfLength + widthAxis * corner.y * halfWidth;
 
 	float fade = (1.0 - smoothstep(particle.Lifetime - 1.5, particle.Lifetime, particle.Age)) * ((pollen || gnat || insect) ? smoothstep(0.0, 1.0, particle.Age) : 1.0);
@@ -202,12 +177,6 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	if (bird) {
 		fade = smoothstep(0.0, 3.0, particle.Age) * (1.0 - smoothstep(particle.Lifetime - 3.0, particle.Lifetime, particle.Age));
 		farFade = bat ? 1.0 - smoothstep(2500.0, 4000.0, distance) : 1.0 - smoothstep(9000.0, 12000.0, distance);
-	}
-	if (fish)
-		fade = 1.0;
-	if (ripple) {
-		float life = saturate(particle.Age / max(particle.Lifetime, 1e-3));
-		fade = smoothstep(0.0, 0.15, particle.Age) * (1.0 - life) * (1.0 - life);
 	}
 
 	output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
@@ -229,7 +198,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	output.WorldPosition = positionWS;
 	output.Type = particle.Type;
 	output.Seed = seed;
-	output.Softness = (firefly && !highlight) ? 2.0 : (bird ? 40.0 : (ripple ? 0.05 : 0.4));
+	output.Softness = (firefly && !highlight) ? 2.0 : (bird ? 40.0 : 0.4);
 	output.Normal = normal;
 	output.FogParam = GetFogParam(positionWS);
 	return output;
