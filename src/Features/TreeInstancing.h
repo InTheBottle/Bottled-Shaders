@@ -3,6 +3,10 @@
 #include "Buffer.h"
 #include "State.h"
 
+// C4324: the 16-byte-aligned scratch arrays pad TreeInstancing.
+#pragma warning(push)
+#pragma warning(disable: 4324)
+
 /**
  * @brief Draws trees that share a mesh with one instanced draw per group: in the sun shadow cascades, the shadow maps
  * of local lights and the main depth prepass (Utility shader), and in the main deferred pass (Lighting shader).
@@ -331,3 +335,5 @@ private:
 	/** @brief Grows the instance buffer to hold a_rows rows. Returns false if it could not. */
 	bool EnsureInstanceCapacity(std::uint32_t a_rows);
 };
+
+#pragma warning(pop)
