@@ -9,6 +9,9 @@ namespace SceneSettingsPolicy
 	/// A bare feature name covers everything the feature exposes.
 	using SettingPolicyPath = std::vector<std::string_view>;
 
+	/// Feature whose LUT path and blend settings are resolved as a pair.
+	inline constexpr char kLutFeatureShortName[] = "PostProcessing";
+
 	/// Settings that must never be scene-overridden, matched by catalog address prefix.
 	inline const std::vector<SettingPolicyPath> kSettingBlacklist = {
 		{ "GrassOptimizations" },
@@ -57,8 +60,20 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSky", "cloudMap", "procedural", "parameters", "modelingGain", "exponent" },
 		{ "PhysicalSky", "cloudMap", "procedural", "parameters", "heightVariation", "noise" },
 		// Debug visualisation, never a look
+		{ "ParticleSim", "SurfaceOverride" },
 		{ "LightLimitFix", "EnableLightsVisualisation" },
 		{ "LightLimitFix", "LightsVisualisationMode" },
+		// Panel layout and debug views, never a look
+		{ "NeuralRendering", "showAdvanced" },
+		{ "NeuralRendering", "debugCategoryView" },
+		{ "NeuralRendering", "rawModelOutput" },
+		// Size the model raster: every 2-pixel step of a blend reallocates the shared textures.
+		{ "NeuralRendering", "resolutionMode" },
+		{ "NeuralRendering", "resolutionScale" },
+		{ "NeuralRendering", "resolutionScaleX" },
+		{ "NeuralRendering", "resolutionScaleY" },
+		// Fixed when the model is created: a blend would rebuild it.
+		{ "NeuralRendering", "network" },
 		{ "LinearLighting", "enableACEScg" },
 		{ "LinearLighting", "useWithEffects11" },
 		{ "PostProcessing", "Border" },
@@ -80,6 +95,7 @@ namespace SceneSettingsPolicy
 		{ "ExponentialHeightFog" },
 		{ "ExtendedHorizon" },
 		{ "ImageBasedLighting" },
+		{ "NeuralRendering" },
 		{ "InteriorSun", "DetectOpenings" },
 		{ "InteriorSun", "TraceOpeningRims" },
 		{ "InteriorSun", "MinimumOpeningWidth" },
@@ -111,6 +127,7 @@ namespace SceneSettingsPolicy
 		{ "ExponentialHeightFog" },
 		{ "GrassLighting" },
 		{ "ImageBasedLighting" },
+		{ "NeuralRendering" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
 		{ "ProceduralSun" },

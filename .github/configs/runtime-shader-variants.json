@@ -1,4 +1,7 @@
 {
+    "skip": {
+        "SnowDeformation/SnowDeformationDecalDS.hlsl": "SD_LAYOUT, SD_FIELDS and SD_WORLD are generated from each decal vertex shader's output signature at runtime"
+    },
     "variants": {
         "InteriorSun/PhysicalOpenings.hlsl": [
             { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
@@ -33,37 +36,22 @@
         ],
         "ScreenSpaceShadows/RaymarchCS.hlsl": [
             {
-                "defines": [
-                    "SAMPLE_COUNT=8",
-                    "TERRAIN_BLENDING"
-                ]
+                "defines": ["SAMPLE_COUNT=8", "TERRAIN_BLENDING"]
             },
             {
-                "defines": [
-                    "SAMPLE_COUNT=8"
-                ]
+                "defines": ["SAMPLE_COUNT=8"]
             },
             {
-                "defines": [
-                    "SAMPLE_COUNT=64"
-                ]
+                "defines": ["SAMPLE_COUNT=64"]
             },
             {
-                "defines": [
-                    "SAMPLE_COUNT=64",
-                    "TERRAIN_BLENDING"
-                ]
+                "defines": ["SAMPLE_COUNT=64", "TERRAIN_BLENDING"]
             },
             {
-                "defines": [
-                    "SAMPLE_COUNT=184"
-                ]
+                "defines": ["SAMPLE_COUNT=184"]
             },
             {
-                "defines": [
-                    "SAMPLE_COUNT=184",
-                    "TERRAIN_BLENDING"
-                ]
+                "defines": ["SAMPLE_COUNT=184", "TERRAIN_BLENDING"]
             }
         ],
         "DeferredCompositeCS.hlsl": [
@@ -83,9 +71,7 @@
                 ]
             },
             {
-                "defines": [
-                    "INTERIOR"
-                ]
+                "defines": ["INTERIOR"]
             },
             {
                 "defines": [
@@ -103,182 +89,127 @@
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=Reinhard"
-                ]
+                "defines": ["TONEMAP_FUNC=Reinhard"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=ReinhardExt"
-                ]
+                "defines": ["TONEMAP_FUNC=ReinhardExt"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=HejlBurgessDawsonFilmic"
-                ]
+                "defines": ["TONEMAP_FUNC=HejlBurgessDawsonFilmic"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=AldridgeFilmic"
-                ]
+                "defines": ["TONEMAP_FUNC=AldridgeFilmic"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=LottesFilmic"
-                ]
+                "defines": ["TONEMAP_FUNC=LottesFilmic"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=DayFilmic"
-                ]
+                "defines": ["TONEMAP_FUNC=DayFilmic"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=UchimuraFilmic"
-                ]
+                "defines": ["TONEMAP_FUNC=UchimuraFilmic"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=AgxMinimal"
-                ]
+                "defines": ["TONEMAP_FUNC=AgxMinimal"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=MelonTonemap"
-                ]
+                "defines": ["TONEMAP_FUNC=MelonTonemap"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=KajiyaTonemap"
-                ]
+                "defines": ["TONEMAP_FUNC=KajiyaTonemap"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=GT7ToneMapping"
-                ]
+                "defines": ["TONEMAP_FUNC=GT7ToneMapping"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=PsychoVTonemap"
-                ]
+                "defines": ["TONEMAP_FUNC=PsychoVTonemap"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=NeutwoTonemap"
-                ]
+                "defines": ["TONEMAP_FUNC=NeutwoTonemap"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=ACESTonemap"
-                ]
+                "defines": ["TONEMAP_FUNC=ACESTonemap"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=FrostbiteTonemap"
-                ]
+                "defines": ["TONEMAP_FUNC=FrostbiteTonemap"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=HermiteSplineTonemap"
-                ]
+                "defines": ["TONEMAP_FUNC=HermiteSplineTonemap"]
             },
             {
                 "profile": "cs_5_0",
                 "entry": "CSLUTGen",
-                "defines": [
-                    "TONEMAP_FUNC=OpenDRTTransform"
-                ]
+                "defines": ["TONEMAP_FUNC=OpenDRTTransform"]
             },
             {
                 "profile": "vs_5_0",
                 "entry": "VSColorGrading",
-                "defines": [
-                    "TONEMAP_FUNC=Reinhard"
-                ]
+                "defines": ["TONEMAP_FUNC=Reinhard"]
             },
             {
                 "profile": "ps_5_0",
                 "entry": "PSColorGrading",
-                "defines": [
-                    "TONEMAP_FUNC=Reinhard"
-                ]
+                "defines": ["TONEMAP_FUNC=Reinhard"]
             }
         ],
         "VolumetricShadows/DownsampleShadowCS.hlsl": [
             {
-                "defines": [
-                    "DOWNSAMPLE_SHADOW_MIP0"
-                ]
+                "defines": ["DOWNSAMPLE_SHADOW_MIP0"]
             },
             {
-                "defines": [
-                    "DOWNSAMPLE_SHADOW_MIP1"
-                ]
+                "defines": ["DOWNSAMPLE_SHADOW_MIP1"]
             }
         ],
         "VolumetricShadows/BlurShadowCS.hlsl": [
             {
-                "defines": [
-                    "BLUR_HORIZONTAL"
-                ]
+                "defines": ["BLUR_HORIZONTAL"]
             },
             {
-                "defines": [
-                    "BLUR_VERTICAL"
-                ]
+                "defines": ["BLUR_VERTICAL"]
             }
         ],
         "Effects11/SunRaysPS.hlsl": [
             {
-                "defines": [
-                    "MASK"
-                ]
+                "defines": ["MASK"]
             },
             {
-                "defines": [
-                    "MASK",
-                    "CLOUD_SHADOWS"
-                ]
+                "defines": ["MASK", "CLOUD_SHADOWS"]
             },
             {
-                "defines": [
-                    "BLUR"
-                ]
+                "defines": ["BLUR"]
             },
             {
-                "defines": [
-                    "COMPOSITE"
-                ]
+                "defines": ["COMPOSITE"]
             }
         ],
         "ViewAtmosphere/LightScattering.cs.hlsl": [
@@ -315,7 +246,10 @@
         ],
         "Rainbows/RainbowsPS.hlsl": [
             { "profile": "ps_5_0", "defines": [] },
-            { "profile": "ps_5_0", "defines": ["TERRAIN_BLENDING", "PHYSICAL_SKY", "EXP_HEIGHT_FOG"] }
+            {
+                "profile": "ps_5_0",
+                "defines": ["TERRAIN_BLENDING", "PHYSICAL_SKY", "EXP_HEIGHT_FOG"]
+            }
         ],
         "ViewAtmosphere/Reflection.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
@@ -347,14 +281,10 @@
         ],
         "ViewAtmosphere/Composite.cs.hlsl": [
             {
-                "defines": [
-                    "PHYSICAL_SKY"
-                ]
+                "defines": ["PHYSICAL_SKY"]
             },
             {
-                "defines": [
-                    "EXP_HEIGHT_FOG"
-                ]
+                "defines": ["EXP_HEIGHT_FOG"]
             },
             {
                 "defines": [
@@ -369,57 +299,36 @@
         "PostProcessing/DoF/dof.cs.hlsl": [
             {
                 "entry": "CS_FarGather",
-                "defines": [
-                    "GATHER_RING_COUNT=4"
-                ]
+                "defines": ["GATHER_RING_COUNT=4"]
             },
             {
                 "entry": "CS_FarGather",
-                "defines": [
-                    "GATHER_RING_COUNT=5"
-                ]
+                "defines": ["GATHER_RING_COUNT=5"]
             },
             {
                 "entry": "CS_NearGather",
-                "defines": [
-                    "GATHER_RING_COUNT=4"
-                ]
+                "defines": ["GATHER_RING_COUNT=4"]
             },
             {
                 "entry": "CS_NearGather",
-                "defines": [
-                    "GATHER_RING_COUNT=5"
-                ]
+                "defines": ["GATHER_RING_COUNT=5"]
             }
         ],
         "VolumetricLighting/SunRaysPS.hlsl": [
             {
-                "defines": [
-                    "MASK"
-                ]
+                "defines": ["MASK"]
             },
             {
-                "defines": [
-                    "MASK",
-                    "CLOUD_SHADOWS",
-                    "PHYSICAL_SKY"
-                ]
+                "defines": ["MASK", "CLOUD_SHADOWS", "PHYSICAL_SKY"]
             },
             {
-                "defines": [
-                    "BLUR"
-                ]
+                "defines": ["BLUR"]
             },
             {
-                "defines": [
-                    "COMPOSITE"
-                ]
+                "defines": ["COMPOSITE"]
             },
             {
-                "defines": [
-                    "COMPOSITE",
-                    "PHYSICAL_SKY"
-                ]
+                "defines": ["COMPOSITE", "PHYSICAL_SKY"]
             }
         ],
         "ProceduralNightSky/AuroraPS.hlsl": [
@@ -427,37 +336,20 @@
                 "defines": []
             },
             {
-                "defines": [
-                    "TERRAIN_BLENDING"
-                ]
+                "defines": ["TERRAIN_BLENDING"]
             },
             {
-                "defines": [
-                    "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG"
-                ]
+                "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"]
             },
             {
-                "defines": [
-                    "TERRAIN_BLENDING",
-                    "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG"
-                ]
+                "defines": ["TERRAIN_BLENDING", "PHYSICAL_SKY", "EXP_HEIGHT_FOG"]
             },
             {
-                "defines": [
-                    "AURORA_EVALUATE"
-                ]
+                "defines": ["AURORA_EVALUATE"]
             },
             {
-                "defines": [
-                    "AURORA_EVALUATE",
-                    "TERRAIN_BLENDING"
-                ]
+                "defines": ["AURORA_EVALUATE", "TERRAIN_BLENDING"]
             }
         ]
-    },
-    "skip": {
-        "SnowDeformation/SnowDeformationDecalDS.hlsl": "SD_LAYOUT, SD_FIELDS and SD_WORLD are generated from each decal vertex shader's output signature at runtime"
     }
 }

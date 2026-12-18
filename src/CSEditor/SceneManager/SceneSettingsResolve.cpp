@@ -15,8 +15,8 @@
 
 using namespace SceneSettingsInternal;
 
-static const SceneSettingsManager::SettingIdentity kLutPathSetting{ "PostProcessing", { "LUT", "settings" }, "LutPath" };
-static const SceneSettingsManager::SettingIdentity kLutBlendSetting{ "PostProcessing", { "LUT", "settings" }, "LutBlend" };
+static const SceneSettingsManager::SettingIdentity kLutPathSetting{ SceneSettingsPolicy::kLutFeatureShortName, { "LUT", "settings" }, "LutPath" };
+static const SceneSettingsManager::SettingIdentity kLutBlendSetting{ SceneSettingsPolicy::kLutFeatureShortName, { "LUT", "settings" }, "LutBlend" };
 
 template <class Resolve>
 static json BlendScenePeriods(const json& baseline,

@@ -460,6 +460,14 @@ public:
 		WaterFlowmapAtlas = 1 << 10,
 		IsMoon = 1 << 11,
 		NoSkyScattering = 1 << 12,
+		// Humanoid (ActorTypeNPC) geometry, set by NeuralRendering::SetupGeometryCategory.
+		IsHumanoidActor = 1u << 31,
+		// Hair or facial-hair head part, set by NeuralRendering::SetupGeometryCategory.
+		IsHair = 1u << 30,
+		// Two-bit Neural Rendering object group (bit 28 low, bit 27 high), set by
+		// NeuralRendering::SetupGeometryCategory.
+		NeuralObjectGroupLow = 1u << 28,
+		NeuralObjectGroupHigh = 1u << 27,
 		SnowRooftop = 1 << 13,
 		SnowLODTree = 1 << 14,
 		SourceAlphaBlend = 1 << 15,
