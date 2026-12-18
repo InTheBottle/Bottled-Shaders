@@ -3811,6 +3811,7 @@
     "feature.post_processing.lut.input_max": "Input Max",
     "feature.post_processing.lut.input_min": "Input Min",
     "feature.post_processing.lut.invalid_extension": "Invalid extension: {extension}! Only dds/png/bmp are supported.",
+    "feature.post_processing.lut.invalid_lut_size": "Invalid LUT size {width}x{height}! A 3D LUT in 2D format must be at least as wide as it is tall.",
     "feature.post_processing.lut.invalid_texture_dimension": "Invalid texture dimension: {dimension}! Only 2D/3D textures are supported.",
     "feature.post_processing.lut.load": "Load",
     "feature.post_processing.lut.loaded_texture": "Loaded Texture: %s",

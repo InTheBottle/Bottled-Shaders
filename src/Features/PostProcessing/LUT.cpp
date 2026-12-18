@@ -189,6 +189,17 @@ LUT::LoadedLut LUT::LoadLutFile(const std::string& requestedPath)
 			"Failed to create texture! Error: {error}");
 		logger::warn("Failed to create texture! Error: {}", what);
 	};
+	const auto rejectNarrowStrip = [&]() {
+		if (loaded.type != 2 || !loaded.tex2D || loaded.tex2D->desc.Width >= loaded.tex2D->desc.Height)
+			return;
+		loaded.error = I18n::GetSingleton()->Format(
+			"feature.post_processing.lut.invalid_lut_size",
+			{ { "width", std::to_string(loaded.tex2D->desc.Width) }, { "height", std::to_string(loaded.tex2D->desc.Height) } },
+			"Invalid LUT size {width}x{height}! A 3D LUT in 2D format must be at least as wide as it is tall.");
+		logger::warn("LUT '{}': {}", requestedPath, loaded.error);
+		loaded.tex2D.reset();
+		loaded.type = -1;
+	};
 
 	if (extension == ".dds") {
 		ID3D11Resource* pRsrc = nullptr;
@@ -206,6 +217,7 @@ LUT::LoadedLut LUT::LoadLutFile(const std::string& requestedPath)
 			loaded.tex2D = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(pRsrc));
 			loaded.tex2D->srv.attach(pSrv);
 			loaded.type = loaded.tex2D->desc.Height == 1 ? 0 : 2;
+			rejectNarrowStrip();
 		} else if (texType == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
 			loaded.tex3D = eastl::make_unique<Texture3D>(reinterpret_cast<ID3D11Texture3D*>(pRsrc));
 			loaded.tex3D->srv.attach(pSrv);
@@ -255,6 +267,7 @@ LUT::LoadedLut LUT::LoadLutFile(const std::string& requestedPath)
 		return loaded;
 	}
 	loaded.type = loaded.tex2D->desc.Height == 1 ? 0 : 2;
+	rejectNarrowStrip();
 	return loaded;
 }
 
