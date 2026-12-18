@@ -25,7 +25,9 @@ inline float4 TerrainParallaxTexSample(Texture2D tex, float2 uv, float mipLevel,
 }
 
 #define HEIGHT_POWER 2
-#define HEIGHT_MULT 8
+// Height can move a layer border by at most HEIGHT_BLEND_SHIFT * height of vertex weight; HEIGHT_BLEND_DEPTH softens the edge.
+static const float HEIGHT_BLEND_SHIFT = 0.5;
+static const float HEIGHT_BLEND_DEPTH = 0.15;
 
 // Skip layers whose weight × HeightScale is below this fraction of the dominant layer.
 // Only used for linear height blends; vertex weights fade smoothly before the gate trips.
@@ -95,30 +97,22 @@ void CopyTerrainWeights(float src[6], out float dst[6])
 struct TerrainHeightBlend
 {
 	float heightBlend;         // 1 + blendFactor * HEIGHT_POWER; > 1 sharpens by height
-	float logHeightBlend;      // log2(heightBlend)
+	float blendFactor;         // 0..1 strength of the height-bounded blend
 	float layerGateThreshold;  // TerrainLayerGateThreshold of the raw vertex weights
 	float baseWeights[6];      // vertex weights normalized to sum to 1
-	float logBaseWeights[6];   // log2(abs(baseWeights)), read only when sharpening
 };
 
 TerrainHeightBlend PrepareTerrainHeightBlend(float blendFactor, float4 w1, float2 w2, DisplacementParams params[6])
 {
 	TerrainHeightBlend blend;
 	blend.heightBlend = 1 + blendFactor * HEIGHT_POWER;
-	blend.logHeightBlend = log2(blend.heightBlend);
+	blend.blendFactor = saturate(blendFactor);
 	blend.layerGateThreshold = TerrainLayerGateThreshold(blend.heightBlend, w1, w2, params);
 	GetNormalizedTerrainWeights(w1, w2, blend.baseWeights);
-	[unroll] for (int i = 0; i < 6; i++)
-	{
-		blend.logBaseWeights[i] = log2(abs(blend.baseWeights[i]));
-	}
 	return blend;
 }
 
-// Height-sharpened weights for one tap, heightBlend > 1:
-// pow(w * heightBlend^(HEIGHT_MULT * h), heightBlend), renormalized.
-// When all heights are nearly equal the base weights come back unchanged, so pow() is not
-// applied to vertex weights alone (which hardens triangle borders).
+// Height-lerp weights for one tap: height shifts borders within the vertex blend, never past it.
 void SharpenTerrainWeights(TerrainHeightBlend blend, float heights[6], out float weights[6])
 {
 	float hMin = heights[0];
@@ -129,20 +123,27 @@ void SharpenTerrainWeights(TerrainHeightBlend blend, float heights[6], out float
 		hMax = max(hMax, heights[i]);
 	}
 
-	[branch] if ((hMax - hMin) > 1e-3)
+	CopyTerrainWeights(blend.baseWeights, weights);
+	float strength = blend.blendFactor * saturate((hMax - hMin) * 20.0);
+	[branch] if (strength > 0.0)
 	{
-		// pow(w * heightBlend^(HEIGHT_MULT * h), heightBlend)
-		// = exp2(heightBlend * (log2(w) + HEIGHT_MULT * h * log2(heightBlend)))
+		float score[6];
+		float maxScore = -1e6;
 		[unroll] for (int j = 0; j < 6; j++)
 		{
-			float logWeight = blend.logBaseWeights[j] + (HEIGHT_MULT * heights[j]) * blend.logHeightBlend;
-			weights[j] = min(100, exp2(blend.heightBlend * logWeight));
+			score[j] = blend.baseWeights[j] > 0.0 ? blend.baseWeights[j] + HEIGHT_BLEND_SHIFT * clamp(heights[j], -1.0, 1.0) : -1e6;
+			maxScore = max(maxScore, score[j]);
 		}
-		NormalizeTerrainWeights(weights);
-	}
-	else
-	{
-		CopyTerrainWeights(blend.baseWeights, weights);
+		float sharp[6];
+		[unroll] for (int k = 0; k < 6; k++)
+		{
+			sharp[k] = max(score[k] - (maxScore - HEIGHT_BLEND_DEPTH), 0.0);
+		}
+		NormalizeTerrainWeights(sharp);
+		[unroll] for (int l = 0; l < 6; l++)
+		{
+			weights[l] = lerp(weights[l], sharp[l], strength);
+		}
 	}
 }
 
