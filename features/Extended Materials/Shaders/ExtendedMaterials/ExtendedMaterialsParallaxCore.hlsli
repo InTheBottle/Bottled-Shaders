@@ -255,7 +255,8 @@ float GetParallaxSoftShadowMultiplier(float2 coords, float mipLevel, float3 L, f
 				sh.w = AdjustDisplacementNormalized(tex.SampleLevel(texSampler, coords + rayDir * multipliers.w, mipLevel)[channel], params);
 		}
 #	endif
-		return 1.0 - saturate(dot(max(0, sh - sh0), ParallaxShadowTapWeights(quality, farFade)));
+		// Tap i lies rayDir * m_i away, where the ray toward the light has climbed L.z * m_i (1.0 = 0.1 * HeightScale in UV).
+		return 1.0 - saturate(dot(max(0, sh - sh0 - max(L.z, 0) * multipliers), ParallaxShadowTapWeights(quality, farFade)));
 	}
 	return 1.0;
 }

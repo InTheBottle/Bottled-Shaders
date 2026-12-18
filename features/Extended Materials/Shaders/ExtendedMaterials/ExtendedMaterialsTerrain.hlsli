@@ -331,8 +331,8 @@ bool ComputeTerrainParallaxShadowBaseHeight(PS_INPUT input, float2 coords, float
 	return true;
 }
 
-// Soft shadow along light L, marched like the object path: up to four taps toward the
-// light, weighted like the object path (ParallaxShadowTapWeights) so terrain and meshes match.
+// Soft shadow along light L, marched like the object path: up to four taps toward the light, each
+// compared with the ray's height there (L.z * m_i), weighted like the object path so terrain and meshes match.
 float TerrainParallaxSoftShadow(PS_INPUT input, float2 coords, float mipLevels[6], float3 L, float sh0, uint tapCount, float4 tapWeights, float noise, DisplacementParams params[6], StochasticOffsets sharedOffset)
 {
 	float2 rayDir = L.xy * 0.1;
@@ -344,7 +344,7 @@ float TerrainParallaxSoftShadow(PS_INPUT input, float2 coords, float mipLevels[6
 		{
 			float heights[6] = { 0, 0, 0, 0, 0, 0 };
 			float shi = TERRAIN_HEIGHT_AT(coords + rayDir * multipliers[i], mipLevels, 1.0, heights);
-			occlusion += max(0, shi - sh0) * tapWeights[i];
+			occlusion += max(0, shi - sh0 - max(L.z, 0) * multipliers[i]) * tapWeights[i];
 		}
 	}
 	return 1.0 - saturate(occlusion);
