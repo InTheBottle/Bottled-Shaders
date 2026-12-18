@@ -62,18 +62,37 @@ std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
 
 std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 {
+	// A flat world map is a paper texture on LOD terrain, so terrain weather, shadows and LOD grading stay off it.
+	const bool flatMap = globals::state->IsFlatWorldMapOpen();
+	auto wetness = globals::features::wetnessEffects.GetCommonBufferData();
+	auto cloudShadows = globals::features::cloudShadows.GetCommonBufferData();
+	auto snowCover = globals::features::snowCover.GetCommonBufferData(a_inWorld);
+	auto iceCover = globals::features::snowCover.ice.GetCommonBufferData();
+	auto terrainShadows = globals::features::terrainShadows.GetCommonBufferData();
+	auto terrainVariation = globals::features::terrainVariation.settings;
+	if (flatMap) {
+		terrainShadows.EnableTerrainShadow = 0;
+		terrainVariation.enableLODTerrainTilingFix = 0;
+		wetness.Raining = 0.0f;
+		wetness.Wetness = 0.0f;
+		wetness.PuddleWetness = 0.0f;
+		cloudShadows.Opacity = 0.0f;
+		snowCover = {};
+		iceCover = {};
+	}
+
 	return _GetFeatureBufferData(
 		globals::features::grassLighting.settings,
 		globals::features::extendedMaterials.settings,
 		globals::features::dynamicCubemaps.GetCommonBufferData(),
-		globals::features::terrainShadows.GetCommonBufferData(),
+		terrainShadows,
 		globals::features::lightLimitFix.GetCommonBufferData(),
-		globals::features::wetnessEffects.GetCommonBufferData(),
+		wetness,
 		globals::features::skylighting.GetCommonBufferData(a_inWorld),
-		globals::features::cloudShadows.GetCommonBufferData(),
-		globals::features::lodBlending.settings,
+		cloudShadows,
+		flatMap ? LODBlending::Settings{} : globals::features::lodBlending.settings,
 		globals::features::hairSpecular.settings,
-		globals::features::terrainVariation.settings,
+		terrainVariation,
 		globals::features::ibl.GetCommonBufferData(),
 		globals::features::extendedTranslucency.GetCommonBufferData(),
 		globals::features::linearLighting.GetCommonBufferData(),
@@ -83,7 +102,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::truePBR.settings,
 		globals::features::skin.GetCommonBufferData(),
 		globals::features::vanillaFresnel.settings,
-		globals::features::snowCover.GetCommonBufferData(a_inWorld),
+		snowCover,
 		globals::features::volumetricLighting.GetCommonBufferData(),
 		globals::features::extendedHorizon.GetCommonBufferData(),
 		globals::features::hairBacklighting.settings,
@@ -95,7 +114,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::viewAtmosphere.settings,
 		globals::features::waterCustomization.GetCommonBufferData(),
 		globals::features::eyeShading.GetCommonBufferData(),
-		globals::features::snowCover.ice.GetCommonBufferData(),
+		iceCover,
 		globals::features::waterEffects.GetCommonBufferData(),
 		globals::features::radianceCascades.GetCommonBufferData(),
 		globals::features::softBody.GetCommonBufferData(),

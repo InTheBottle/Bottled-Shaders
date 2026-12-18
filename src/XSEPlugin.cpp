@@ -103,7 +103,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				globals::state->flatWorldMapLoaded = GetModuleHandleW(L"FlatMapMarkersSSE.dll") != nullptr;
 				if (globals::state->flatWorldMapLoaded)
-					logger::info("FlatMapMarkersSSE detected, Effects11, Post Processing and Linear Lighting are disabled on the world map");
+					logger::info("FlatMapMarkersSSE detected, world map effects are disabled while the paper map is open");
 
 				auto shaderCache = globals::shaderCache;
 
