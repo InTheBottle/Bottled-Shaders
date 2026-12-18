@@ -33,6 +33,7 @@ namespace ParticleSim
 	static const uint FlagBat = 0x400000u;
 	static const uint FlagFish = 0x800000u;
 	static const uint FlagEmber = 0x1000000u;
+	static const uint FlagRipple = 0x2000000u;
 
 	static const uint LeafKindNone = 0;
 	static const uint LeafKindAutumn = 1;
@@ -49,6 +50,7 @@ namespace ParticleSim
 	static const uint LeafKindBat = 12;
 	static const uint LeafKindFish = 13;
 	static const uint LeafKindEmber = 14;
+	static const uint LeafKindRipple = 15;
 
 	static const uint LeafFlagReact = 1u << 0;
 	static const uint LeafFlagHighlight = 1u << 1;

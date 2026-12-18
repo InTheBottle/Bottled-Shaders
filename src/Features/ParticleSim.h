@@ -50,6 +50,7 @@ struct ParticleSim : Feature
 		Bat,
 		Fish,
 		Ember,
+		Ripple,
 		Count
 	};
 

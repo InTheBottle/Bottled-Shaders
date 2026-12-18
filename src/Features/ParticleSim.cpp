@@ -2639,6 +2639,24 @@ void ParticleSim::BuildFishEvents(const RE::NiPoint3& a_cameraPosition, float a_
 		splashEvent.SlotCount = kFishSplashSlots;
 		splashEvent.WaterZ = a_position.z;
 		frameEvents.push_back(splashEvent);
+		if (frameEvents.size() >= kMaxEventsPerFrame)
+			return;
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		SpawnEvent rippleEvent{};
+		rippleEvent.Position = { a_position.x, a_position.y, a_position.z };
+		rippleEvent.Surface = static_cast<uint>(Surface::Water);
+		rippleEvent.Forward = { 1.0f, 0.0f };
+		rippleEvent.Strength = a_strength;
+		rippleEvent.Scale = a_strength;
+		rippleEvent.Seed = eventSeed;
+		rippleEvent.LeafSlot = ReserveLeafSlots(1);
+		rippleEvent.LeafCount = 1;
+		rippleEvent.LeafKind = static_cast<uint32_t>(LeafKind::Ripple);
+		rippleEvent.WaterZ = a_position.z;
+		rippleEvent.LandSlope = { 0.0f, 0.0f };
+		rippleEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
+		frameEvents.push_back(rippleEvent);
+		lastLeafTime = simulationTime;
 	};
 
 	std::vector<PendingRipple> due;

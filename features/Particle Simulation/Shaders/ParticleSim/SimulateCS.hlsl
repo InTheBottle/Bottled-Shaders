@@ -256,6 +256,8 @@ void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force
 		SimulateFish(particle);
 		return;
 	}
+	if (particle.Type & ParticleSim::FlagRipple)
+		return;
 	if (particle.Age >= ParticleSim::LeafMaxAge()) {
 		particle.Lifetime = 0.0;
 		return;

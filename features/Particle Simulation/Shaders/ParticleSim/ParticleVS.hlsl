@@ -46,6 +46,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	bool bat = (particle.Type & ParticleSim::FlagBat) != 0;
 	bool fish = (particle.Type & ParticleSim::FlagFish) != 0;
 	bool ember = (particle.Type & ParticleSim::FlagEmber) != 0;
+	bool ripple = (particle.Type & ParticleSim::FlagRipple) != 0;
 	bool resting = (particle.Type & ParticleSim::FlagResting) != 0;
 	bool floating = (particle.Type & ParticleSim::FlagFloating) != 0;
 
@@ -90,6 +91,10 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	if (fish) {
 		halfLength = particle.Size;
 		halfWidth = particle.Size * 0.4;
+	}
+	if (ripple) {
+		halfLength = particle.Size + particle.Growth * particle.Age;
+		halfWidth = halfLength;
 	}
 	if (winged) {
 		uint species = ParticleSim::WingSpecies(particle.Type, seed);
@@ -181,7 +186,13 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 		float sideLength = length(side);
 		widthAxis = sideLength > 1e-3 ? side / sideLength : float3(0.0, 0.0, 1.0);
 		normal = normalize(cross(lengthAxis, widthAxis));
-		puff = float2(sin(particle.Age * 28.0 + particle.Growth), 0.0);
+		puff = float2(sin(particle.Age * 28.0 + particle.Growth), widthAxis.z >= 0.0 ? 1.0 : -1.0);
+	}
+	if (ripple && !highlight) {
+		lengthAxis = float3(1.0, 0.0, 0.0);
+		widthAxis = float3(0.0, 1.0, 0.0);
+		normal = up;
+		puff = 0.0;
 	}
 	float3 positionWS = center + lengthAxis * corner.x * halfLength + widthAxis * corner.y * halfWidth;
 
@@ -194,6 +205,10 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	}
 	if (fish)
 		fade = 1.0;
+	if (ripple) {
+		float life = saturate(particle.Age / max(particle.Lifetime, 1e-3));
+		fade = smoothstep(0.0, 0.15, particle.Age) * (1.0 - life) * (1.0 - life);
+	}
 
 	output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
 	output.ViewDepth = output.Position.w;
@@ -214,7 +229,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	output.WorldPosition = positionWS;
 	output.Type = particle.Type;
 	output.Seed = seed;
-	output.Softness = (firefly && !highlight) ? 2.0 : (bird ? 40.0 : 0.4);
+	output.Softness = (firefly && !highlight) ? 2.0 : (bird ? 40.0 : (ripple ? 0.05 : 0.4));
 	output.Normal = normal;
 	output.FogParam = GetFogParam(positionWS);
 	return output;
