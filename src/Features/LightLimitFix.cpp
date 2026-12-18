@@ -829,7 +829,6 @@ void LightLimitFix::UpdateLights()
 	}
 
 	AddParticleLightsToBuffer(lightsData);
-	RefreshFireEffects();
 	const auto& flash = globals::features::physicalSky.cbData;
 	if (flash.enabled && flash.lightningControl.w > 0.f && flash.lightningColorIntensity.w > 0.f) {
 		for (uint32_t i = 0; i < 2 && lightsData.size() < MAX_LIGHTS; ++i) {
@@ -1207,8 +1206,6 @@ bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 	if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 		return false;
-	if (collectFireEffects)
-		QueueFireEffect(a_pass);
 	if (!settings.EnableParticleLights || !a_pass->shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
 		return false;
 
@@ -1284,138 +1281,11 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 	}
 }
 
-namespace
-{
-	/** Ordinary burning fire: a flame texture, a red-dominant colour, and no cold, magical or small-flame word (candle, lantern, lamp, chandelier) in its textures, shape or model nodes; candles are MPSCandleFlame01 particle systems whose bound outgrows the radius cut. */
-	bool IsWarmFlameEffect(RE::BSGeometry* a_geometry, RE::BSEffectShaderProperty* a_property)
-	{
-		static constexpr std::array<std::string_view, 3> kFlameWords{ "fire", "flame", "ember" };
-		static constexpr std::array<std::string_view, 21> kColdWords{ "magic", "green", "blue", "cyan", "teal", "purple", "violet", "pink", "frost", "cold", "shock", "lightning", "soul", "ghost", "spectral", "spirit", "aether", "candle", "lantern", "lamp", "chandelier" };
-		auto* material = static_cast<RE::BSEffectShaderMaterial*>(a_property->GetMaterial());
-		if (!material || material->sourceTexturePath.empty())
-			return false;
-
-		auto lower = [](std::string a_text) {
-			std::transform(a_text.begin(), a_text.end(), a_text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return a_text;
-		};
-		auto containsAny = [](const std::string& a_text, const auto& a_words) {
-			return std::any_of(a_words.begin(), a_words.end(), [&](std::string_view a_word) { return a_text.find(a_word) != std::string::npos; });
-		};
-		std::string names = lower(material->sourceTexturePath.c_str());
-		if (!containsAny(names, kFlameWords))
-			return false;
-
-		names += '|' + lower(material->greyscaleTexturePath.c_str());
-		RE::NiAVObject* node = a_geometry;
-		for (int depth = 0; node && depth < 8; ++depth, node = node->parent) {
-			names += '|' + lower(node->name.c_str());
-			if (node->AsFadeNode())
-				break;
-		}
-		if (containsAny(names, kColdWords))
-			return false;
-
-		RE::NiColor color{ material->baseColor.red, material->baseColor.green, material->baseColor.blue };
-		if (const auto* emittance = a_property->emittanceColor) {
-			color.red *= emittance->red;
-			color.green *= emittance->green;
-			color.blue *= emittance->blue;
-		}
-		return color.red > 0.0f && color.green <= color.red * 1.05f && color.blue <= color.red * 1.05f;
-	}
-
-	/** Where the flames burn: xy centroid and low z of the live flame particles, w = their mean horizontal spread; the bound centre sits mid-plume near the placed light. */
-	RE::NiPoint4 GetFlameBase(RE::BSGeometry* a_geometry)
-	{
-		const auto& bound = a_geometry->worldBound;
-		const RE::NiPoint4 fallback{ bound.center.x, bound.center.y, bound.center.z - bound.radius * 0.5f, bound.radius * 0.5f };
-		auto* particles = a_geometry->AsParticlesGeom();
-		if (!particles || a_geometry->GetRTTI() != globals::rtti::NiParticleSystemRTTI.get())
-			return fallback;
-		auto* data = particles->GetParticlesRuntimeData().particleData.get();
-		if (!data)
-			return fallback;
-		const auto* positions = data->GetParticlesRuntimeData().positions;
-		const uint32_t count = std::min<uint32_t>(data->GetActiveVertexCount(), data->maxNumVertices);
-		if (!positions || count == 0)
-			return fallback;
-
-		const bool worldSpace = static_cast<RE::NiParticleSystem*>(particles)->GetParticleSystemRuntimeData().isWorldspace;
-		RE::NiPoint3 sum{};
-		float minZ = std::numeric_limits<float>::max();
-		uint32_t valid = 0;
-		for (uint32_t i = 0; i < count; ++i) {
-			const RE::NiPoint3 p = worldSpace ? positions[i] : a_geometry->world * positions[i];
-			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
-				continue;
-			sum += p;
-			minZ = std::min(minZ, p.z);
-			++valid;
-		}
-		if (valid == 0)
-			return fallback;
-		const RE::NiPoint3 mean = sum / static_cast<float>(valid);
-		if (mean.GetDistance(bound.center) > bound.radius * 2.0f + 64.0f)
-			return fallback;
-
-		float spread = 0.0f;
-		for (uint32_t i = 0; i < count; ++i) {
-			const RE::NiPoint3 p = worldSpace ? positions[i] : a_geometry->world * positions[i];
-			if (std::isfinite(p.x) && std::isfinite(p.y))
-				spread += std::sqrt((p.x - mean.x) * (p.x - mean.x) + (p.y - mean.y) * (p.y - mean.y));
-		}
-		return { mean.x, mean.y, minZ + (mean.z - minZ) * 0.3f, spread / static_cast<float>(valid) };
-	}
-}
-
-void LightLimitFix::QueueFireEffect(const RE::BSRenderPass* a_pass)
-{
-	constexpr size_t kMaxFireEffects = 256;
-	constexpr float kMinFlameRadius = 10.0f;
-	auto* property = a_pass->shaderProperty;
-	if (property->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
-		return;
-
-	auto* geometry = a_pass->geometry;
-	if (geometry->worldBound.radius < kMinFlameRadius)
-		return;
-	const uint32_t frame = globals::state->frameCount;
-	std::unique_lock lock{ particleLightsMutex };
-	auto it = fireEffectCache.find(geometry);
-	if (it == fireEffectCache.end())
-		it = fireEffectCache.insert(eastl::make_pair(geometry, FireEffectEntry{ IsWarmFlameEffect(geometry, static_cast<RE::BSEffectShaderProperty*>(property)), UINT32_MAX })).first;
-	if (!it->second.fire || it->second.lastFrame == frame)
-		return;
-	it->second.lastFrame = frame;
-	if (recentFireEffects.size() >= kMaxFireEffects && recentFireEffects.find(geometry) == recentFireEffects.end())
-		return;
-	recentFireEffects[geometry] = { GetFlameBase(geometry), frame };
-}
-
-void LightLimitFix::RefreshFireEffects()
-{
-	constexpr uint32_t kFireEffectGraceFrames = 2;
-	const uint32_t frame = globals::state->frameCount;
-	std::unique_lock lock{ particleLightsMutex };
-	currentFireEffects.clear();
-	for (auto it = recentFireEffects.begin(); it != recentFireEffects.end();) {
-		if (frame - it->second.frame > kFireEffectGraceFrames) {
-			it = recentFireEffects.erase(it);
-		} else {
-			currentFireEffects.push_back(it->second.bound);
-			++it;
-		}
-	}
-}
-
 void LightLimitFix::Hooks::BSGeometry_Destroy::thunk(RE::BSGeometry* This)
 {
 	{
 		std::unique_lock lock{ globals::features::lightLimitFix.particleLightsMutex };
 		globals::features::lightLimitFix.vertexColorCache.erase(This);
-		globals::features::lightLimitFix.fireEffectCache.erase(This);
-		globals::features::lightLimitFix.recentFireEffects.erase(This);
 	}
 	func(This);
 }

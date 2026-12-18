@@ -46,24 +46,6 @@ struct LightLimitFix : OverlayFeature
 
 	bool IsParticleLightEmitter(RE::BSGeometry* a_geometry);
 
-	struct FireEffectEntry
-	{
-		bool fire = false;
-		uint32_t lastFrame = UINT32_MAX;
-	};
-	struct RecentFireEffect
-	{
-		RE::NiPoint4 bound;
-		uint32_t frame;
-	};
-	eastl::hash_map<RE::BSGeometry*, FireEffectEntry> fireEffectCache;
-	eastl::hash_map<RE::BSGeometry*, RecentFireEffect> recentFireEffects;
-	eastl::vector<RE::NiPoint4> currentFireEffects;
-	bool collectFireEffects = false;
-	/** @brief Records the base of a flame effect mesh drawn this frame, for ember spawning. */
-	void QueueFireEffect(const RE::BSRenderPass* a_pass);
-	/** @brief Flame effect meshes drawn in the last few frames (xyz flame base from the live particles, w horizontal spread), refreshed in Prepass. */
-	const eastl::vector<RE::NiPoint4>& GetFireEffects() const { return currentFireEffects; }
 
 	/** @brief Inspect particle lights before their geometry draws. */
 	bool WantsRenderPassSkipHook() const override { return true; }
@@ -244,8 +226,6 @@ public:
 	};
 
 	void AddParticleLightsToBuffer(eastl::vector<LightData>& a_lightsData);
-	/** @brief Drops flame effect meshes not drawn for a few frames and publishes the rest to GetFireEffects(). */
-	void RefreshFireEffects();
 
 	struct ClusterAABB
 	{

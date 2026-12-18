@@ -487,7 +487,13 @@ private:
 	void BuildFishEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
 	float emberBudget = 0.0f;
 	std::vector<RE::NiPoint4> emberSources;
-	/** @brief Sends embers up from the warm flame effect meshes LLF saw drawn in the last few frames. */
+	float emberScanTimer = 0.5f;
+	bool emberFireModelsLoaded = false;
+	std::unordered_map<std::string, float> emberFireModels;
+	std::unordered_map<RE::FormID, bool> emberFireBases;
+	/** @brief Finds enabled placed refs near the player whose model is on the Snow Cover fire list; each source sits at the bottom of its additive flame shapes, not below the ref origin, w = flame spread. */
+	void ScanEmberFires(const RE::NiPoint3& a_cameraPosition);
+	/** @brief Sends embers up from the fires ScanEmberFires found. */
 	void BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;

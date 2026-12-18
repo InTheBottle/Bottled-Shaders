@@ -191,6 +191,24 @@ namespace
 	constexpr uint32_t kMaxEmberSources = 24;
 	constexpr float kEmberSourcesPerSecond = 2.5f;
 	constexpr float kEmberCrackleChance = 0.08f;
+	constexpr float kEmberScanInterval = 0.5f;
+	void CollectFlameBounds(RE::NiAVObject* a_object, std::vector<RE::NiBound>& a_bounds)
+	{
+		if (!a_object || a_object->GetAppCulled())
+			return;
+		if (auto* geometry = a_object->AsGeometry()) {
+			auto& data = geometry->GetGeometryRuntimeData();
+			auto* property = data.shaderProperty.get();
+			auto* alpha = data.alphaProperty.get();
+			if (property && alpha && property->GetRTTI() == globals::rtti::BSEffectShaderPropertyRTTI.get() && (alpha->alphaFlags & 0x1E0) == 0 && geometry->worldBound.radius > 0.0f)
+				a_bounds.push_back(geometry->worldBound);
+			return;
+		}
+		if (auto* node = a_object->AsNode()) {
+			for (auto& child : node->GetChildren())
+				CollectFlameBounds(child.get(), a_bounds);
+		}
+	}
 	bool GetNodePosition(RE::NiAVObject* a_root, const RE::BSFixedString& a_name, RE::NiPoint3& o_position)
 	{
 		const auto node = a_root ? a_root->GetObjectByName(a_name) : nullptr;
@@ -2700,24 +2718,55 @@ void ParticleSim::BuildFishEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	pendingRipples.push_back({ point + RE::NiPoint3{ launch.x, launch.y, 0.0f } * airTime, simulationTime + airTime, 0.6f * fishEvent.Scale });
 }
 
-void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
+void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 {
-	debug.emberSources = 0;
-	auto& lightLimitFix = globals::features::lightLimitFix;
-	lightLimitFix.collectFireEffects = lightLimitFix.loaded && settings.EmberIntensity > 0.0f;
-	if (!lightLimitFix.collectFireEffects) {
-		emberBudget = 0.0f;
-		return;
-	}
-
 	emberSources.clear();
-	for (const auto& flame : lightLimitFix.GetFireEffects()) {
+	auto* tes = globals::game::tes;
+	auto* player = globals::game::player;
+	if (!tes || !player)
+		return;
+	if (!emberFireModelsLoaded) {
+		SnowCover::ReadFireModels(emberFireModels);
+		emberFireModelsLoaded = true;
+	}
+	if (emberFireModels.empty())
+		return;
+
+	std::vector<RE::NiBound> flames;
+	tes->ForEachReferenceInRange(player, kEmberReach, [&](RE::TESObjectREFR* a_ref) {
 		if (emberSources.size() >= kMaxEmberSources)
-			break;
-		const RE::NiPoint3 position{ flame.x, flame.y, flame.z };
+			return RE::BSContainer::ForEachResult::kStop;
+		if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
+			return RE::BSContainer::ForEachResult::kContinue;
+		auto* base = a_ref->GetBaseObject();
+		if (!Util::IsPlacedFireCandidate(base))
+			return RE::BSContainer::ForEachResult::kContinue;
+		auto known = emberFireBases.find(base->GetFormID());
+		if (known == emberFireBases.end()) {
+			const auto* model = base->As<RE::TESModel>();
+			const bool fire = model && model->GetModel() && emberFireModels.contains(SnowCover::GetFireModelKey(model->GetModel()));
+			known = emberFireBases.emplace(base->GetFormID(), fire).first;
+		}
+		auto* root = known->second ? a_ref->Get3D() : nullptr;
+		if (!root)
+			return RE::BSContainer::ForEachResult::kContinue;
+
+		flames.clear();
+		CollectFlameBounds(root, flames);
+		const auto origin = a_ref->GetPosition();
+		std::erase_if(flames, [&](const RE::NiBound& a_flame) { return a_flame.center.GetDistance(origin) > 512.0f; });
+		if (flames.empty())
+			return RE::BSContainer::ForEachResult::kContinue;
+		RE::NiPoint3 lo{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
+		RE::NiPoint3 hi{ -lo.x, -lo.y, -lo.z };
+		for (const auto& flame : flames) {
+			lo = { std::min(lo.x, flame.center.x - flame.radius), std::min(lo.y, flame.center.y - flame.radius), std::min(lo.z, flame.center.z - flame.radius * 0.5f) };
+			hi = { std::max(hi.x, flame.center.x + flame.radius), std::max(hi.y, flame.center.y + flame.radius), std::max(hi.z, flame.center.z) };
+		}
+		const RE::NiPoint3 position{ (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, std::max(lo.z, origin.z) };
 		if (position.GetDistance(a_cameraPosition) > kEmberReach)
-			continue;
-		const RE::NiPoint4 source{ position.x, position.y, position.z, std::clamp(flame.w, 6.0f, 120.0f) };
+			return RE::BSContainer::ForEachResult::kContinue;
+		const RE::NiPoint4 source{ position.x, position.y, position.z, std::clamp(0.25f * std::max(hi.x - lo.x, hi.y - lo.y), 6.0f, 120.0f) };
 		auto merged = std::find_if(emberSources.begin(), emberSources.end(), [&](const RE::NiPoint4& a_source) {
 			const float dx = a_source.x - position.x, dy = a_source.y - position.y;
 			return dx * dx + dy * dy < kEmberMergeDistance * kEmberMergeDistance;
@@ -2726,6 +2775,24 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 			emberSources.push_back(source);
 		else if (source.z < merged->z)
 			*merged = source;
+		return RE::BSContainer::ForEachResult::kContinue;
+	});
+}
+
+void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
+{
+	if (settings.EmberIntensity <= 0.0f) {
+		emberSources.clear();
+		emberBudget = 0.0f;
+		emberScanTimer = kEmberScanInterval;
+		debug.emberSources = 0;
+		return;
+	}
+
+	emberScanTimer += a_deltaTime;
+	if (emberScanTimer >= kEmberScanInterval) {
+		emberScanTimer = 0.0f;
+		ScanEmberFires(a_cameraPosition);
 	}
 	debug.emberSources = static_cast<uint32_t>(emberSources.size());
 	if (emberSources.empty() || a_deltaTime <= 0.0f) {
@@ -3045,7 +3112,6 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		}
 		forces.clear();
 		pendingRipples.clear();
-		globals::features::lightLimitFix.collectFireEffects = false;
 		std::scoped_lock lock(pendingMutex);
 		pendingFootsteps.clear();
 		// Frozen particles would otherwise reappear at their old positions when the feature is switched back on.
