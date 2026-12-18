@@ -132,8 +132,7 @@ float EvaluateSnowCover(float3 absolutePosition, float3 normal, float skyOcclusi
 	float2 uv = absolutePosition.xy * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset;
 	float heightThreshold = absolutePosition.z - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMapTexture.SampleLevel(LinearSampler, uv, 0) - 0.5) * SharedData::snowCoverSettings.mapZscale;
 	float environment = (heightThreshold + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness, 1.0);
-	float timeSnowing = SharedData::snowCoverSettings.TimeSnowing;
-	float weather = timeSnowing * timeSnowing * timeSnowing * max(500.0, SharedData::snowCoverSettings.SnowingDensity) / 500.0;
+	float weather = SharedData::snowCoverSettings.TimeSnowing;
 	weather = clamp(weather * max(SharedData::snowCoverSettings.minAngle, normal.z), -1.0, 1.0);
 	float amount = saturate(max(environment, weather));
 	float skylight = smoothstep(0.0, 0.75, skyOcclusion);
