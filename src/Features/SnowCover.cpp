@@ -318,14 +318,13 @@ void SnowCover::Reset()
 void SnowCover::GameReset()
 {
 	lastWorldspace.clear();
-	timeSnowing = 0.0f;
 	ResetRuntimeState();
 }
 
-// the weather snow depth is kept, so switching Winter Cover off and on holds the snow that has fallen
 void SnowCover::ResetRuntimeState()
 {
 	lastGameHours = -1.0f;
+	timeSnowing = 0.0f;
 	perFrame = {};
 	frame = {};
 	trackedFires.clear();
