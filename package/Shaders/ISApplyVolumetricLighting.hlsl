@@ -1,6 +1,5 @@
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
-#include "Common/InteriorVolumetricSlices.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
@@ -42,17 +41,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float nativeDepth = DepthTex.Sample(DepthSampler, screenPosition).x;
 	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
 
-	float repartition;
-	[branch] if (SharedData::InInterior)
-	{
-		float3 dimensions;
-		VLTex.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-		repartition = InteriorVolumetricSlices::Coordinate(SharedData::GetScreenDepth(nativeDepth), dimensions.z);
-	}
-	else
-	{
-		repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, depth, 0).x, 0, 0.9999);
-	}
+	float repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, depth, 0).x, 0, 0.9999);
 	float vl = g_IntensityX_TemporalY.x * VLTex.SampleLevel(VLSampler, float3(input.TexCoord, repartition), 0).x;
 
 	const bool dither = !SharedData::enbSettings.Enable || !SharedData::enbSettings.GameVolumetricRaysDisableDithering;
