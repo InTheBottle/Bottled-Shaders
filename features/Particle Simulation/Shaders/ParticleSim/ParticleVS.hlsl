@@ -299,6 +299,13 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	ParticleSim::Particle particle = Particles[instanceID];
 	if (particle.Lifetime <= 0.0)
 		return output;
+	// Clods, leaves and wings are near-opaque: under order-independent blending whatever lies behind them would bleed through, so they draw sorted-over after the composite.
+	if (ParticleSim::FrameFlags & (ParticleSim::FrameFlagWBOIT | ParticleSim::FrameFlagSolidPass)) {
+		bool solid = (particle.Type & 0xFFu) == ParticleSim::TypeClod ||
+		             ((particle.Type & 0xFFu) == ParticleSim::TypeLeaf && !(particle.Type & (ParticleSim::FlagFirefly | ParticleSim::FlagPollen | ParticleSim::FlagMote | ParticleSim::FlagEmber | ParticleSim::FlagFluff)));
+		if (solid != ((ParticleSim::FrameFlags & ParticleSim::FrameFlagSolidPass) != 0))
+			return output;
+	}
 
 	uint type = particle.Type & 0xFFu;
 	if (type == ParticleSim::TypeLeaf)

@@ -631,6 +631,9 @@ void EffectManager::ExecutePrePassBeforeUpscaling()
 	}
 	globals::profiler->EndPass();
 
+	// The common-variable update above converted pre-upscale depth; later effects must convert the upscaled depth.
+	standardDepthFrame = 0xFFFFFFFF;
+
 	stateBackup.Restore(context);
 	stateBackup.Release();
 }

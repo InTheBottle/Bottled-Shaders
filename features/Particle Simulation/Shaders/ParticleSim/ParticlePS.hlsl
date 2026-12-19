@@ -128,6 +128,8 @@ float3 GetPointLighting(float3 positionWS, float2 screenPosition)
 	return lighting;
 }
 
+static float3 Additive = 0.0;
+
 float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float coverage)
 {
 	float3 positionWS = input.WorldPosition;
@@ -167,6 +169,10 @@ float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float
 	alpha *= 1.0 - heightFogFactor;
 	coverage *= 1.0 - heightFogFactor;
 
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
+		Additive = PreExposure::Encode(max(highlight * coverage * saturate(input.Color.a * 2.0), 0.0));
+		return float4(PreExposure::Encode(max(color * alpha, 0.0)), alpha);
+	}
 	return float4(PreExposure::Encode(max(color * alpha + highlight * coverage * saturate(input.Color.a * 2.0), 0.0)), alpha);
 }
 
@@ -673,7 +679,7 @@ float4 ShadeRiverMist(PS_INPUT input)
 	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection), 0.0, alpha, alpha);
 }
 
-float4 main(PS_INPUT input) : SV_Target
+float4 ShadePixel(PS_INPUT input)
 {
 	if (input.Type == ParticleSim::TypeRiverMist)
 		return ShadeRiverMist(input);
@@ -694,7 +700,7 @@ float4 main(PS_INPUT input) : SV_Target
 	return Finish(input, albedo * CloudLighting(positionWS, normalize(positionWS)), 0.0, alpha, coverage);
 }
 #else
-float4 main(PS_INPUT input) : SV_Target
+float4 ShadePixel(PS_INPUT input)
 {
 	float2 uvWidth = fwidth(input.TexCoord);
 	if ((input.Type & 0xFFu) == ParticleSim::TypeLeaf)
@@ -799,3 +805,24 @@ float4 main(PS_INPUT input) : SV_Target
 	return Finish(input, color, highlight, alpha, coverage);
 }
 #endif
+
+// Weighted blended OIT (McGuire and Bavoil 2013); the clamp keeps the RGBA16F sums finite.
+float WBOITWeight(float viewDepth)
+{
+	return clamp(pow(4096.0 / max(viewDepth, 1.0), 1.2), 0.005, 200.0);
+}
+
+struct PS_OUTPUT
+{
+	float4 Color : SV_Target0;
+	float4 Revealage : SV_Target1;
+};
+
+PS_OUTPUT main(PS_INPUT input)
+{
+	PS_OUTPUT output;
+	float4 color = ShadePixel(input);
+	output.Color = (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) ? color * WBOITWeight(input.ViewDepth) : color;
+	output.Revealage = float4(Additive, color.a);
+	return output;
+}

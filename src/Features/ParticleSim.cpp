@@ -75,6 +75,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CloudOpacity,
 	CloudDistance,
 	RiverMist,
+	OrderIndependentBlending,
 	ParticleSize,
 	Lifetime,
 	Opacity,
@@ -195,6 +196,10 @@ namespace
 	constexpr uint32_t kMaxSmokePuffs = 480;
 	constexpr uint32_t kSmokeIndexFlag = 0x40000000u;
 	constexpr float kSmokeReach = 5000.0f;
+	constexpr float kSmokeAcquireReach = kSmokeReach * 0.9f;
+	constexpr float kSmokeHoldBias = 0.8f;
+	constexpr size_t kMaxLoadedRefs = 4096;
+	constexpr uint32_t kMaxSettlingFrames = 120;
 	constexpr float kSmokePuffsPerSecond = 1.6f;
 	constexpr float kSmokeCeilingReach = 3000.0f;
 	constexpr float kSmokeMaxRadius = 320.0f;
@@ -334,6 +339,8 @@ namespace
 	constexpr uint32_t kFrameFlagInterior = 1u << 3;
 	constexpr uint32_t kFrameFlagBlanket = 1u << 4;
 	constexpr uint32_t kFrameFlagField = 1u << 5;
+	constexpr uint32_t kFrameFlagWBOIT = 1u << 6;
+	constexpr uint32_t kFrameFlagSolidPass = 1u << 7;
 	constexpr uint32_t kEventFlagLanding = 1u << 0;
 	constexpr uint32_t kEventFlagWade = 1u << 1;
 	constexpr uint32_t kEventFlagBreath = 1u << 2;
@@ -496,6 +503,19 @@ namespace
 				globals::features::particleSim.QueueFootstep(a_event->actor, a_event->tag);
 			return RE::BSEventNotifyControl::kContinue;
 		}
+	};
+
+	// Every path that gives a ref its 3D (Set3D, Load3D, distant attach) ends here; TESObjectLoadedEvent is only sent from it for scripted or alias-filled refs.
+	struct TESObjectREFR_SetLoaded3D
+	{
+		static std::uint64_t thunk(RE::TESObjectREFR* a_ref, RE::NiAVObject* a_3D)
+		{
+			const auto result = func(a_ref, a_3D);
+			if (a_ref && a_3D)
+				globals::features::particleSim.QueueLoadedRef(a_ref->GetFormID());
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
 	namespace PrecisionInterop
@@ -1082,6 +1102,28 @@ void ParticleSim::SetupResources()
 		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
 		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, blendState.put()));
 		Util::SetResourceName(blendState.get(), "ParticleSim::BlendState");
+
+		target.DestBlend = D3D11_BLEND_SRC_ALPHA;
+		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, compositeBlendState.put()));
+		Util::SetResourceName(compositeBlendState.get(), "ParticleSim::CompositeBlendState");
+
+		D3D11_BLEND_DESC accumulationDesc{};
+		accumulationDesc.IndependentBlendEnable = TRUE;
+		for (uint32_t i = 0; i < 2; ++i) {
+			auto& accumulation = accumulationDesc.RenderTarget[i];
+			accumulation.BlendEnable = TRUE;
+			accumulation.SrcBlend = D3D11_BLEND_ONE;
+			accumulation.DestBlend = D3D11_BLEND_ONE;
+			accumulation.BlendOp = D3D11_BLEND_OP_ADD;
+			accumulation.SrcBlendAlpha = D3D11_BLEND_ONE;
+			accumulation.DestBlendAlpha = D3D11_BLEND_ONE;
+			accumulation.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+			accumulation.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		}
+		accumulationDesc.RenderTarget[1].SrcBlendAlpha = D3D11_BLEND_ZERO;
+		accumulationDesc.RenderTarget[1].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+		DX::ThrowIfFailed(device->CreateBlendState(&accumulationDesc, wboitBlendState.put()));
+		Util::SetResourceName(wboitBlendState.get(), "ParticleSim::AccumulationBlendState");
 	}
 
 	{
@@ -1117,6 +1159,10 @@ void ParticleSim::ClearShaderCache()
 	cloudVS = nullptr;
 	cloudPS = nullptr;
 	cloudCompileFailed = false;
+	compositeVS = nullptr;
+	compositePS = nullptr;
+	compositeCompileFailed = false;
+	wboitCreateFailed = false;
 }
 
 std::vector<std::pair<const char*, const char*>> ParticleSim::GetFeatureDefines() const
@@ -1328,6 +1374,7 @@ bool ParticleSim::LoadCloudSheet()
 void ParticleSim::PostPostLoad()
 {
 	stl::detour_thunk<BSShaderAccumulator_RenderEffects>(REL::RelocationID(99940, 106585));
+	stl::detour_thunk<TESObjectREFR_SetLoaded3D>(REL::RelocationID(19304, 19731));
 	stl::write_vfunc<0x1, BGSImpactManager_ProcessCombatImpact>(RE::VTABLE_BGSImpactManager[1]);
 	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 	if (!REL::Module::IsVR())
@@ -2844,6 +2891,19 @@ void ParticleSim::UnhideAllFireSmoke()
 	smokeHiddenRefs.clear();
 }
 
+bool ParticleSim::IsEmberFireBase(RE::TESBoundObject* a_base)
+{
+	if (!emberFireModelsLoaded || !Util::IsPlacedFireCandidate(a_base))
+		return false;
+	auto known = emberFireBases.find(a_base->GetFormID());
+	if (known == emberFireBases.end()) {
+		const auto* model = a_base->As<RE::TESModel>();
+		const bool fire = model && model->GetModel() && emberFireModels.contains(SnowCover::GetFireModelKey(model->GetModel()));
+		known = emberFireBases.emplace(a_base->GetFormID(), fire).first;
+	}
+	return known->second;
+}
+
 void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 {
 	emberSources.clear();
@@ -2885,16 +2945,7 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 			return RE::BSContainer::ForEachResult::kStop;
 		if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
 			return RE::BSContainer::ForEachResult::kContinue;
-		auto* base = a_ref->GetBaseObject();
-		if (!Util::IsPlacedFireCandidate(base))
-			return RE::BSContainer::ForEachResult::kContinue;
-		auto known = emberFireBases.find(base->GetFormID());
-		if (known == emberFireBases.end()) {
-			const auto* model = base->As<RE::TESModel>();
-			const bool fire = model && model->GetModel() && emberFireModels.contains(SnowCover::GetFireModelKey(model->GetModel()));
-			known = emberFireBases.emplace(base->GetFormID(), fire).first;
-		}
-		auto* root = known->second ? a_ref->Get3D() : nullptr;
+		auto* root = IsEmberFireBase(a_ref->GetBaseObject()) ? a_ref->Get3D() : nullptr;
 		if (!root)
 			return RE::BSContainer::ForEachResult::kContinue;
 
@@ -2920,11 +2971,27 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 	for (const auto& candidate : candidates) {
 		if (wantEmbers && candidate.distance <= kEmberReach && emberSources.size() < kMaxEmberSources)
 			merge(emberSources, candidate.source);
-		if (smokeActive && candidate.distance <= kSmokeReach && smokeSources.size() < kMaxSmokeSources) {
-			merge(smokeSources, candidate.source);
-			SetFireSmokeHidden(candidate.root, true);
-			smokeHiddenRefs.insert(candidate.id);
-			smoked.insert(candidate.id);
+	}
+
+	// Fires already showing our smoke keep it until clearly out of reach or outranked, so none flips back and forth with vanilla smoke at the limits.
+	smokeAcceptDistance = kSmokeAcquireReach;
+	if (smokeActive) {
+		std::vector<std::pair<float, const Candidate*>> smokeOrder;
+		for (const auto& candidate : candidates) {
+			const bool held = smokeHiddenRefs.contains(candidate.id);
+			if (candidate.distance <= (held ? kSmokeReach : kSmokeAcquireReach))
+				smokeOrder.emplace_back(candidate.distance * (held ? kSmokeHoldBias : 1.0f), &candidate);
+		}
+		std::sort(smokeOrder.begin(), smokeOrder.end(), [](const auto& a_left, const auto& a_right) { return a_left.first < a_right.first; });
+		for (const auto& [priority, candidate] : smokeOrder) {
+			if (smokeSources.size() >= kMaxSmokeSources) {
+				smokeAcceptDistance = priority;
+				break;
+			}
+			merge(smokeSources, candidate->source);
+			SetFireSmokeHidden(candidate->root, true);
+			smokeHiddenRefs.insert(candidate->id);
+			smoked.insert(candidate->id);
 		}
 	}
 
@@ -3012,42 +3079,96 @@ void ParticleSim::ScanClouds()
 		return;
 
 	tes->ForEachReferenceInRange(player, kCloudScanReach, [&](RE::TESObjectREFR* a_ref) {
-		auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
-		if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic)))
-			return RE::BSContainer::ForEachResult::kContinue;
-		auto known = cloudBases.find(base->GetFormID());
-		if (known == cloudBases.end()) {
-			const auto* model = base->As<RE::TESModel>();
-			known = cloudBases.emplace(base->GetFormID(), model ? ClassifyCloudModel(model->GetModel()) : -1).first;
-		}
-		if (known->second < 0)
-			return RE::BSContainer::ForEachResult::kContinue;
-
-		const RE::FormID id = a_ref->GetFormID();
-		if (a_ref->IsDisabled() || a_ref->IsDeleted()) {
-			if (cloudAnchors.erase(id))
-				cloudSpritesDirty = true;
-			return RE::BSContainer::ForEachResult::kContinue;
-		}
-		auto* root = a_ref->Get3D();
-		if (!root)
-			return RE::BSContainer::ForEachResult::kContinue;
-		if (!cloudAnchors.contains(id)) {
-			if (root->world.translate.GetDistance(a_ref->GetPosition()) > 1.0f)
-				return RE::BSContainer::ForEachResult::kContinue;
-			CloudAnchor anchor;
-			anchor.position = root->world.translate;
-			anchor.rotate = root->world.rotate;
-			anchor.scale = root->world.scale;
-			anchor.model = static_cast<uint32_t>(known->second);
-			cloudAnchors.emplace(id, anchor);
-			cloudSpritesDirty = true;
-		}
-		if (!root->GetAppCulled())
-			root->SetAppCulled(true);
+		TrackCloudRef(a_ref);
 		return RE::BSContainer::ForEachResult::kContinue;
 	});
 	cloudStaticsHidden = true;
+}
+
+bool ParticleSim::TrackCloudRef(RE::TESObjectREFR* a_ref)
+{
+	auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+	if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic)))
+		return true;
+	auto known = cloudBases.find(base->GetFormID());
+	if (known == cloudBases.end()) {
+		const auto* model = base->As<RE::TESModel>();
+		known = cloudBases.emplace(base->GetFormID(), model ? ClassifyCloudModel(model->GetModel()) : -1).first;
+	}
+	if (known->second < 0)
+		return true;
+
+	const RE::FormID id = a_ref->GetFormID();
+	if (a_ref->IsDisabled() || a_ref->IsDeleted()) {
+		if (cloudAnchors.erase(id))
+			cloudSpritesDirty = true;
+		return true;
+	}
+	auto* root = a_ref->Get3D();
+	if (!root)
+		return false;
+	if (!cloudAnchors.contains(id)) {
+		if (root->world.translate.GetDistance(a_ref->GetPosition()) > 1.0f)
+			return false;
+		CloudAnchor anchor;
+		anchor.position = root->world.translate;
+		anchor.rotate = root->world.rotate;
+		anchor.scale = root->world.scale;
+		anchor.model = static_cast<uint32_t>(known->second);
+		cloudAnchors.emplace(id, anchor);
+		cloudSpritesDirty = true;
+	}
+	if (!root->GetAppCulled())
+		root->SetAppCulled(true);
+	return true;
+}
+
+void ParticleSim::QueueLoadedRef(RE::FormID a_formID)
+{
+	if (!loaded || !settings.Enabled)
+		return;
+	std::scoped_lock lock(loadedRefMutex);
+	if (loadedRefs.size() < kMaxLoadedRefs)
+		loadedRefs.push_back(a_formID);
+}
+
+void ParticleSim::HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_clouds)
+{
+	{
+		std::scoped_lock lock(loadedRefMutex);
+		for (const auto id : loadedRefs) {
+			if (settlingRefs.size() < kMaxLoadedRefs)
+				settlingRefs.emplace_back(id, 0u);
+		}
+		loadedRefs.clear();
+	}
+	std::vector<RE::NiBound> flames;
+	std::erase_if(settlingRefs, [&](std::pair<RE::FormID, uint32_t>& a_entry) {
+		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_entry.first);
+		if (!ref || ++a_entry.second > kMaxSettlingFrames)
+			return true;
+		if (a_clouds && !TrackCloudRef(ref))
+			return false;
+		if (!smokeActive || ref->IsDisabled() || ref->IsDeleted() || !IsEmberFireBase(ref->GetBaseObject()))
+			return true;
+		auto* root = ref->Get3D();
+		if (!root)
+			return false;
+		if (smokeHiddenRefs.contains(a_entry.first)) {
+			SetFireSmokeHidden(root, true);
+			return true;
+		}
+		const auto origin = ref->GetPosition();
+		if (origin.GetDistance(a_cameraPosition) > std::min(kSmokeAcquireReach, smokeAcceptDistance))
+			return true;
+		flames.clear();
+		CollectFlameBounds(root, flames);
+		if (std::none_of(flames.begin(), flames.end(), [&](const RE::NiBound& a_flame) { return a_flame.center.GetDistance(origin) <= 512.0f; }))
+			return false;
+		SetFireSmokeHidden(root, true);
+		smokeHiddenRefs.insert(a_entry.first);
+		return true;
+	});
 }
 
 void ParticleSim::SetCloudStaticsHidden(bool a_hidden)
@@ -3447,9 +3568,7 @@ void ParticleSim::RenderClouds(const RE::NiPoint3& a_cameraPosition)
 
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
-	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
-	context->OMSetRenderTargets(1, &renderTarget, nullptr);
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+	BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);
 	context->RSSetState(rasterizerState.get());
 	context->IASetInputLayout(nullptr);
@@ -3653,6 +3772,8 @@ void ParticleSim::BuildEvents(const RE::NiPoint3& a_cameraPosition)
 ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a_eventCount) const
 {
 	FrameData data{};
+	if (wboitFrame)
+		data.FrameFlags |= kFrameFlagWBOIT;
 
 	auto& wetnessEffects = globals::features::wetnessEffects;
 	if (settings.UseWetnessEffects && wetnessEffects.loaded && wetnessEffects.settings.EnableWetnessEffects)
@@ -3768,6 +3889,13 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		smokePuffs.clear();
 		if (!smokeHiddenRefs.empty())
 			UnhideAllFireSmoke();
+		settlingRefs.clear();
+		{
+			std::scoped_lock loadedLock(loadedRefMutex);
+			loadedRefs.clear();
+		}
+		wboitAccumulation.reset();
+		wboitRevealage.reset();
 		return;
 	}
 
@@ -3787,6 +3915,9 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 
 	if (!particleBuffer || !eventBuffer || !frameConstants)
 		return;
+
+	wboitFrame = PrepareWBOIT();
+	wboitDrawn = false;
 
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float deltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
@@ -3845,6 +3976,7 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		smokePuffs.clear();
 	if (!smokeActive && !smokeHiddenRefs.empty())
 		UnhideAllFireSmoke();
+	HideLoadedRefs(cameraPosition, cloudsWanted && !Util::IsInterior());
 	if (cloudShaders && !Util::IsInterior()) {
 		if (cloudsWanted) {
 			cloudScanTimer += RE::GetSecondsSinceLastFrame();
@@ -3891,7 +4023,135 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	const bool active = !frameEvents.empty() || leavesAlive || simulationTime < dyeEndTime || (simulationTime - lastSpawnTime) < kMaxParticleLifetime * std::max(settings.Lifetime, 0.1f) + 0.5f;
 	if (active || clear)
 		Dispatch(deltaTime, clear);
+	if (wboitDrawn)
+		CompositeWBOIT();
 	nearbyActors.clear();
+}
+
+bool ParticleSim::PrepareWBOIT()
+{
+	if (!settings.OrderIndependentBlending) {
+		wboitAccumulation.reset();
+		wboitRevealage.reset();
+		return false;
+	}
+	if (wboitCreateFailed || !wboitBlendState || !compositeBlendState)
+		return false;
+	if ((!compositeVS || !compositePS) && !compositeCompileFailed) {
+		compositeVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "vs_5_0", "VSMain")));
+		compositePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "ps_5_0", "PSMain")));
+		compositeCompileFailed = !compositeVS || !compositePS;
+	}
+	if (compositeCompileFailed)
+		return false;
+
+	auto renderer = globals::game::renderer;
+	if (!renderer)
+		return false;
+	auto mainTarget = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
+	if (!mainTarget.texture)
+		return false;
+	D3D11_TEXTURE2D_DESC mainDesc{};
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&mainDesc);
+	if (wboitAccumulation && wboitRevealage && wboitAccumulation->desc.Width == mainDesc.Width && wboitAccumulation->desc.Height == mainDesc.Height)
+		return true;
+
+	wboitAccumulation.reset();
+	wboitRevealage.reset();
+	try {
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = mainDesc.Width;
+		desc.Height = mainDesc.Height;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = desc.Format;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
+		rtvDesc.Format = desc.Format;
+		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+
+		wboitAccumulation = eastl::make_unique<Texture2D>(desc, "ParticleSim::Accumulation");
+		wboitAccumulation->CreateSRV(srvDesc);
+		wboitAccumulation->CreateRTV(rtvDesc);
+		wboitRevealage = eastl::make_unique<Texture2D>(desc, "ParticleSim::Revealage");
+		wboitRevealage->CreateSRV(srvDesc);
+		wboitRevealage->CreateRTV(rtvDesc);
+	} catch (...) {
+		logger::warn("[ParticleSim] Could not create the order-independent blending targets; clouds and particles fall back to sorted blending");
+		wboitAccumulation.reset();
+		wboitRevealage.reset();
+		wboitCreateFailed = true;
+		return false;
+	}
+	return true;
+}
+
+void ParticleSim::BindParticleTargets(ID3D11DeviceContext* a_context, ID3D11RenderTargetView* a_mainTarget)
+{
+	if (wboitFrame) {
+		ID3D11RenderTargetView* targets[2] = { wboitAccumulation->rtv.get(), wboitRevealage->rtv.get() };
+		if (!wboitDrawn) {
+			const FLOAT accumulationClear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			const FLOAT revealageClear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			a_context->ClearRenderTargetView(targets[0], accumulationClear);
+			a_context->ClearRenderTargetView(targets[1], revealageClear);
+			wboitDrawn = true;
+		}
+		a_context->OMSetRenderTargets(2, targets, nullptr);
+		a_context->OMSetBlendState(wboitBlendState.get(), nullptr, 0xFFFFFFFF);
+		return;
+	}
+	a_context->OMSetRenderTargets(1, &a_mainTarget, nullptr);
+	a_context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+}
+
+void ParticleSim::CompositeWBOIT()
+{
+	wboitDrawn = false;
+	auto context = globals::d3d::context;
+	auto renderer = globals::game::renderer;
+	if (!context || !renderer || !wboitAccumulation || !wboitRevealage)
+		return;
+	auto mainTarget = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
+	if (!mainTarget.RTV || !mainTarget.texture)
+		return;
+
+	PipelineBackup backup;
+	backup.Save(context);
+	auto profiler = globals::profiler;
+	profiler->BeginPass("ParticleSim::Composite");
+
+	D3D11_TEXTURE2D_DESC textureDesc{};
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
+	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
+	context->RSSetViewports(1, &viewport);
+
+	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
+	context->OMSetRenderTargets(1, &renderTarget, nullptr);
+	context->OMSetBlendState(compositeBlendState.get(), nullptr, 0xFFFFFFFF);
+	context->OMSetDepthStencilState(depthStencilState.get(), 0);
+	context->RSSetState(rasterizerState.get());
+	context->IASetInputLayout(nullptr);
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	context->VSSetShader(compositeVS.get(), nullptr, 0);
+	context->PSSetShader(compositePS.get(), nullptr, 0);
+	ID3D11ShaderResourceView* views[2] = { wboitAccumulation->srv.get(), wboitRevealage->srv.get() };
+	context->PSSetShaderResources(0, 2, views);
+
+	context->Draw(3, 0);
+
+	ID3D11ShaderResourceView* nullViews[2] = {};
+	context->PSSetShaderResources(0, 2, nullViews);
+	profiler->EndPass();
+	backup.Restore(context);
 }
 
 void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
@@ -4018,9 +4278,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
-	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
-	context->OMSetRenderTargets(1, &renderTarget, nullptr);
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+	BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);
 	context->RSSetState(rasterizerState.get());
 	context->IASetInputLayout(nullptr);
@@ -4044,6 +4302,18 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	context->DrawInstanced(4, kMaxBuffered, 0, 0);
 
 	profiler->EndPass();
+
+	if (wboitFrame) {
+		CompositeWBOIT();
+		profiler->BeginPass("ParticleSim::Solid");
+		frameData.FrameFlags = (frameData.FrameFlags & ~kFrameFlagWBOIT) | kFrameFlagSolidPass;
+		frameConstants->Update(frameData);
+		ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
+		context->OMSetRenderTargets(1, &renderTarget, nullptr);
+		context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+		context->DrawInstanced(4, kMaxBuffered, 0, 0);
+		profiler->EndPass();
+	}
 
 	backup.Restore(context);
 	debug.renderedFrames++;
@@ -4200,6 +4470,9 @@ void ParticleSim::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("particle_size"), "Particle Size"), &settings.ParticleSize, 0.25f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("lifetime"), "Lifetime"), &settings.Lifetime, 0.25f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("opacity"), "Opacity"), &settings.Opacity, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::Checkbox(T(TKEY("order_independent_blending"), "Order-Independent Blending"), &settings.OrderIndependentBlending);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("order_independent_blending_tooltip"), "Blends clouds, mist, smoke and particles without sorting them, so dense fog no longer flickers as you move through it and dust mixes into fog by depth. Uses two screen-sized buffers. Off sorts clouds back to front instead."));
 		ImGui::EndTabItem();
 	}
 

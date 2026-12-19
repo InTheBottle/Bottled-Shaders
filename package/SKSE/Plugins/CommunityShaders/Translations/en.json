@@ -2518,6 +2518,8 @@
     "feature.particle_sim.movers": "Actors stirring leaves",
     "feature.particle_sim.name": "Particle Simulation",
     "feature.particle_sim.opacity": "Opacity",
+    "feature.particle_sim.order_independent_blending": "Order-Independent Blending",
+    "feature.particle_sim.order_independent_blending_tooltip": "Blends clouds, mist, smoke and particles without sorting them, so dense fog no longer flickers as you move through it and dust mixes into fog by depth. Uses two screen-sized buffers. Off sorts clouds back to front instead.",
     "feature.particle_sim.particle_size": "Particle Size",
     "feature.particle_sim.player_leaves": "Player leaf cover: autumn %.2f, green %.2f (needles %.2f), grass %.2f",
     "feature.particle_sim.player_surface": "Player surface",

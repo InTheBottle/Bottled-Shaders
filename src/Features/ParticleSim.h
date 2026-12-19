@@ -124,6 +124,7 @@ struct ParticleSim : Feature
 		float CloudOpacity = 1.0f;
 		float CloudDistance = 80000.0f;
 		float RiverMist = 0.6f;
+		bool OrderIndependentBlending = true;
 		float ParticleSize = 1.0f;
 		float Lifetime = 1.0f;
 		float Opacity = 1.0f;
@@ -283,6 +284,7 @@ struct ParticleSim : Feature
 		smokePuffs.clear();
 		smokeSources.clear();
 		smokeHiddenRefs.clear();
+		settlingRefs.clear();
 		{
 			std::scoped_lock lock(hitMutex);
 			pendingHits.clear();
@@ -308,6 +310,8 @@ struct ParticleSim : Feature
 	void QueuePrecisionHit(const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal, const RE::NiPoint3& a_velocity, const RE::HitData& a_hit);
 	/** @brief Queues an actor that has just died, so its blood colours the water if it lies in it. Called on the game thread from the death event. */
 	void QueueDeath(RE::ActorHandle a_actor);
+	/** @brief Queues a ref whose 3D was just assigned; called from the SetLoaded3D detour, safe from any thread. */
+	void QueueLoadedRef(RE::FormID a_formID);
 	/** @brief Logs an effect mesh the engine spawns shortly after a player weapon hit, so an unexplained hit effect can be traced to its model. Called from the temporary particle effect spawner on any thread.
 	 *  @param a_modelName The mesh path the engine is about to load.
 	 *  @param a_position Where the effect is placed, in world space. */
@@ -552,6 +556,9 @@ private:
 	static float FindSmokeCeiling(const RE::NiPoint3& a_from, float a_skipBelow);
 	std::vector<RE::NiPoint4> smokeSources;
 	std::unordered_set<RE::FormID> smokeHiddenRefs;
+	float smokeAcceptDistance = std::numeric_limits<float>::max();
+	/** @brief True when a_base is a placed fire whose model is on the Snow Cover fire list. */
+	bool IsEmberFireBase(RE::TESBoundObject* a_base);
 	float smokeBudget = 0.0f;
 	bool smokeActive = false;
 	/** @brief Rises, spreads and drifts smoke puffs from the fires ScanEmberFires found outdoors. */
@@ -590,13 +597,36 @@ private:
 	winrt::com_ptr<ID3D11VertexShader> cloudVS;
 	winrt::com_ptr<ID3D11PixelShader> cloudPS;
 	bool cloudCompileFailed = false;
+	/** @brief Records a_ref if it is a mountain cloud static and hides its card; false while its 3D is missing or not yet placed, so the caller can retry. */
+	bool TrackCloudRef(RE::TESObjectREFR* a_ref);
+	std::mutex loadedRefMutex;
+	std::vector<RE::FormID> loadedRefs;
+	std::vector<std::pair<RE::FormID, uint32_t>> settlingRefs;
+	/** @brief Hides the cloud cards and fire smoke of refs whose 3D just loaded, before the periodic scans reach them. */
+	void HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_clouds);
+	eastl::unique_ptr<Texture2D> wboitAccumulation;
+	eastl::unique_ptr<Texture2D> wboitRevealage;
+	winrt::com_ptr<ID3D11BlendState> wboitBlendState;
+	winrt::com_ptr<ID3D11BlendState> compositeBlendState;
+	winrt::com_ptr<ID3D11VertexShader> compositeVS;
+	winrt::com_ptr<ID3D11PixelShader> compositePS;
+	bool compositeCompileFailed = false;
+	bool wboitCreateFailed = false;
+	bool wboitFrame = false;
+	bool wboitDrawn = false;
+	/** @brief Readies the order-independent accumulation targets for this frame; false keeps the sorted premultiplied path. */
+	bool PrepareWBOIT();
+	/** @brief Binds the accumulation targets (cleared on the frame's first draw) or the main target, with the matching blend state. */
+	void BindParticleTargets(ID3D11DeviceContext* a_context, ID3D11RenderTargetView* a_mainTarget);
+	/** @brief Resolves the accumulated clouds and particles over the main target. */
+	void CompositeWBOIT();
 	/** @brief Records the placed mountain cloud statics in loaded cells (kept for the session per worldspace) and hides their cards. */
 	void ScanClouds();
 	/** @brief Turns each recorded cloud into a row of world-fixed crossed-plane sprites along the card it replaces. */
 	void BuildCloudSprites();
 	/** @brief Shows or hides the cloud statics of every recorded anchor whose 3D is loaded. */
 	void SetCloudStaticsHidden(bool a_hidden);
-	/** @brief Draws the cloud sprites back to front into the main target. */
+	/** @brief Draws the cloud sprites into the main target, back to front, or into the order-independent accumulation targets. */
 	void RenderClouds(const RE::NiPoint3& a_cameraPosition);
 	bool LoadCloudSheet();
 	struct MistPatch

@@ -18,6 +18,10 @@
                 "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "MOUNTAIN_CLOUD"]
             }
         ],
+        "ParticleSim/WBOITComposite.hlsl": [
+            { "profile": "vs_5_0", "entry": "VSMain", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PSMain", "defines": [] }
+        ],
         "InteriorSun/PhysicalOpenings.hlsl": [
             { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
             { "profile": "cs_5_0", "entry": "FindRims", "defines": [] },

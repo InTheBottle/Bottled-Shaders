@@ -73,6 +73,8 @@ namespace ParticleSim
 	static const uint FrameFlagInterior = 1u << 3;
 	static const uint FrameFlagBlanket = 1u << 4;
 	static const uint FrameFlagField = 1u << 5;
+	static const uint FrameFlagWBOIT = 1u << 6;
+	static const uint FrameFlagSolidPass = 1u << 7;
 
 	static const uint EventFlagLanding = 1u << 0;
 	static const uint EventFlagWade = 1u << 1;
