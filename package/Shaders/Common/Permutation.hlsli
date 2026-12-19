@@ -99,6 +99,7 @@ namespace Permutation
 		static const uint IsStarField = (1 << 24);
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
+		static const uint PlacedFire = (1 << 27);
 		static const uint SnowInactive = (1u << 29);
 	}
 

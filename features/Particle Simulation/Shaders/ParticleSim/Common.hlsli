@@ -116,6 +116,31 @@ namespace ParticleSim
 		float LeafPad;
 	};
 
+	static const uint TypeCloud = 8;
+	static const uint TypeRiverMist = 9;
+	static const uint CloudKindMist = 1;
+	static const uint CloudKindBillboard = 2;
+	static const float CloudDrift = 0.004;
+
+	struct CloudSprite
+	{
+		float3 Position;
+		float HalfWidth;
+		float HalfHeight;
+		float BandTop;
+		float BandHeight;
+		float UStart;
+		float UWidth;
+		float Opacity;
+		float Seed;
+		float Softness;
+		float2 Along;
+		float HalfDepth;
+		float Shade;
+		uint Kind;
+		float3 Pad;
+	};
+
 	static const uint MaxMovers = 16;
 	static const uint MaxForces = 8;
 

@@ -17,6 +17,7 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NightEye.h"
+#include "Features/ParticleSim.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/ProceduralSun.h"
@@ -70,6 +71,8 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 	auto iceCover = globals::features::snowCover.ice.GetCommonBufferData();
 	auto terrainShadows = globals::features::terrainShadows.GetCommonBufferData();
 	auto terrainVariation = globals::features::terrainVariation.settings;
+	auto fireColor = globals::state->GetFireColorBufferData();
+	globals::features::particleSim.GetFireGrade(fireColor.Brightness, fireColor.Saturation, fireColor.Tint);
 	if (flatMap) {
 		terrainShadows.EnableTerrainShadow = 0;
 		terrainVariation.enableLODTerrainTilingFix = 0;
@@ -109,7 +112,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::rainRefraction.GetCommonBufferData(),
 		globals::features::nightEye.GetCommonBufferData(),
 		globals::features::proceduralNightSky.GetCommonBufferData(),
-		globals::state->GetFireColorBufferData(),
+		fireColor,
 		globals::features::physicalSky.cbData,
 		globals::features::viewAtmosphere.settings,
 		globals::features::waterCustomization.GetCommonBufferData(),

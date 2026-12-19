@@ -29,6 +29,7 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/NightEye.h"
+#include "Features/ParticleSim.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/RainRefraction.h"
@@ -305,11 +306,14 @@ namespace EffectExtensions
 			ExternalEmittance::UpdatePermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
 			constexpr auto placedEffect = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedEffect);
-			globals::state->permutationData.ExtraShaderDescriptor &= ~placedEffect;
+			constexpr auto placedFire = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedFire);
+			globals::state->permutationData.ExtraShaderDescriptor &= ~(placedEffect | placedFire);
 			const auto* reference = pass->geometry->GetUserData();
 			const auto* base = reference ? reference->GetBaseObject() : nullptr;
 			if (base && (base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Static)))
 				globals::state->permutationData.ExtraShaderDescriptor |= placedEffect;
+			if (base && globals::features::particleSim.IsGradedFire(base->GetFormID()))
+				globals::state->permutationData.ExtraShaderDescriptor |= placedFire;
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
 		}

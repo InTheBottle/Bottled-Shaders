@@ -95,6 +95,7 @@ struct PS_INPUT
 	float ViewDepth : TEXCOORD4;
 	float2 SphereCoord : TEXCOORD5;
 	nointerpolation float3 Normal : NORMAL0;
+	nointerpolation float4 Volume : TEXCOORD6;
 };
 
 float3 GetPointLighting(float3 positionWS, float2 screenPosition)
@@ -474,6 +475,8 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 			discard;
 		float peak = max(input.Color.r, max(input.Color.g, input.Color.b));
 		float3 tint = lerp(input.Color.rgb, peak * float3(1.0, 1.0, 0.82), saturate(fireflyCore) * 0.75 * (ember ? saturate(input.SphereCoord.y) : 1.0));
+		if (ember)
+			tint = max(lerp(Color::RGBToLuminance(tint).xxx, tint, SharedData::fireColorSettings.Saturation), 0.0) * SharedData::fireColorSettings.Tint.xyz;
 		return Finish(input, 0.0, tint, 0.0, glow);
 	}
 	coverage = saturate(coverage * softness);
@@ -552,6 +555,145 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	return Finish(input, color, highlight, alpha, coverage);
 }
 
+#if defined(MOUNTAIN_CLOUD)
+Texture2D<float4> CloudSheet : register(t2);
+Texture2D<float4> MistTile : register(t3);
+SamplerState CloudSampler : register(s1);
+SamplerState MistSampler : register(s2);
+
+float3 CloudLighting(float3 positionWS, float3 viewDirection)
+{
+	float3 ambient = GetSkyAmbient(positionWS, float3(0.0, 0.0, 1.0));
+	float3 directional = GetSunlight(positionWS) * ShadowSampling::GetWorldShadow(positionWS, FrameBuffer::CameraPosAdjust.xyz);
+
+#	if defined(EFFECTS11)
+	if (SharedData::enbSettings.EnableParticle) {
+		directional *= SharedData::enbSettings.ParticleLightingInfluence;
+		ambient *= SharedData::enbSettings.ParticleAmbientInfluence;
+	}
+#	endif
+
+#	if defined(EXP_HEIGHT_FOG)
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		directional *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS, FrameBuffer::CameraPosAdjust.xyz);
+#	endif
+
+	const float g = 0.45;
+	float denominator = 1.0 + g * g - 2.0 * g * dot(viewDirection, SharedData::DirLightDirection.xyz);
+	float phase = lerp(0.6, (1.0 - g * g) / (denominator * sqrt(denominator)), 0.4);
+	return ambient + directional * phase;
+}
+
+float4 MistFogParam(float3 positionWS)
+{
+	if (!(ParticleSim::FrameFlags & ParticleSim::FrameFlagFog))
+		return 0.0;
+	float distanceFactor = saturate(length(positionWS) * ParticleSim::FogParams.y - ParticleSim::FogParams.x);
+	float fogFactor = distanceFactor > 0.0 ? min(ParticleSim::FogParams.w, exp2(ParticleSim::FogParams.z * log2(distanceFactor))) : 0.0;
+	return float4(lerp(ColorManagement::SRGBToWorking(ParticleSim::FogNearColor.xyz), ColorManagement::SRGBToWorking(ParticleSim::FogFarColor.xyz), fogFactor), fogFactor);
+}
+
+/** Mist density in a patch volume: world-anchored noise, thickest just above the water with a ragged top, fading towards the patch rim. */
+float MistDensity(float3 positionWS, float3 base, float radius, float thickness, float lod)
+{
+	float2 uv = (positionWS.xy + FrameBuffer::CameraPosAdjust.xy) / 2400.0;
+	float height = saturate((positionWS.z - base.z) / thickness);
+	float coarse = MistTile.SampleLevel(MistSampler, uv + ParticleSim::Time * float2(0.0040, 0.0017), lod).a;
+	float fine = MistTile.SampleLevel(MistSampler, uv * 2.6 + ParticleSim::Time * float2(-0.0060, 0.0031) + height * 0.08, lod).a;
+	float wisps = saturate((coarse * 0.6 + fine * 0.4 - 0.14) / 0.32);
+	float top = 0.3 + 0.7 * wisps;
+	float profile = smoothstep(0.0, 0.06, height) * (1.0 - smoothstep(top * 0.2, top, height));
+	float rim = length(positionWS.xy - base.xy) / radius;
+	float radial = 1.0 - smoothstep(0.35, 1.0, rim + (0.5 - wisps) * 0.4);
+	return wisps * profile * radial;
+}
+
+/** Ray-marches one river mist patch: a vertical cylinder from the water surface (Volume.xyz, camera-relative) up by Softness, radius Volume.w. */
+float4 ShadeRiverMist(PS_INPUT input)
+{
+	float3 rayDirection = normalize(input.WorldPosition);
+	float3 base = input.Volume.xyz;
+	float radius = input.Volume.w;
+	float thickness = input.Softness;
+
+	float slabNear = 0.0;
+	float slabFar = 1e9;
+	if (abs(rayDirection.z) > 1e-5) {
+		float a = base.z / rayDirection.z;
+		float b = (base.z + thickness) / rayDirection.z;
+		slabNear = min(a, b);
+		slabFar = max(a, b);
+	} else if (base.z > 0.0 || base.z + thickness < 0.0) {
+		discard;
+	}
+
+	float planar = dot(rayDirection.xy, rayDirection.xy);
+	float along = dot(rayDirection.xy, base.xy);
+	float offset = dot(base.xy, base.xy) - radius * radius;
+	float rimNear = 0.0;
+	float rimFar = 1e9;
+	if (planar > 1e-8) {
+		float discriminant = along * along - planar * offset;
+		if (discriminant <= 0.0)
+			discard;
+		float root = sqrt(discriminant);
+		rimNear = (along - root) / planar;
+		rimFar = (along + root) / planar;
+	} else if (offset > 0.0) {
+		discard;
+	}
+
+	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
+	float sceneDistance = sceneDepth * length(input.WorldPosition) / max(input.ViewDepth, 1e-3);
+	float rayNear = max(max(slabNear, rimNear), 0.0);
+	float rayFar = min(min(slabFar, rimFar), sceneDistance);
+	if (rayFar <= rayNear)
+		discard;
+
+	const uint steps = 8;
+	float stepLength = (rayFar - rayNear) / steps;
+	float jitter = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
+	float opticalDepth = 0.0;
+	[loop] for (uint i = 0; i < steps; i++)
+	{
+		float t = rayNear + (i + jitter) * stepLength;
+		float lod = clamp(log2(max(t, 1.0) / 800.0), 0.0, 6.0);
+		opticalDepth += MistDensity(rayDirection * t, base, radius, thickness, lod) * stepLength;
+	}
+	float alpha = 1.0 - exp(-opticalDepth * 0.0025 * input.Color.a);
+	if (alpha <= 0.002)
+		discard;
+
+	PS_INPUT shaded = input;
+	shaded.WorldPosition = rayDirection * (rayNear + rayFar) * 0.5;
+	float4 clip = mul(FrameBuffer::CameraViewProj, float4(shaded.WorldPosition, 1.0));
+	shaded.Position.z = clip.z / max(clip.w, 1e-5);
+	shaded.FogParam = MistFogParam(shaded.WorldPosition);
+	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.9, 0.9, 0.9)));
+	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection), 0.0, alpha, alpha);
+}
+
+float4 main(PS_INPUT input) : SV_Target
+{
+	if (input.Type == ParticleSim::TypeRiverMist)
+		return ShadeRiverMist(input);
+
+	float4 sheet = CloudSheet.Sample(CloudSampler, input.TexCoord);
+	float2 edge = abs(input.SphereCoord);
+	float window = (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
+	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
+	float softness = saturate((sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));
+	float proximity = smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
+	float coverage = saturate(sheet.a * window * softness * proximity);
+	float alpha = saturate(coverage * input.Color.a);
+	if (alpha <= 0.002)
+		discard;
+
+	float3 positionWS = input.WorldPosition;
+	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(saturate(sheet.rgb * 1.3))) * input.Color.rgb;
+	return Finish(input, albedo * CloudLighting(positionWS, normalize(positionWS)), 0.0, alpha, coverage);
+}
+#else
 float4 main(PS_INPUT input) : SV_Target
 {
 	float2 uvWidth = fwidth(input.TexCoord);
@@ -656,3 +798,4 @@ float4 main(PS_INPUT input) : SV_Target
 
 	return Finish(input, color, highlight, alpha, coverage);
 }
+#endif

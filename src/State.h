@@ -384,7 +384,10 @@ public:
 	struct alignas(16) FireColorSettings
 	{
 		float ColorPreservation;
-		float pad0[3];
+		float Brightness = 1.0f;
+		float Saturation = 1.0f;
+		float pad0 = 0.0f;
+		float4 Tint = { 1.0f, 1.0f, 1.0f, 0.0f };
 	};
 	STATIC_ASSERT_ALIGNAS_16(FireColorSettings);
 
@@ -474,6 +477,7 @@ public:
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
+		PlacedFire = 1 << 27,
 		SnowInactive = 1 << 29,
 	};
 
