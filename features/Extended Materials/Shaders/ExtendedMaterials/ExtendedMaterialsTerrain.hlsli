@@ -25,9 +25,10 @@ inline float4 TerrainParallaxTexSample(Texture2D tex, float2 uv, float mipLevel,
 }
 
 #define HEIGHT_POWER 2
-// Height can move a layer border by at most HEIGHT_BLEND_SHIFT * height of vertex weight; HEIGHT_BLEND_DEPTH softens the edge.
-static const float HEIGHT_BLEND_SHIFT = 0.5;
-static const float HEIGHT_BLEND_DEPTH = 0.15;
+// Height lerp (Mishkinis): score = w + SHIFT * h, layers within DEPTH of the top score blend; under TAIL weight a layer fades out.
+static const float HEIGHT_BLEND_SHIFT = 0.75;
+static const float HEIGHT_BLEND_DEPTH = 0.2;
+static const float HEIGHT_BLEND_TAIL = 0.15;
 
 // Skip layers whose weight × HeightScale is below this fraction of the dominant layer.
 // Only used for linear height blends; vertex weights fade smoothly before the gate trips.
@@ -137,7 +138,7 @@ void SharpenTerrainWeights(TerrainHeightBlend blend, float heights[6], out float
 		float sharp[6];
 		[unroll] for (int k = 0; k < 6; k++)
 		{
-			sharp[k] = max(score[k] - (maxScore - HEIGHT_BLEND_DEPTH), 0.0);
+			sharp[k] = max(score[k] - (maxScore - HEIGHT_BLEND_DEPTH), 0.0) * smoothstep(0.0, HEIGHT_BLEND_TAIL, blend.baseWeights[k]) + 1e-3 * blend.baseWeights[k];
 		}
 		NormalizeTerrainWeights(sharp);
 		[unroll] for (int l = 0; l < 6; l++)
