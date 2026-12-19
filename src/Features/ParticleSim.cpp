@@ -199,6 +199,7 @@ namespace
 	constexpr float kSmokeAcquireReach = kSmokeReach * 0.9f;
 	constexpr float kSmokeHoldBias = 0.8f;
 	constexpr size_t kMaxLoadedRefs = 4096;
+	constexpr size_t kMaxLoadedCloudRefs = 65536;
 	constexpr uint32_t kMaxSettlingFrames = 120;
 	constexpr float kSmokePuffsPerSecond = 1.6f;
 	constexpr float kSmokeCeilingReach = 3000.0f;
@@ -253,6 +254,10 @@ namespace
 	int32_t ClassifyCloudModel(const char* a_model)
 	{
 		if (!a_model)
+			return -1;
+		// Runs for every static that gets 3D, so anything that is not under sky\cloud leaves before the string copy.
+		const char* tail = _strnicmp(a_model, "meshes\\", 7) == 0 || _strnicmp(a_model, "meshes/", 7) == 0 ? a_model + 7 : a_model;
+		if (_strnicmp(tail, "sky\\cloud", 9) != 0 && _strnicmp(tail, "sky/cloud", 9) != 0)
 			return -1;
 		std::string path = a_model;
 		std::ranges::transform(path, path.begin(), [](char a_char) { return a_char == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(a_char))); });
@@ -341,6 +346,8 @@ namespace
 	constexpr uint32_t kFrameFlagField = 1u << 5;
 	constexpr uint32_t kFrameFlagWBOIT = 1u << 6;
 	constexpr uint32_t kFrameFlagSolidPass = 1u << 7;
+	constexpr uint32_t kFrameFlagFrontPass = 1u << 8;
+	constexpr float kNoFrontDepth = 1.0e9f;
 	constexpr uint32_t kEventFlagLanding = 1u << 0;
 	constexpr uint32_t kEventFlagWade = 1u << 1;
 	constexpr uint32_t kEventFlagBreath = 1u << 2;
@@ -462,7 +469,7 @@ namespace
 
 	constexpr uint32_t kConstantSlots = 13;
 	constexpr uint32_t kCSResourceSlots = 8;
-	constexpr uint32_t kPSResourceSlots = 4;
+	constexpr uint32_t kPSResourceSlots = 5;
 	constexpr uint32_t kPSSamplerSlots = 3;
 
 	constexpr std::array<const char*, static_cast<size_t>(ParticleSim::Surface::Count) + 1> kSurfaceNames{
@@ -511,8 +518,11 @@ namespace
 		static std::uint64_t thunk(RE::TESObjectREFR* a_ref, RE::NiAVObject* a_3D)
 		{
 			const auto result = func(a_ref, a_3D);
-			if (a_ref && a_3D)
-				globals::features::particleSim.QueueLoadedRef(a_ref->GetFormID());
+			if (a_ref && a_3D) {
+				const auto* base = a_ref->GetBaseObject();
+				const auto* model = base && (base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic)) ? base->As<RE::TESModel>() : nullptr;
+				globals::features::particleSim.QueueLoadedRef(a_ref->GetFormID(), model && ClassifyCloudModel(model->GetModel()) >= 0);
+			}
 			return result;
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -1124,6 +1134,19 @@ void ParticleSim::SetupResources()
 		accumulationDesc.RenderTarget[1].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
 		DX::ThrowIfFailed(device->CreateBlendState(&accumulationDesc, wboitBlendState.put()));
 		Util::SetResourceName(wboitBlendState.get(), "ParticleSim::AccumulationBlendState");
+
+		D3D11_BLEND_DESC frontDesc{};
+		auto& front = frontDesc.RenderTarget[0];
+		front.BlendEnable = TRUE;
+		front.SrcBlend = D3D11_BLEND_ONE;
+		front.DestBlend = D3D11_BLEND_ONE;
+		front.BlendOp = D3D11_BLEND_OP_MIN;
+		front.SrcBlendAlpha = D3D11_BLEND_ONE;
+		front.DestBlendAlpha = D3D11_BLEND_ONE;
+		front.BlendOpAlpha = D3D11_BLEND_OP_MIN;
+		front.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
+		DX::ThrowIfFailed(device->CreateBlendState(&frontDesc, frontBlendState.put()));
+		Util::SetResourceName(frontBlendState.get(), "ParticleSim::FrontDepthBlendState");
 	}
 
 	{
@@ -3082,7 +3105,7 @@ void ParticleSim::ScanClouds()
 		TrackCloudRef(a_ref);
 		return RE::BSContainer::ForEachResult::kContinue;
 	});
-	cloudStaticsHidden = true;
+	SetCloudStaticsHidden(true);
 }
 
 bool ParticleSim::TrackCloudRef(RE::TESObjectREFR* a_ref)
@@ -3108,12 +3131,14 @@ bool ParticleSim::TrackCloudRef(RE::TESObjectREFR* a_ref)
 	if (!root)
 		return false;
 	if (!cloudAnchors.contains(id)) {
-		if (root->world.translate.GetDistance(a_ref->GetPosition()) > 1.0f)
+		const auto position = a_ref->GetPosition();
+		const RE::NiTransform* placed = root->world.translate.GetDistance(position) <= 1.0f ? &root->world : (root->local.translate.GetDistance(position) <= 1.0f ? &root->local : nullptr);
+		if (!placed)
 			return false;
 		CloudAnchor anchor;
-		anchor.position = root->world.translate;
-		anchor.rotate = root->world.rotate;
-		anchor.scale = root->world.scale;
+		anchor.position = placed->translate;
+		anchor.rotate = placed->rotate;
+		anchor.scale = placed->scale;
 		anchor.model = static_cast<uint32_t>(known->second);
 		cloudAnchors.emplace(id, anchor);
 		cloudSpritesDirty = true;
@@ -3123,12 +3148,15 @@ bool ParticleSim::TrackCloudRef(RE::TESObjectREFR* a_ref)
 	return true;
 }
 
-void ParticleSim::QueueLoadedRef(RE::FormID a_formID)
+void ParticleSim::QueueLoadedRef(RE::FormID a_formID, bool a_cloud)
 {
 	if (!loaded || !settings.Enabled)
 		return;
 	std::scoped_lock lock(loadedRefMutex);
-	if (loadedRefs.size() < kMaxLoadedRefs)
+	if (a_cloud) {
+		if (loadedCloudRefs.size() < kMaxLoadedCloudRefs)
+			loadedCloudRefs.push_back(a_formID);
+	} else if (loadedRefs.size() < kMaxLoadedRefs)
 		loadedRefs.push_back(a_formID);
 }
 
@@ -3136,6 +3164,9 @@ void ParticleSim::HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_cl
 {
 	{
 		std::scoped_lock lock(loadedRefMutex);
+		for (const auto id : loadedCloudRefs)
+			settlingRefs.emplace_back(id, 0u);
+		loadedCloudRefs.clear();
 		for (const auto id : loadedRefs) {
 			if (settlingRefs.size() < kMaxLoadedRefs)
 				settlingRefs.emplace_back(id, 0u);
@@ -3568,7 +3599,6 @@ void ParticleSim::RenderClouds(const RE::NiPoint3& a_cameraPosition)
 
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
-	BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);
 	context->RSSetState(rasterizerState.get());
 	context->IASetInputLayout(nullptr);
@@ -3591,6 +3621,23 @@ void ParticleSim::RenderClouds(const RE::NiPoint3& a_cameraPosition)
 	context->PSSetShaderResources(0, kPSResourceSlots, pixelResources);
 	context->PSSetSamplers(0, kPSSamplerSlots, pixelSamplers);
 	context->PSSetShader(cloudPS.get(), nullptr, 0);
+
+	if (wboitFrame) {
+		frameData.FrameFlags |= kFrameFlagFrontPass;
+		frameConstants->Update(frameData);
+		ID3D11RenderTargetView* frontTarget = wboitFront->rtv.get();
+		context->OMSetRenderTargets(1, &frontTarget, nullptr);
+		context->OMSetBlendState(frontBlendState.get(), nullptr, 0xFFFFFFFF);
+		context->DrawInstanced(4, count * 3, 0, 0);
+
+		frameData.FrameFlags &= ~kFrameFlagFrontPass;
+		frameConstants->Update(frameData);
+		ID3D11ShaderResourceView* frontView = wboitFront->srv.get();
+		BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
+		context->PSSetShaderResources(4, 1, &frontView);
+	} else {
+		BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
+	}
 
 	context->DrawInstanced(4, count * 3, 0, 0);
 
@@ -3893,9 +3940,11 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		{
 			std::scoped_lock loadedLock(loadedRefMutex);
 			loadedRefs.clear();
+			loadedCloudRefs.clear();
 		}
 		wboitAccumulation.reset();
 		wboitRevealage.reset();
+		wboitFront.reset();
 		return;
 	}
 
@@ -3918,6 +3967,10 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 
 	wboitFrame = PrepareWBOIT();
 	wboitDrawn = false;
+	if (wboitFrame) {
+		const FLOAT noFront[4] = { kNoFrontDepth, kNoFrontDepth, kNoFrontDepth, kNoFrontDepth };
+		globals::d3d::context->ClearRenderTargetView(wboitFront->rtv.get(), noFront);
+	}
 
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float deltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
@@ -4033,9 +4086,10 @@ bool ParticleSim::PrepareWBOIT()
 	if (!settings.OrderIndependentBlending) {
 		wboitAccumulation.reset();
 		wboitRevealage.reset();
+		wboitFront.reset();
 		return false;
 	}
-	if (wboitCreateFailed || !wboitBlendState || !compositeBlendState)
+	if (wboitCreateFailed || !wboitBlendState || !compositeBlendState || !frontBlendState)
 		return false;
 	if ((!compositeVS || !compositePS) && !compositeCompileFailed) {
 		compositeVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "vs_5_0", "VSMain")));
@@ -4053,11 +4107,12 @@ bool ParticleSim::PrepareWBOIT()
 		return false;
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	REX::W32::AsReal(mainTarget.texture)->GetDesc(&mainDesc);
-	if (wboitAccumulation && wboitRevealage && wboitAccumulation->desc.Width == mainDesc.Width && wboitAccumulation->desc.Height == mainDesc.Height)
+	if (wboitAccumulation && wboitRevealage && wboitFront && wboitAccumulation->desc.Width == mainDesc.Width && wboitAccumulation->desc.Height == mainDesc.Height)
 		return true;
 
 	wboitAccumulation.reset();
 	wboitRevealage.reset();
+	wboitFront.reset();
 	try {
 		D3D11_TEXTURE2D_DESC desc{};
 		desc.Width = mainDesc.Width;
@@ -4083,10 +4138,18 @@ bool ParticleSim::PrepareWBOIT()
 		wboitRevealage = eastl::make_unique<Texture2D>(desc, "ParticleSim::Revealage");
 		wboitRevealage->CreateSRV(srvDesc);
 		wboitRevealage->CreateRTV(rtvDesc);
+
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		srvDesc.Format = desc.Format;
+		rtvDesc.Format = desc.Format;
+		wboitFront = eastl::make_unique<Texture2D>(desc, "ParticleSim::FrontDepth");
+		wboitFront->CreateSRV(srvDesc);
+		wboitFront->CreateRTV(rtvDesc);
 	} catch (...) {
 		logger::warn("[ParticleSim] Could not create the order-independent blending targets; clouds and particles fall back to sorted blending");
 		wboitAccumulation.reset();
 		wboitRevealage.reset();
+		wboitFront.reset();
 		wboitCreateFailed = true;
 		return false;
 	}
@@ -4290,7 +4353,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	context->VSSetShaderResources(0, 1, &particleSRV);
 	context->VSSetShader(vertexShader, nullptr, 0);
 
-	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV) };
+	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV), nullptr, nullptr, wboitFrame ? wboitFront->srv.get() : nullptr };
 	ID3D11SamplerState* pixelSamplers[kPSSamplerSlots] = { sampler };
 	context->PSSetConstantBuffers(0, 1, &frameBuffer);
 	context->PSSetConstantBuffers(5, 2, sharedBuffers);

@@ -310,8 +310,9 @@ struct ParticleSim : Feature
 	void QueuePrecisionHit(const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal, const RE::NiPoint3& a_velocity, const RE::HitData& a_hit);
 	/** @brief Queues an actor that has just died, so its blood colours the water if it lies in it. Called on the game thread from the death event. */
 	void QueueDeath(RE::ActorHandle a_actor);
-	/** @brief Queues a ref whose 3D was just assigned; called from the SetLoaded3D detour, safe from any thread. */
-	void QueueLoadedRef(RE::FormID a_formID);
+	/** @brief Queues a ref whose 3D was just assigned; called from the SetLoaded3D detour, safe from any thread.
+	 *  @param a_cloud The base is a mountain cloud static; these bypass the queue cap so a cell burst cannot drop them. */
+	void QueueLoadedRef(RE::FormID a_formID, bool a_cloud);
 	/** @brief Logs an effect mesh the engine spawns shortly after a player weapon hit, so an unexplained hit effect can be traced to its model. Called from the temporary particle effect spawner on any thread.
 	 *  @param a_modelName The mesh path the engine is about to load.
 	 *  @param a_position Where the effect is placed, in world space. */
@@ -601,12 +602,15 @@ private:
 	bool TrackCloudRef(RE::TESObjectREFR* a_ref);
 	std::mutex loadedRefMutex;
 	std::vector<RE::FormID> loadedRefs;
+	std::vector<RE::FormID> loadedCloudRefs;
 	std::vector<std::pair<RE::FormID, uint32_t>> settlingRefs;
 	/** @brief Hides the cloud cards and fire smoke of refs whose 3D just loaded, before the periodic scans reach them. */
 	void HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_clouds);
 	eastl::unique_ptr<Texture2D> wboitAccumulation;
 	eastl::unique_ptr<Texture2D> wboitRevealage;
+	eastl::unique_ptr<Texture2D> wboitFront;
 	winrt::com_ptr<ID3D11BlendState> wboitBlendState;
+	winrt::com_ptr<ID3D11BlendState> frontBlendState;
 	winrt::com_ptr<ID3D11BlendState> compositeBlendState;
 	winrt::com_ptr<ID3D11VertexShader> compositeVS;
 	winrt::com_ptr<ID3D11PixelShader> compositePS;

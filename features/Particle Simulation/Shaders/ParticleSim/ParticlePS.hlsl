@@ -13,6 +13,7 @@ Texture2D<float> SceneDepth : register(t0);
 Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t0);
 #endif
 Texture2D<float4> ShadowMaskTexture : register(t1);
+Texture2D<float> FrontDepth : register(t4);
 
 #define SampColorSampler LinearSampler
 
@@ -129,10 +130,12 @@ float3 GetPointLighting(float3 positionWS, float2 screenPosition)
 }
 
 static float3 Additive = 0.0;
+static float OITDepth = 0.0;
 
 float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float coverage)
 {
 	float3 positionWS = input.WorldPosition;
+	OITDepth = input.ViewDepth;
 	float fogFactor = 0.0;
 	float3 fogColor = 0.0;
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFog) {
@@ -674,6 +677,10 @@ float4 ShadeRiverMist(PS_INPUT input)
 	shaded.WorldPosition = rayDirection * (rayNear + rayFar) * 0.5;
 	float4 clip = mul(FrameBuffer::CameraViewProj, float4(shaded.WorldPosition, 1.0));
 	shaded.Position.z = clip.z / max(clip.w, 1e-5);
+	shaded.ViewDepth = clip.w;
+	OITDepth = clip.w;
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass)
+		return float4(0.0, 0.0, 0.0, alpha);
 	shaded.FogParam = MistFogParam(shaded.WorldPosition);
 	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.9, 0.9, 0.9)));
 	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection), 0.0, alpha, alpha);
@@ -694,6 +701,8 @@ float4 ShadePixel(PS_INPUT input)
 	float alpha = saturate(coverage * input.Color.a);
 	if (alpha <= 0.002)
 		discard;
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass)
+		return float4(0.0, 0.0, 0.0, alpha);
 
 	float3 positionWS = input.WorldPosition;
 	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(saturate(sheet.rgb * 1.3))) * input.Color.rgb;
@@ -806,10 +815,12 @@ float4 ShadePixel(PS_INPUT input)
 }
 #endif
 
-// Weighted blended OIT (McGuire and Bavoil 2013); the clamp keeps the RGBA16F sums finite.
-float WBOITWeight(float viewDepth)
+// Weighted blended OIT (McGuire and Bavoil 2013): z^-1.2, times (front / z)^4 behind the pixel's front cloud depth so a dense cloud covers what lies behind it; the clamp keeps the RGBA16F sums finite.
+float WBOITWeight(float viewDepth, float frontDepth)
 {
-	return clamp(pow(4096.0 / max(viewDepth, 1.0), 1.2), 0.005, 200.0);
+	float behind = frontDepth > 0.0 ? viewDepth / frontDepth : 0.0;
+	float relative = behind > 1.0 ? pow(behind, -4.0) : 1.0;
+	return clamp(pow(16384.0 / max(viewDepth, 1.0), 1.2) * relative, 1e-3, 200.0);
 }
 
 struct PS_OUTPUT
@@ -821,8 +832,22 @@ struct PS_OUTPUT
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT output;
+	OITDepth = input.ViewDepth;
 	float4 color = ShadePixel(input);
-	output.Color = (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) ? color * WBOITWeight(input.ViewDepth) : color;
+	// Front depth for the min blend: a faint fragment reports itself further back, so the front moves continuously as fog thickens.
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass) {
+		float dense = smoothstep(0.05, 0.35, color.a);
+		if (dense <= 0.0)
+			discard;
+		output.Color = OITDepth / dense;
+		output.Revealage = 0.0;
+		return output;
+	}
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
+		output.Color = color * WBOITWeight(OITDepth, FrontDepth.Load(int3(input.Position.xy, 0)));
+	} else {
+		output.Color = color;
+	}
 	output.Revealage = float4(Additive, color.a);
 	return output;
 }
