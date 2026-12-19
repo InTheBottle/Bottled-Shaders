@@ -214,7 +214,8 @@ bool Load()
 		L"Data/SKSE/Plugins/skyrim-runtime-extender/reversed_z.dll",
 		L"Data/SKSE/Plugins/NativeMeshLightFlickerFix.dll",
 		L"Data/SKSE/Plugins/DripSim.dll",
-		L"Data/SKSE/Plugins/DripSimRain.dll"
+		L"Data/SKSE/Plugins/DripSimRain.dll",
+		L"Data/SKSE/Plugins/FasterLighting.dll"
 	};
 
 	for (const auto dll : incompatibleDLLs) {

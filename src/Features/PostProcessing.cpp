@@ -428,26 +428,6 @@ void PostProcessing::SaveSettings(json& o_json)
 	o_json.erase("ppsettings");
 }
 
-void PostProcessing::MigrateLegacySettings(json& o_json)
-{
-	if (!o_json.is_object())
-		return;
-	// Settings the old jiayev port saved (its shipped "default ll psky" preset still carries them).
-	o_json.erase("ppsettings");
-	const auto eraseSettings = [&](const char* a_effect, std::initializer_list<const char*> a_keys) {
-		const auto effect = o_json.find(a_effect);
-		if (effect == o_json.end() || !effect->is_object())
-			return;
-		const auto settings = effect->find("settings");
-		if (settings == effect->end() || !settings->is_object())
-			return;
-		for (const auto* key : a_keys)
-			settings->erase(key);
-	};
-	eraseSettings("Camera", { "CAStrength", "FECrop", "FEFoV", "NoiseStrength", "NoiseType", "UseFE" });
-	eraseSettings("Local Exposure", { "BaseMip" });
-}
-
 void PostProcessing::ApplyContextualDefaults(json& a_defaults) const
 {
 	for (const auto& pipe : pipeline) {

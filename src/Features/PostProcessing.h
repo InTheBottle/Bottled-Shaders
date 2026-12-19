@@ -63,7 +63,6 @@ struct PostProcessing : Feature
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
-	virtual void MigrateLegacySettings(json& o_json) override;
 	virtual void ApplyContextualDefaults(json& a_defaults) const override;
 
 	/**
