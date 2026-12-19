@@ -469,6 +469,7 @@ namespace
 
 	constexpr uint32_t kConstantSlots = 13;
 	constexpr uint32_t kCSResourceSlots = 8;
+	constexpr uint32_t kVSResourceSlots = 2;
 	constexpr uint32_t kPSResourceSlots = 5;
 	constexpr uint32_t kPSSamplerSlots = 3;
 
@@ -633,7 +634,7 @@ namespace
 
 		ID3D11VertexShader* vs = nullptr;
 		ID3D11Buffer* vsConstants[kConstantSlots] = {};
-		ID3D11ShaderResourceView* vsResource = nullptr;
+		ID3D11ShaderResourceView* vsResources[kVSResourceSlots] = {};
 
 		ID3D11PixelShader* ps = nullptr;
 		ID3D11Buffer* psConstants[kConstantSlots] = {};
@@ -665,7 +666,7 @@ namespace
 
 			a_context->VSGetShader(&vs, nullptr, nullptr);
 			a_context->VSGetConstantBuffers(0, kConstantSlots, vsConstants);
-			a_context->VSGetShaderResources(0, 1, &vsResource);
+			a_context->VSGetShaderResources(0, kVSResourceSlots, vsResources);
 
 			a_context->PSGetShader(&ps, nullptr, nullptr);
 			a_context->PSGetConstantBuffers(0, kConstantSlots, psConstants);
@@ -698,7 +699,7 @@ namespace
 
 			a_context->VSSetShader(vs, nullptr, 0);
 			a_context->VSSetConstantBuffers(0, kConstantSlots, vsConstants);
-			a_context->VSSetShaderResources(0, 1, &vsResource);
+			a_context->VSSetShaderResources(0, kVSResourceSlots, vsResources);
 
 			a_context->PSSetShader(ps, nullptr, 0);
 			a_context->PSSetConstantBuffers(0, kConstantSlots, psConstants);
@@ -732,7 +733,8 @@ namespace
 			release(vs);
 			for (auto& buffer : vsConstants)
 				release(buffer);
-			release(vsResource);
+			for (auto& view : vsResources)
+				release(view);
 			release(ps);
 			for (auto& buffer : psConstants)
 				release(buffer);
@@ -1048,6 +1050,16 @@ void ParticleSim::SetupResources()
 		srvDesc.Buffer.FirstElement = 0;
 		srvDesc.Buffer.NumElements = kMaxCloudSprites;
 		cloudBuffer->CreateSRV(srvDesc);
+	}
+
+	smokeOccluderBuffer = eastl::make_unique<Buffer>(StructuredBufferDesc<SmokeOccluder>(kMaxSmokePuffs, false, true), nullptr, "ParticleSim::SmokeOccluders");
+	{
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvDesc.Buffer.FirstElement = 0;
+		srvDesc.Buffer.NumElements = kMaxSmokePuffs;
+		smokeOccluderBuffer->CreateSRV(srvDesc);
 	}
 
 	frameConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FrameData>(), "ParticleSim::FrameData");
@@ -3093,18 +3105,22 @@ void ParticleSim::ScanClouds()
 	if (!tes || !player)
 		return;
 	const RE::TESWorldSpace* world = player->GetWorldspace();
-	if (world != cloudWorld) {
-		cloudAnchors.clear();
-		cloudWorld = world;
-		cloudSpritesDirty = true;
-	}
-	if (!world)
+	if (!world || world != cloudWorld)
 		return;
 
-	tes->ForEachReferenceInRange(player, kCloudScanReach, [&](RE::TESObjectREFR* a_ref) {
+	const auto track = [this](RE::TESObjectREFR* a_ref) {
 		TrackCloudRef(a_ref);
 		return RE::BSContainer::ForEachResult::kContinue;
-	});
+	};
+	tes->ForEachReferenceInRange(player, kCloudScanReach, track);
+	// Mountain clouds are persistent full-LOD refs: far ones keep their 3D but sit in the persistent cell (a city world shows its parent's), outside the grid scan.
+	if (cloudFullScanPending) {
+		for (const auto* scanned = world; scanned; scanned = scanned->parentWorld) {
+			if (scanned->persistentCell)
+				scanned->persistentCell->ForEachReference(track);
+		}
+		cloudFullScanPending = false;
+	}
 	SetCloudStaticsHidden(true);
 }
 
@@ -3458,7 +3474,8 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		sprite.HalfDepth = radius;
 		sprite.Softness = radius * 0.4f;
 		const float life = a_puff.age / a_puff.lifetime;
-		sprite.Opacity = a_puff.opacity * smoothstep(0.0f, 0.12f, life) * (1.0f - smoothstep(0.4f, 1.0f, life)) * settings.FireSmoke;
+		const float thinning = std::sqrt(a_puff.startRadius / std::max(radius, a_puff.startRadius));
+		sprite.Opacity = a_puff.opacity * thinning * smoothstep(0.0f, 0.12f, life) * (1.0f - smoothstep(0.4f, 1.0f, life)) * settings.FireSmoke;
 		return false;
 	});
 
@@ -3488,9 +3505,10 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		auto& sprite = puff.sprite;
 		const auto& band = kCloudBands[std::min(static_cast<size_t>(random() * 6.0f), kCloudBands.size() - 1)];
 		puff.radius = std::clamp(source.w * 0.8f, 8.0f, 60.0f);
+		puff.startRadius = puff.radius;
 		puff.growth = (16.0f + 14.0f * random()) * size;
 		puff.lifetime = (6.0f + 9.0f * std::min(size, 1.0f)) * (0.8f + 0.4f * random());
-		puff.opacity = (0.24f + 0.12f * random()) * std::min(0.5f + size, 1.0f);
+		puff.opacity = (0.18f + 0.09f * random()) * std::min(0.5f + size, 1.0f);
 		puff.baseZ = source.z;
 		puff.velocity = { (random() - 0.5f) * 12.0f, (random() - 0.5f) * 12.0f, (40.0f + 30.0f * random()) * (0.6f + 0.4f * size) };
 		sprite.Position = { source.x + (random() - 0.5f) * source.w * 0.6f, source.y + (random() - 0.5f) * source.w * 0.6f, source.z + source.w * 1.5f + 30.0f };
@@ -3513,6 +3531,26 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		sprite.Along = { std::cos(yaw), std::sin(yaw) };
 		smokePuffs.push_back(puff);
 	}
+}
+
+uint32_t ParticleSim::UploadSmokeOccluders(ID3D11DeviceContext* a_context)
+{
+	smokeOccluders.clear();
+	if (!smokeOccluderBuffer)
+		return 0;
+	for (const auto& puff : smokePuffs) {
+		if (puff.sprite.Opacity > kSmokeMinOpacity)
+			smokeOccluders.push_back({ puff.sprite.Position, puff.sprite.HalfHeight, puff.sprite.Opacity });
+	}
+	const uint32_t count = static_cast<uint32_t>(smokeOccluders.size());
+	if (count == 0)
+		return 0;
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	if (FAILED(a_context->Map(smokeOccluderBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+		return 0;
+	memcpy_s(mapped.pData, sizeof(SmokeOccluder) * kMaxSmokePuffs, smokeOccluders.data(), sizeof(SmokeOccluder) * count);
+	a_context->Unmap(smokeOccluderBuffer->resource.get(), 0);
+	return count;
 }
 
 void ParticleSim::RenderClouds(const RE::NiPoint3& a_cameraPosition)
@@ -4029,12 +4067,17 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		smokePuffs.clear();
 	if (!smokeActive && !smokeHiddenRefs.empty())
 		UnhideAllFireSmoke();
+	if (const auto* world = globals::game::player ? globals::game::player->GetWorldspace() : nullptr; world && world != cloudWorld) {
+		cloudAnchors.clear();
+		cloudWorld = world;
+		cloudSpritesDirty = true;
+		cloudFullScanPending = true;
+	}
 	HideLoadedRefs(cameraPosition, cloudsWanted && !Util::IsInterior());
 	if (cloudShaders && !Util::IsInterior()) {
 		if (cloudsWanted) {
 			cloudScanTimer += RE::GetSecondsSinceLastFrame();
-			const auto* player = globals::game::player;
-			if (cloudScanTimer >= kCloudScanInterval || (player && player->GetWorldspace() != cloudWorld)) {
+			if (cloudScanTimer >= kCloudScanInterval || cloudFullScanPending) {
 				cloudScanTimer = 0.0f;
 				ScanClouds();
 			}
@@ -4045,8 +4088,10 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		if (!globals::game::ui || !globals::game::ui->IsMenuOpen(RE::MapMenu::MENU_NAME))
 			RenderClouds(cameraPosition);
 	}
-	if (!cloudsWanted && cloudStaticsHidden)
+	if (!cloudsWanted && cloudStaticsHidden) {
 		SetCloudStaticsHidden(false);
+		cloudFullScanPending = true;
+	}
 	debug.cloudAnchors = static_cast<uint32_t>(cloudAnchors.size());
 	debug.mistPatches = static_cast<uint32_t>(mistPatches.size());
 	debug.smokePuffs = static_cast<uint32_t>(smokePuffs.size());
@@ -4284,6 +4329,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	frameData.SurfaceMasks[0] = static_cast<uint32_t>(SnowDeformation::kBlanketTexels - 1);
 	frameData.SurfaceMasks[1] = SnowDeformation::kTexels - 1;
 	frameData.WadeCounts = { kWadePowder, kWadeClods };
+	frameData.FireflyParams.z = static_cast<float>(UploadSmokeOccluders(context));
 	frameConstants->Update(frameData);
 
 	if (eventCount > 0) {
@@ -4347,10 +4393,10 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	context->IASetInputLayout(nullptr);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
-	ID3D11ShaderResourceView* particleSRV = particleBuffer->srv.get();
+	ID3D11ShaderResourceView* vertexResources[kVSResourceSlots] = { particleBuffer->srv.get(), smokeOccluderBuffer ? smokeOccluderBuffer->srv.get() : nullptr };
 	context->VSSetConstantBuffers(0, 1, &frameBuffer);
 	context->VSSetConstantBuffers(12, 1, &perFrame);
-	context->VSSetShaderResources(0, 1, &particleSRV);
+	context->VSSetShaderResources(0, kVSResourceSlots, vertexResources);
 	context->VSSetShader(vertexShader, nullptr, 0);
 
 	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV), nullptr, nullptr, wboitFrame ? wboitFront->srv.get() : nullptr };

@@ -81,6 +81,7 @@ float2 GetParallaxCoords(float distance, float2 coords, float mipLevel, float3 v
 #if defined(LANDSCAPE)
 		// Every step blends with the same weights, so their normalization and log2 terms are hoisted out of the march.
 		TerrainHeightBlend heightBlendSetup = PrepareTerrainHeightBlend(blendFactor, w1, w2, params);
+		SampleTerrainMeanHeights(heightBlendSetup, coords, params, w1, w2);
 #endif
 
 		[loop] while (numSteps > 0)

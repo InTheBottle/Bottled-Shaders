@@ -25,10 +25,12 @@ inline float4 TerrainParallaxTexSample(Texture2D tex, float2 uv, float mipLevel,
 }
 
 #define HEIGHT_POWER 2
-// Height lerp (Mishkinis): score = w + SHIFT * h, layers within DEPTH of the top score blend; under TAIL weight a layer fades out.
-static const float HEIGHT_BLEND_SHIFT = 0.75;
-static const float HEIGHT_BLEND_DEPTH = 0.2;
-static const float HEIGHT_BLEND_TAIL = 0.15;
+// Height blend: a layer's weight scales by exp(GAIN * (height - its mean height)), so flat or evenly tall height maps keep the vertex blend.
+// The gain fades out as one layer's weight passes DOMINANT.x (off at DOMINANT.y) and for a layer under TAIL weight.
+static const float HEIGHT_BLEND_GAIN = 9.0;
+static const float2 HEIGHT_BLEND_DOMINANT = float2(0.7, 0.95);
+static const float HEIGHT_BLEND_TAIL = 0.25;
+static const float TERRAIN_MEAN_HEIGHT_MIP = 16.0;
 
 // Skip layers whose weight × HeightScale is below this fraction of the dominant layer.
 // Only used for linear height blends; vertex weights fade smoothly before the gate trips.
@@ -98,53 +100,46 @@ void CopyTerrainWeights(float src[6], out float dst[6])
 struct TerrainHeightBlend
 {
 	float heightBlend;         // 1 + blendFactor * HEIGHT_POWER; > 1 sharpens by height
-	float blendFactor;         // 0..1 strength of the height-bounded blend
+	float gain;                // largest of gains; 0 leaves the vertex weights as they are
 	float layerGateThreshold;  // TerrainLayerGateThreshold of the raw vertex weights
 	float baseWeights[6];      // vertex weights normalized to sum to 1
+	float gains[6];            // per-layer exponent per unit of height above the layer's mean
+	float meanHeights[6];      // per-layer mean height, 0 until SampleTerrainMeanHeights
 };
 
 TerrainHeightBlend PrepareTerrainHeightBlend(float blendFactor, float4 w1, float2 w2, DisplacementParams params[6])
 {
 	TerrainHeightBlend blend;
 	blend.heightBlend = 1 + blendFactor * HEIGHT_POWER;
-	blend.blendFactor = saturate(blendFactor);
 	blend.layerGateThreshold = TerrainLayerGateThreshold(blend.heightBlend, w1, w2, params);
 	GetNormalizedTerrainWeights(w1, w2, blend.baseWeights);
+	float dominant = 0.0;
+	[unroll] for (int i = 0; i < 6; i++)
+	{
+		dominant = max(dominant, blend.baseWeights[i]);
+	}
+	float contested = HEIGHT_BLEND_GAIN * saturate(blendFactor) * (1.0 - smoothstep(HEIGHT_BLEND_DOMINANT.x, HEIGHT_BLEND_DOMINANT.y, dominant));
+	blend.gain = 0.0;
+	[unroll] for (int j = 0; j < 6; j++)
+	{
+		blend.gains[j] = contested * smoothstep(0.0, HEIGHT_BLEND_TAIL, blend.baseWeights[j]);
+		blend.gain = max(blend.gain, blend.gains[j]);
+		blend.meanHeights[j] = 0.0;
+	}
 	return blend;
 }
 
-// Height-lerp weights for one tap: height shifts borders within the vertex blend, never past it.
+// Height-blended weights for one tap: relief moves the border inside the vertex blend, which stays as it is where the layers are flat.
 void SharpenTerrainWeights(TerrainHeightBlend blend, float heights[6], out float weights[6])
 {
-	float hMin = heights[0];
-	float hMax = heights[0];
-	[unroll] for (int i = 1; i < 6; i++)
-	{
-		hMin = min(hMin, heights[i]);
-		hMax = max(hMax, heights[i]);
-	}
-
 	CopyTerrainWeights(blend.baseWeights, weights);
-	float strength = blend.blendFactor * saturate((hMax - hMin) * 20.0);
-	[branch] if (strength > 0.0)
+	[branch] if (blend.gain > 0.0)
 	{
-		float score[6];
-		float maxScore = -1e6;
-		[unroll] for (int j = 0; j < 6; j++)
+		[unroll] for (int i = 0; i < 6; i++)
 		{
-			score[j] = blend.baseWeights[j] > 0.0 ? blend.baseWeights[j] + HEIGHT_BLEND_SHIFT * clamp(heights[j], -1.0, 1.0) : -1e6;
-			maxScore = max(maxScore, score[j]);
+			weights[i] *= exp(clamp(blend.gains[i] * (heights[i] - blend.meanHeights[i]), -8.0, 8.0));
 		}
-		float sharp[6];
-		[unroll] for (int k = 0; k < 6; k++)
-		{
-			sharp[k] = max(score[k] - (maxScore - HEIGHT_BLEND_DEPTH), 0.0) * smoothstep(0.0, HEIGHT_BLEND_TAIL, blend.baseWeights[k]) + 1e-3 * blend.baseWeights[k];
-		}
-		NormalizeTerrainWeights(sharp);
-		[unroll] for (int l = 0; l < 6; l++)
-		{
-			weights[l] = lerp(weights[l], sharp[l], strength);
-		}
+		NormalizeTerrainWeights(weights);
 	}
 }
 
@@ -214,6 +209,12 @@ float4 FinishTerrainHeightQuadBlend(TerrainHeightBlend blend,
 				h4[k][N] = ScaleDisplacement(TerrainParallaxTexSample(TEX, uvs[k], mipLevels[N], sharedOffset, N).x, params[N]); \
 		}
 
+#	define EM_TERRAIN_LAYER_MEAN(N, TILEFLAG, TEX, WGT)                                                                  \
+		[branch] if ((PBRFlags & (TILEFLAG)) != 0 && (WGT) > 0.01 && (WGT) * params[N].HeightScale >= layerGateThreshold) \
+		{                                                                                                                 \
+			heights[N] = ScaleDisplacement(TEX.SampleLevel(SampTerrainParallaxSampler, coords, TERRAIN_MEAN_HEIGHT_MIP).x, params[N]); \
+		}
+
 #	define EM_TERRAIN_FOREACH_LAYER(M)                                                      \
 		M(0, PBR::TerrainFlags::LandTile0HasDisplacement, TexLandDisplacement0Sampler, w1.x) \
 		M(1, PBR::TerrainFlags::LandTile1HasDisplacement, TexLandDisplacement1Sampler, w1.y) \
@@ -250,6 +251,18 @@ float4 FinishTerrainHeightQuadBlend(TerrainHeightBlend blend,
 			}                                                                                                                               \
 		}
 
+#	define EM_TERRAIN_LAYER_MEAN(N, THFLAG, THSAMPLER, COLSAMPLER, WGT)                                                                     \
+		if ((WGT) > 0.01 && (WGT) * params[N].HeightScale >= layerGateThreshold) {                                                          \
+			[branch] if ((Permutation::ExtraFeatureDescriptor & (THFLAG)) != 0)                                                             \
+			{                                                                                                                               \
+				heights[N] = ScaleDisplacement(THSAMPLER.SampleLevel(SampTerrainParallaxSampler, coords, TERRAIN_MEAN_HEIGHT_MIP).x, params[N]);  \
+			}                                                                                                                               \
+			else                                                                                                                            \
+			{                                                                                                                               \
+				heights[N] = ScaleDisplacement(COLSAMPLER.SampleLevel(SampTerrainParallaxSampler, coords, TERRAIN_MEAN_HEIGHT_MIP).w, params[N]); \
+			}                                                                                                                               \
+		}
+
 #	define EM_TERRAIN_FOREACH_LAYER(M)                                                                                 \
 		M(0, Permutation::ExtraFeatureFlags::THLand0HasDisplacement, TexLandTHDisp0Sampler, TexColorSampler, w1.x)      \
 		M(1, Permutation::ExtraFeatureFlags::THLand1HasDisplacement, TexLandTHDisp1Sampler, TexLandColor2Sampler, w1.y) \
@@ -260,11 +273,26 @@ float4 FinishTerrainHeightQuadBlend(TerrainHeightBlend blend,
 
 #endif
 
+// Reads each blended layer's mean height from its smallest mip, so the blend follows relief and not how tall a height map is overall.
+void SampleTerrainMeanHeights(inout TerrainHeightBlend blend, float2 coords, DisplacementParams params[6], float4 w1, float2 w2)
+{
+	[branch] if (blend.gain > 0.0)
+	{
+		float layerGateThreshold = blend.layerGateThreshold;
+		float heights[6] = { 0, 0, 0, 0, 0, 0 };
+
+		EM_TERRAIN_FOREACH_LAYER(EM_TERRAIN_LAYER_MEAN)
+
+		blend.meanHeights = heights;
+	}
+}
+
 float GetTerrainHeight(float screenNoise, PS_INPUT input, float2 coords, float mipLevels[6], DisplacementParams params[6], float blendFactor, float4 w1, float2 w2,
 	StochasticOffsets sharedOffset,
 	out float weights[6])
 {
 	TerrainHeightBlend blend = PrepareTerrainHeightBlend(blendFactor, w1, w2, params);
+	SampleTerrainMeanHeights(blend, coords, params, w1, w2);
 	float layerGateThreshold = blend.layerGateThreshold;
 	float heights[6] = { 0, 0, 0, 0, 0, 0 };
 
@@ -296,6 +324,7 @@ float4 GetTerrainHeightQuadRayMarch(float screenNoise, PS_INPUT input,
 
 #undef EM_TERRAIN_LAYER_SCALAR
 #undef EM_TERRAIN_LAYER_QUAD
+#undef EM_TERRAIN_LAYER_MEAN
 #undef EM_TERRAIN_FOREACH_LAYER
 
 #if defined(TRUE_PBR)

@@ -7,7 +7,41 @@
 StructuredBuffer<ParticleSim::CloudSprite> Clouds : register(t0);
 #else
 StructuredBuffer<ParticleSim::Particle> Particles : register(t0);
+StructuredBuffer<ParticleSim::SmokeOccluder> SmokeOccluders : register(t1);
 #endif
+
+/** Fades a smoke puff out as the camera nears or enters it, so smoke never veils the whole view. */
+float SmokeNearFade(float radius, float range)
+{
+	return smoothstep(radius * 0.4, radius * 1.6, range);
+}
+
+/** Share of a glowing particle's light that crosses the smoke billboards in front of it. Mirrors the billboard cloud vertex and pixel paths. */
+float SmokeTransmittance(float3 center)
+{
+	float transmittance = 1.0;
+#if !defined(MOUNTAIN_CLOUD)
+	uint count = min((uint)(ParticleSim::FireflyParams.z + 0.5), ParticleSim::MaxSmokeOccluders);
+	float reach = length(center);
+	float3 ray = center / max(reach, 1e-3);
+	[loop] for (uint i = 0; i < count; i++)
+	{
+		ParticleSim::SmokeOccluder puff = SmokeOccluders[i];
+		float3 offset = puff.Position - FrameBuffer::CameraPosAdjust.xyz;
+		float along = dot(offset, ray);
+		if (along <= 0.0)
+			continue;
+		float range = length(offset);
+		float miss = length(offset - ray * along) * range / (along * puff.Radius);
+		if (miss >= 1.0)
+			continue;
+		float inFront = saturate((reach - range * range / along) / puff.Radius + 0.5);
+		float window = 1.0 - smoothstep(0.4, 1.0, miss);
+		transmittance *= 1.0 - saturate(puff.Opacity * SmokeNearFade(puff.Radius, range) * window * inFront * ParticleSim::SmokeSheetAlpha);
+	}
+#endif
+	return transmittance;
+}
 
 struct VS_OUTPUT
 {
@@ -199,6 +233,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 			float burnOut = 1.0 - smoothstep(particle.Lifetime - 0.3, particle.Lifetime, particle.Age);
 			output.Color = float4(particle.Color.x * blackbody * heat * fireflyFlash * ParticleSim::FireflyParams.y, smoothstep(0.0, 0.1, particle.Age) * burnOut * footprint * (1.0 - smoothstep(2500.0, 4000.0, distance)));
 		}
+		output.Color.rgb *= SmokeTransmittance(center);
 	}
 	output.WorldPosition = positionWS;
 	output.Type = particle.Type;
@@ -270,7 +305,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 		weight = 1.0;
 	}
 
-	float nearFade = smoothstep(cloud.HalfHeight * 0.15, cloud.HalfHeight * 0.6, length(center));
+	float nearFade = billboard ? SmokeNearFade(cloud.HalfHeight, length(center)) : smoothstep(cloud.HalfHeight * 0.15, cloud.HalfHeight * 0.6, length(center));
 	if (cloud.Opacity * nearFade * weight <= 0.002)
 		return output;
 	float3 positionWS = center + axisU * corner.x * extent.x + axisV * corner.y * extent.y;

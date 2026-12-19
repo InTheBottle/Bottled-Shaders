@@ -144,6 +144,17 @@ namespace ParticleSim
 		float3 Pad;
 	};
 
+	static const uint MaxSmokeOccluders = 480;
+	static const float SmokeSheetAlpha = 0.6;
+
+	struct SmokeOccluder
+	{
+		float3 Position;
+		float Radius;
+		float Opacity;
+		float3 Pad;
+	};
+
 	static const uint MaxMovers = 16;
 	static const uint MaxForces = 8;
 

@@ -571,7 +571,7 @@ Texture2D<float4> MistTile : register(t3);
 SamplerState CloudSampler : register(s1);
 SamplerState MistSampler : register(s2);
 
-/** Light scattered towards the eye by a cloud or mist fragment of the given opacity: mean sky light plus sunlight through a Henyey-Greenstein lobe. Sunlight from behind the cloud only crosses its thin parts, so the forward lobe lights the fringe and leaves the dense body to the sky light. */
+/** Light scattered towards the eye by a cloud or mist fragment of the given opacity: mean sky light plus sunlight through a Henyey-Greenstein lobe. Sunlight from behind the cloud only crosses its thin parts, so the forward lobe lights the fringe and leaves the dense body to the sky light. The dense body also shadows itself, so it takes less of the sun from any side and less of the sky. */
 float3 CloudLighting(float3 positionWS, float3 viewDirection, float density)
 {
 	float3 ambient = GetSkyAmbient(positionWS, float3(0.0, 0.0, 1.0), true);
@@ -593,8 +593,9 @@ float3 CloudLighting(float3 positionWS, float3 viewDirection, float density)
 	float towardLight = dot(viewDirection, SharedData::DirLightDirection.xyz);
 	float denominator = 1.0 + g * g - 2.0 * g * towardLight;
 	float phase = lerp(0.6, (1.0 - g * g) / (denominator * sqrt(denominator)), 0.4);
-	phase *= lerp(1.0, 1.0 - saturate(density), saturate(towardLight));
-	return ambient + directional * phase;
+	float body = saturate(density);
+	phase *= lerp(1.0, lerp(0.55, 0.0, saturate(towardLight)), body);
+	return ambient * lerp(1.0, 0.7, body) + directional * phase;
 }
 
 float4 MistFogParam(float3 positionWS)

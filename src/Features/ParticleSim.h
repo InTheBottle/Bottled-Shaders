@@ -190,6 +190,15 @@ struct ParticleSim : Feature
 	};
 	static_assert(sizeof(CloudSprite) == 80);
 
+	struct alignas(16) SmokeOccluder
+	{
+		float3 Position;
+		float Radius;
+		float Opacity;
+		float Pad[3] = {};
+	};
+	static_assert(sizeof(SmokeOccluder) == 32);
+
 	static constexpr uint32_t kMaxMovers = 16;
 	static constexpr uint32_t kMaxForces = 8;
 
@@ -545,6 +554,7 @@ private:
 		float age = 0.0f;
 		float lifetime = 1.0f;
 		float radius = 20.0f;
+		float startRadius = 20.0f;
 		float growth = 20.0f;
 		float opacity = 1.0f;
 		float ceilingZ = std::numeric_limits<float>::max();
@@ -553,6 +563,10 @@ private:
 		float originY = 0.0f;
 	};
 	std::vector<SmokePuff> smokePuffs;
+	std::vector<SmokeOccluder> smokeOccluders;
+	eastl::unique_ptr<Buffer> smokeOccluderBuffer;
+	/** @brief Uploads the visible smoke puffs for the particle vertex shader, which dims fireflies and embers behind them; returns how many. */
+	uint32_t UploadSmokeOccluders(ID3D11DeviceContext* a_context);
 	/** @brief Height of the first collision straight above a_from within kSmokeCeilingReach, skipping hits closer than a_skipBelow (a forge hood or chimney mouth); FLT_MAX when open. */
 	static float FindSmokeCeiling(const RE::NiPoint3& a_from, float a_skipBelow);
 	std::vector<RE::NiPoint4> smokeSources;
@@ -587,6 +601,7 @@ private:
 	const RE::TESWorldSpace* cloudWorld = nullptr;
 	float cloudScanTimer = 1.0f;
 	bool cloudSpritesDirty = false;
+	bool cloudFullScanPending = true;
 	bool cloudStaticsHidden = false;
 	bool cloudSheetTried = false;
 	float cloudSheetAspect = 8.0f;
