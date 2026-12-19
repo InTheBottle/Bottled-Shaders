@@ -3508,7 +3508,7 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		sprite.UWidth = 0.45f + 0.3f * random();
 		sprite.Seed = random();
 		sprite.Softness = puff.radius * 0.4f;
-		sprite.Shade = 0.3f + 0.1f * random();
+		sprite.Shade = 0.42f + 0.14f * random();
 		const float yaw = random() * 6.2831853f;
 		sprite.Along = { std::cos(yaw), std::sin(yaw) };
 		smokePuffs.push_back(puff);

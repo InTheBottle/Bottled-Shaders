@@ -51,9 +51,10 @@ float3 GetSunlight(float3 positionWS)
 	return directional;
 }
 
-float3 GetSkyAmbient(float3 positionWS, float3 normal)
+/** Sky light on an up-facing surface, or with volume set the mean over all directions, which is what a scattering medium receives. */
+float3 GetSkyAmbient(float3 positionWS, float3 normal, bool volume = false)
 {
-	float3 ambient = ShadowSampling::GetRawAmbientLighting();
+	float3 ambient = volume ? Color::Ambient(max(0, SharedData::GetAmbient(float3(0.0, 0.0, 0.0)))) : ShadowSampling::GetRawAmbientLighting();
 	float visibility = 1.0;
 #if defined(SKYLIGHTING)
 	if (!SharedData::InInterior) {
@@ -64,7 +65,7 @@ float3 GetSkyAmbient(float3 positionWS, float3 normal)
 	float3 occluded = ColorManagement::SceneColor::ScaleByLinear(ambient, visibility);
 #if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL)
-		occluded = ImageBasedLighting::GetDiffuseIBLOccluded(ambient, ShadowSampling::ImageBasedLightingNormal, visibility, positionWS);
+		occluded = ImageBasedLighting::GetDiffuseIBLOccluded(ambient, volume ? float3(0.0, 0.0, 0.0) : ShadowSampling::ImageBasedLightingNormal, visibility, positionWS);
 #endif
 	return occluded;
 }
@@ -570,9 +571,10 @@ Texture2D<float4> MistTile : register(t3);
 SamplerState CloudSampler : register(s1);
 SamplerState MistSampler : register(s2);
 
-float3 CloudLighting(float3 positionWS, float3 viewDirection)
+/** Light scattered towards the eye by a cloud or mist fragment of the given opacity: mean sky light plus sunlight through a Henyey-Greenstein lobe. Sunlight from behind the cloud only crosses its thin parts, so the forward lobe lights the fringe and leaves the dense body to the sky light. */
+float3 CloudLighting(float3 positionWS, float3 viewDirection, float density)
 {
-	float3 ambient = GetSkyAmbient(positionWS, float3(0.0, 0.0, 1.0));
+	float3 ambient = GetSkyAmbient(positionWS, float3(0.0, 0.0, 1.0), true);
 	float3 directional = GetSunlight(positionWS) * ShadowSampling::GetWorldShadow(positionWS, FrameBuffer::CameraPosAdjust.xyz);
 
 #	if defined(EFFECTS11)
@@ -588,8 +590,10 @@ float3 CloudLighting(float3 positionWS, float3 viewDirection)
 #	endif
 
 	const float g = 0.45;
-	float denominator = 1.0 + g * g - 2.0 * g * dot(viewDirection, SharedData::DirLightDirection.xyz);
+	float towardLight = dot(viewDirection, SharedData::DirLightDirection.xyz);
+	float denominator = 1.0 + g * g - 2.0 * g * towardLight;
 	float phase = lerp(0.6, (1.0 - g * g) / (denominator * sqrt(denominator)), 0.4);
+	phase *= lerp(1.0, 1.0 - saturate(density), saturate(towardLight));
 	return ambient + directional * phase;
 }
 
@@ -682,8 +686,8 @@ float4 ShadeRiverMist(PS_INPUT input)
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass)
 		return float4(0.0, 0.0, 0.0, alpha);
 	shaded.FogParam = MistFogParam(shaded.WorldPosition);
-	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.9, 0.9, 0.9)));
-	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection), 0.0, alpha, alpha);
+	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.84, 0.84, 0.84)));
+	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection, alpha), 0.0, alpha, alpha);
 }
 
 float4 ShadePixel(PS_INPUT input)
@@ -705,8 +709,8 @@ float4 ShadePixel(PS_INPUT input)
 		return float4(0.0, 0.0, 0.0, alpha);
 
 	float3 positionWS = input.WorldPosition;
-	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(saturate(sheet.rgb * 1.3))) * input.Color.rgb;
-	return Finish(input, albedo * CloudLighting(positionWS, normalize(positionWS)), 0.0, alpha, coverage);
+	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(sheet.rgb)) * input.Color.rgb;
+	return Finish(input, albedo * CloudLighting(positionWS, normalize(positionWS), sheet.a * window), 0.0, alpha, coverage);
 }
 #else
 float4 ShadePixel(PS_INPUT input)
