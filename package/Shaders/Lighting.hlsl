@@ -2611,12 +2611,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				material.F0 = lerp(material.F0, complexSpecular, complexMaterial);
 #			endif
 
-				envMask = saturate(envMask);
 #			if defined(VANILLA_FRESNEL)
 				if (enableVanillaFresnel) {
+					envMask = saturate(envMask);
+#				if defined(EMAT)
+					const float maskedF0 = envMask * dot(material.F0, 1.0);
+#				endif
 					material.F0 = max(lerp(HasSpecular() ? baseF0 : 0, material.F0, envMask), SharedData::vanillaFresnelSettings.MinF0);
 #				if defined(EMAT)
-					if (!complexMaterial) {
+					if (complexMaterial) {
+						material.Roughness = lerp(originRoughness, material.Roughness, saturate(maskedF0 / max(dot(material.F0, 1.0), 1e-4)));
+					} else {
 #				endif
 						material.Roughness = lerp(originRoughness, material.Roughness, envMask);
 						if (!isEyeMaterial && !usingDynamicCubemap) {
@@ -2673,7 +2678,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	{
-		const float specularAAKernel = GetSpecularAAKernel(ddx(worldNormal.xyz), ddy(worldNormal.xyz));
+		const float specularAAKernel = GetSpecularAAKernel(ddx(vertexNormal), ddy(vertexNormal));
 		bool specularAA = true;
 #	if defined(TRUE_PBR)
 		specularAA = !foliageNormals;
@@ -2689,7 +2694,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(TRUE_PBR)
 			material.CoatRoughness = FilterSpecularRoughness(material.CoatRoughness, specularAAKernel);
 #	else
-			material.Shininess = FilterSpecularShininess(material.Shininess, specularAAKernel);
+			const float filteredShininess = FilterSpecularShininess(material.Shininess, specularAAKernel);
+			material.Glossiness *= (filteredShininess + 2.0) / (material.Shininess + 2.0);
+			material.Shininess = filteredShininess;
 #	endif
 		}
 	}
