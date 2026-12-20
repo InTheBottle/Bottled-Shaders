@@ -223,7 +223,7 @@ namespace
 	constexpr float kMistNear = 250.0f;
 	constexpr float kMistReach = 6000.0f;
 
-	// Model-space extents of the vanilla Sky\CloudShape0N / CloudDistant0N cards, from their vertices: long horizontal axis (0 = x, 1 = y), centre, half length, half thickness, half height, sheet band (-1 = composite of all bands).
+	// Extents of the vanilla Sky\CloudShape0N / CloudDistant0N cards (then their INV_ mirrors) in the placed ref's space, from their vertices plus the shape transform (the NIF root's own rotation is replaced by the ref's): long horizontal axis (0 = x, 1 = y), centre, half length, half thickness, half height, sheet band (-1 = composite of all bands).
 	struct CloudModel
 	{
 		uint32_t longAxis;
@@ -233,20 +233,34 @@ namespace
 		float height;
 		int32_t band;
 	};
-	constexpr std::array<CloudModel, 13> kCloudModels{ {
+	constexpr uint32_t kCloudModelCount = 13;
+	constexpr std::array<CloudModel, kCloudModelCount * 2> kCloudModels{ {
 		{ 1, { 0.0f, 0.0f, 0.0f }, 3894.0f, 706.0f, 2812.0f, 0 },
 		{ 1, { 0.0f, 0.0f, 0.0f }, 3907.0f, 624.0f, 2643.0f, 1 },
-		{ 0, { -360.0f, 927.0f, -105.0f }, 6972.0f, 1365.0f, 3015.0f, 2 },
+		{ 0, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1365.0f, 3015.0f, 2 },
 		{ 0, { 0.0f, 0.0f, 0.0f }, 3914.0f, 599.0f, 2466.0f, 3 },
 		{ 0, { -310.0f, -91.0f, -88.0f }, 3914.0f, 533.0f, 2555.0f, 4 },
-		{ 0, { 46.0f, -166.0f, 140.0f }, 3694.0f, 700.0f, 2875.0f, 5 },
+		{ 0, { 0.0f, 0.0f, 0.0f }, 3694.0f, 698.0f, 2875.0f, 5 },
 		{ 1, { 0.0f, -240.0f, 376.0f }, 11222.0f, 2293.0f, 4978.0f, -1 },
 		{ 1, { -1070.0f, 20.0f, -272.0f }, 6495.0f, 1642.0f, 2850.0f, -1 },
 		{ 1, { 0.0f, 0.0f, 0.0f }, 6869.0f, 1512.0f, 3336.0f, -1 },
 		{ 1, { 0.0f, 0.0f, 0.0f }, 9990.0f, 1694.0f, 4402.0f, -1 },
 		{ 1, { -639.0f, -486.0f, 114.0f }, 7900.0f, 1657.0f, 3330.0f, -1 },
 		{ 1, { -1248.0f, -213.0f, 0.0f }, 9471.0f, 2411.0f, 3714.0f, -1 },
-		{ 1, { -12.0f, 0.0f, 0.0f }, 6972.0f, 1365.0f, 3015.0f, 2 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1354.0f, 3015.0f, 2 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3894.0f, 706.0f, 2812.0f, 0 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3907.0f, 624.0f, 2643.0f, 1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1365.0f, 3015.0f, 2 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3914.0f, 599.0f, 2466.0f, 3 },
+		{ 1, { 91.0f, 310.0f, -88.0f }, 3914.0f, 533.0f, 2555.0f, 4 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3694.0f, 698.0f, 2875.0f, 5 },
+		{ 1, { 0.0f, 240.0f, 376.0f }, 11222.0f, 2293.0f, 4978.0f, -1 },
+		{ 1, { -1070.0f, -20.0f, -272.0f }, 6495.0f, 1642.0f, 2850.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6869.0f, 1512.0f, 3336.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 9990.0f, 1694.0f, 4402.0f, -1 },
+		{ 1, { -639.0f, 486.0f, 114.0f }, 7900.0f, 1657.0f, 3330.0f, -1 },
+		{ 1, { -1248.0f, 213.0f, 0.0f }, 9471.0f, 2411.0f, 3714.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1354.0f, 3015.0f, 2 },
 	} };
 	// Top and height in v of the six cloud strips stacked in skyrimcloudsheet01.dds, matching CloudShape01-06's UVs.
 	constexpr std::array<std::array<float, 2>, 6> kCloudBands{ { { 0.009f, 0.152f }, { 0.210f, 0.117f }, { 0.357f, 0.136f }, { 0.539f, 0.103f }, { 0.688f, 0.106f }, { 0.834f, 0.166f } } };
@@ -255,14 +269,19 @@ namespace
 	{
 		if (!a_model)
 			return -1;
-		// Runs for every static that gets 3D, so anything that is not under sky\cloud leaves before the string copy.
+		// Runs for every static that gets 3D, so anything that is not under sky\cloud or sky\inv_cloud leaves before the string copy.
 		const char* tail = _strnicmp(a_model, "meshes\\", 7) == 0 || _strnicmp(a_model, "meshes/", 7) == 0 ? a_model + 7 : a_model;
-		if (_strnicmp(tail, "sky\\cloud", 9) != 0 && _strnicmp(tail, "sky/cloud", 9) != 0)
+		if (_strnicmp(tail, "sky\\", 4) != 0 && _strnicmp(tail, "sky/", 4) != 0)
+			return -1;
+		if (_strnicmp(tail + 4, "cloud", 5) != 0 && _strnicmp(tail + 4, "inv_cloud", 9) != 0)
 			return -1;
 		std::string path = a_model;
 		std::ranges::transform(path, path.begin(), [](char a_char) { return a_char == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(a_char))); });
 		if (path.starts_with("meshes\\"))
 			path.erase(0, 7);
+		const bool inverted = path.starts_with("sky\\inv_");
+		if (inverted)
+			path.erase(4, 4);
 		size_t digitAt = 0;
 		uint32_t first = 0;
 		if (path.starts_with("sky\\cloudshape0")) {
@@ -282,6 +301,8 @@ namespace
 		const bool offset = suffix.starts_with("_o");
 		if (offset && index == 2)
 			index = 12;
+		if (inverted)
+			index += kCloudModelCount;
 		const int32_t opacity = suffix.find("_25") != std::string_view::npos ? 2 : (suffix.find("_50") != std::string_view::npos ? 1 : 0);
 		return static_cast<int32_t>(index) | (offset ? kCloudOffsetFlag : 0) | (opacity << kCloudOpacityShift);
 	}
