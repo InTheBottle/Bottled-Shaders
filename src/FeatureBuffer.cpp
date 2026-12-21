@@ -76,7 +76,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 	globals::features::particleSim.GetFireGrade(fireColor.Brightness, fireColor.Saturation, fireColor.Tint);
 	if (flatMap) {
 		terrainShadows.EnableTerrainShadow = 0;
-		terrainVariation.enableLODTerrainTilingFix = 0;
 		wetness.Raining = 0.0f;
 		wetness.Wetness = 0.0f;
 		wetness.PuddleWetness = 0.0f;

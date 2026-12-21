@@ -426,6 +426,8 @@ void PerformanceOverlay::DrawOverlay()
 
 	// Build draw call rows ONCE per frame and reuse
 	auto [mainRows, summaryRows] = this->BuildDrawCallRows();
+	std::vector<DrawCallRow> allRows = mainRows;
+	allRows.insert(allRows.end(), summaryRows.begin(), summaryRows.end());
 
 	// Set window flags - no decoration and only movable when ShowBorder is true
 	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoDecoration;
@@ -546,7 +548,7 @@ void PerformanceOverlay::DrawOverlay()
 	ImGui::SetWindowFontScale(1.0f);  // Reset font scale
 
 	// --- A/B Test Section ---
-	DrawABTestSection();
+	DrawABTestSection(allRows);
 
 	ImGui::End();
 	ImGui::PopStyleVar();    // WindowBorderSize
@@ -1281,8 +1283,10 @@ std::vector<ColumnConfig> PerformanceOverlay::BuildABTestResultsTableColumns(con
   * - Display of aggregated A/B test results
   * - Settings difference comparison table
   * - A/B test controls (clear results, show/hide settings diff)
+  *
+  * @param allRows The current draw call rows for data collection
   */
-void PerformanceOverlay::DrawABTestSection()
+void PerformanceOverlay::DrawABTestSection(const std::vector<DrawCallRow>& allRows)
 {
 	auto* menu = Menu::GetSingleton();
 	auto* abTestingManager = ABTestingManager::GetSingleton();
@@ -1317,6 +1321,11 @@ void PerformanceOverlay::DrawABTestSection()
 	}
 	wasAbTestActive = abTestingEnabled;
 	lastUsingTestConfig = currentUsingTestConfig;
+
+	// --- A/B Test Data Collection ---
+	if (abTestingEnabled) {
+		aggregator.OnFrame(allRows);  // Pass both main and summary rows
+	}
 
 	// Display A/B test results if available
 	if (aggregator.HasResults()) {

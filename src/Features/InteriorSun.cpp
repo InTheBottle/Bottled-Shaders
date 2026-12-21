@@ -3,7 +3,7 @@
 #include "InteriorSunOpenings.h"
 #include "RE/B/BSVolumetricLightingRenderData.h"
 #include "State.h"
-#include "Utils/Serialize.h"
+#include "Utils/MathUtils.h"
 #include "Utils/Serialize.h"
 #include "Utils/VersionedRelocation.h"
 

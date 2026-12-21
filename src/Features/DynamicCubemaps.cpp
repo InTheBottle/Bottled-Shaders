@@ -126,7 +126,6 @@ void DynamicCubemaps::LoadSettings(json& o_json)
 		color.z = std::clamp(color.z, 0.0f, 1.0f);
 		color.w = std::clamp(color.w, 0.0f, 1.0f);
 	}
-	recompileFlag = true;
 }
 
 void DynamicCubemaps::SaveSettings(json& o_json)

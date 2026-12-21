@@ -610,6 +610,16 @@ namespace SIE
 		static std::string GetDefinesString(const RE::BSShader& shader, uint32_t descriptor);
 		/** @brief Returns the engine and feature defines for compiling a matching shader technique. */
 		static std::vector<std::pair<const char*, const char*>> GetTechniqueDefines(const RE::BSShader& shader, uint32_t descriptor);
+		/** @brief GetTechniqueDefines with an empty value for valueless defines, as Util::CompileShader takes them. */
+		static std::vector<std::pair<const char*, const char*>> GetDefinePairs(const RE::BSShader& shader, uint32_t descriptor)
+		{
+			auto defines = GetTechniqueDefines(shader, descriptor);
+			for (auto& define : defines) {
+				if (!define.second)
+					define.second = "";
+			}
+			return defines;
+		}
 
 		uint64_t GetCachedHitTasks();
 		uint64_t GetCompletedTasks();
