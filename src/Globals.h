@@ -67,8 +67,6 @@ struct CapsuleShadows;
 struct HairBacklighting;
 struct NightEye;
 struct FurShells;
-struct DetailMaps;
-struct LandscapeSeams;
 struct SnowDeformation;
 struct SceneManager;
 struct AtmosphericOptics;
@@ -194,8 +192,6 @@ namespace globals
 		extern HairBacklighting hairBacklighting;
 		extern NightEye nightEye;
 		extern FurShells furShells;
-		extern DetailMaps detailMaps;
-		extern LandscapeSeams landscapeSeams;
 		extern SnowDeformation snowDeformation;
 		extern SceneManager sceneManager;
 		extern AtmosphericOptics atmosphericOptics;

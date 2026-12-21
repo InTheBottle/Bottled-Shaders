@@ -432,12 +432,9 @@ public:
 		uint liteDescriptor = 0;
 		ID3D11PixelShader* full = nullptr;
 		ID3D11PixelShader* lite = nullptr;
-		ID3D11PixelShader* detail = nullptr;
 		ID3D11PixelShader* eye = nullptr;
 		ID3D11PixelShader* bound = nullptr;
 		bool resolved = false;
-		bool detailEligible = false;
-		bool detailResolved = false;
 		bool eyeEligible = false;
 		bool eyeResolved = false;
 	};

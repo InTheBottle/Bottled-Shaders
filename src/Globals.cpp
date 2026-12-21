@@ -8,7 +8,6 @@
 #include "Features/CameraFX.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
-#include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
@@ -29,7 +28,6 @@
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
-#include "Features/LandscapeSeams.h"
 #include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
@@ -159,8 +157,6 @@ namespace globals
 		HairBacklighting hairBacklighting{};
 		NightEye nightEye{};
 		FurShells furShells{};
-		DetailMaps detailMaps{};
-		LandscapeSeams landscapeSeams{};
 		SnowDeformation snowDeformation{};
 		SceneManager sceneManager{};
 		AtmosphericOptics atmosphericOptics{};

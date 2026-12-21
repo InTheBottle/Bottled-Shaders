@@ -51,12 +51,10 @@
 #	include "FurShells/FurShells.hlsli"
 #endif
 
-#if defined(DETAIL_MAPS)
-#	include "DetailMaps/DetailMaps.hlsli"
-#endif
-
 #if defined(TREE_INSTANCING) && defined(VSHADER)
 #	include "TreeInstancing/TreeInstancing.hlsli"
+#endif
+
 // The terrain virtual texture bake blends the layers itself, so it never reads the virtual texture.
 #if defined(EM_VT_BAKE)
 #	undef EM_TERRAIN_VT
@@ -1054,22 +1052,8 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 #		include "Common/PBR.hlsli"
 #	endif
 
-#	if defined(LANDSCAPE) && defined(LANDSCAPE_SEAMS)
-#		include "LandscapeSeams/LandscapeSeams.hlsli"
-#	elif defined(LANDSCAPE)
-// Landscape Seams is off: nothing borrows layers, and the shared landscape code compiles its seams branches away.
-namespace LandscapeSeams
-{
-	struct QuadData
-	{
-		float4 SpecPower;
-	};
-	static QuadData Data = (QuadData)0;
-	static float4 ExtraWeights = 0;
-	bool IsActive() { return false; }
-	void Load(float2 worldXY, inout float4 weights1, inout float4 weights2) {}
-}
-#		define LANDSCAPE_SEAMS_BLEND_EXTRAS
+#	if defined(LANDSCAPE)
+#		include "Common/LandscapeSeams.hlsli"
 #	endif
 
 #	if defined(EYE_SHADING)
@@ -2238,17 +2222,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	normal.xyz = GetWorldMapNormal(input, normal.xyz, sampledBaseColor.xyz);
 #	endif  // WORLD_MAP
 
-#	if defined(DETAIL_MAPS) && !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
-	DetailMaps::Detail detailSample = DetailMaps::GetDetail(uv, viewPosition.z, SampNormalSampler);
-	baseColor.xyz *= detailSample.Albedo;
-	normal.xyz = DetailMaps::ApplyNormal(normal.xyz, detailSample);
-#		if defined(TRUE_PBR)
-	rawRMAOS.x = saturate(rawRMAOS.x + detailSample.Roughness);
-#		else
-	glossiness = saturate(glossiness * (1.0 - detailSample.Roughness));
-#		endif
-#	endif
-
 #	if defined(EMAT_ENVMAP)
 	complexMaterial = complexMaterial && complexMaterialColor.y > (4.0 / 255.0);
 	shininess = lerp(shininess, shininess * complexMaterialColor.y, complexMaterial);
@@ -2605,7 +2578,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			// The color-only projection uses a hard mask and the underlying normal.
 			projectedMaterialWeight = 1;
 			float3 tint = Color::LinearSRGBToWorking(ProjectedUVParams2.xyz * max(0, ProjectedColorScale));
-			projection.material.BaseColor = Color::LinearToPBRMaterial(Color::LambertAlbedo(tint));
+			projection.material.BaseColor = Color::LinearToPBRMaterial(Color::EnbColorPow(tint));
 #			else
 			baseColor.xyz = Color::Albedo(ColorManagement::SRGBToWorking(ProjectedUVParams2.xyz));
 #			endif
@@ -2634,7 +2607,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float visibleRawDepth = SharedData::DepthTexture.Load(int3(input.Position.xy, 0)).x;
 	const float visibleSceneDepth = SharedData::GetScreenDepth(visibleRawDepth);
 #	endif
-	float3 localShadowPosition = input.WorldPosition.xyz;
 #	if defined(EM_TERRAIN_VT_OBJECTS)
 	// The last units above the ground (LAND heights) take the ground's material from the terrain virtual texture, so
 	// the contact shows no seam; noise makes the edge wander rather than trace a contour line.
@@ -2714,8 +2686,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float visibleDepth = SharedData::GetScreenDepth(visibleRawDepth);
 #		endif
 #		if defined(REVERSE_Z)
-		const float pixelDepth = SharedData::GetScreenDepth(input.Position.z);
-		const float buriedDepth = max(pixelDepth - visibleDepth, 0.0);
+		const float buriedDepth = max(SharedData::GetScreenDepth(input.Position.z) - visibleDepth, 0.0);
 #		else
 		// Objects read the 16-bit blended depth, so ignore differences within one of its steps.
 		const float depthStep = SharedData::GetScreenDepth(visibleRawDepth + 1.0 / 65535.0) - visibleDepth;
@@ -2735,7 +2706,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(PBR_MATO)
 			baseWorldNormal = projection.normal = worldNormal;
 #		endif
-			localShadowPosition *= 1.0 - buriedDepth / pixelDepth;
 		}
 	}
 #	endif
@@ -2813,10 +2783,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.xyz = Color::LinearToPBRMaterial(baseColor.xyz);
 
 #		if defined(GLINT)
-	PBR::PrepareGlints(material, glintParameters, screenNoise, input.Position.xy, uvOriginal, uvOriginal_ddx, uvOriginal_ddy);
-#		endif
-#		if defined(SNOW_COVER_GLINT)
+	material.GlintScreenSpaceScale = max(1, glintParameters.x);
+#			if defined(SNOW_COVER_GLINT)
 	material.GlintLogMicrofacetDensity = SnowCover::DisabledGlintDensity;
+#			else
+	material.GlintLogMicrofacetDensity = clamp(PBR::Constants::MaxGlintDensity - glintParameters.y, PBR::Constants::MinGlintDensity, PBR::Constants::MaxGlintDensity);
+#			endif
+	material.GlintMicrofacetRoughness = clamp(glintParameters.z, PBR::Constants::MinGlintRoughness, PBR::Constants::MaxGlintRoughness);
+	material.GlintDensityRandomization = clamp(glintParameters.w, PBR::Constants::MinGlintDensityRandomization, PBR::Constants::MaxGlintDensityRandomization);
 #		endif
 
 	baseColor.xyz *= 1 - material.Metallic;
@@ -3342,8 +3316,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-	float2 uvOriginal_ddx = ddx(uvOriginal);
-	float2 uvOriginal_ddy = ddy(uvOriginal);
 
 	// Deferred glint precompute (after Snow Cover so it can override glint params); skip when disabled (density<=1.1), matching the BRDF gate in Common/PBR.hlsli.
 #	if defined(GLINT)

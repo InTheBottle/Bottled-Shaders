@@ -11,11 +11,11 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
+#include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "FeatureIssues.h"
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
-#include "Features/DetailMaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/EyeShading.h"
@@ -180,19 +180,15 @@ void State::BeginLightingVariants(RE::BSShader* a_shader, bool a_skipPixelShader
 		!shaderCache->IsEnabled() || !shaderCache->IsAsync() || !ShaderEnabled(RE::BSShader::Type::Lighting))
 		return;
 
-	auto& detailMaps = globals::features::detailMaps;
-	detailMaps.InvalidateBindings();
 	const auto liteDescriptor = SIE::ShaderCache::GetLiteLightingDescriptor(modifiedPixelDescriptor);
-	const bool detailEligible = detailMaps.IsEligible(modifiedPixelDescriptor);
 	const bool eyeEligible = globals::features::eyeShading.IsEligible(modifiedPixelDescriptor);
-	if (!liteDescriptor && !detailEligible && !eyeEligible)
+	if (!liteDescriptor && !eyeEligible)
 		return;
 
 	lightingVariant.shader = a_shader;
 	lightingVariant.descriptor = modifiedPixelDescriptor;
 	lightingVariant.vanillaDescriptor = currentPixelDescriptor;
 	lightingVariant.liteDescriptor = liteDescriptor;
-	lightingVariant.detailEligible = detailEligible;
 	lightingVariant.eyeEligible = eyeEligible;
 }
 
@@ -222,15 +218,6 @@ void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
 		}
 		if (variant.eye)
 			target = variant.eye;
-	}
-	if (target == variant.full && variant.detailEligible && globals::features::detailMaps.BindPass(a_pass)) {
-		if (!variant.detailResolved) {
-			variant.detailResolved = true;
-			auto* detail = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::DetailMaps));
-			variant.detail = detail ? reinterpret_cast<ID3D11PixelShader*>(detail->shader) : nullptr;
-		}
-		if (variant.detail)
-			target = variant.detail;
 	}
 
 	if (target == variant.full && variant.lite) {
@@ -616,6 +603,7 @@ void State::Reset()
 	}
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
+	LandscapeSeamsFix::GetInstance().Reset();
 	SunShadowMaskFix::Update();
 
 	worldRenderedThisFrame = false;
@@ -1696,16 +1684,14 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 										(uint32_t)SIE::ShaderCache::LightingShaderFlags::TruePbr |
 										(uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
 
-				// LandscapeSeams is a runtime branch in Lighting.hlsl: stripping it here leaves it in the uploaded descriptor.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::AmbientSpecular |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::ShadowDir |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::DefShadow |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::CharacterLight |
-									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow |
-									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
+									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow);
 
 				{
-					// Seams is a runtime branch on landscape; eyes keep the bit as EYE_SHADING.
+					// LandscapeSeams is a runtime branch in Lighting.hlsl, stripped only on landscape; eyes keep the bit as EYE_SHADING.
 					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
 					if (technique == SIE::ShaderCache::LightingShaderTechniques::MTLand || technique == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
 						a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams;

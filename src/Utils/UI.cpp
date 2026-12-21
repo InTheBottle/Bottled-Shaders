@@ -2456,7 +2456,6 @@ namespace Util
 		constexpr std::pair<std::string_view, std::string_view> kFeatureSearchKeywords[] = {
 			{ "CameraFX", "lens flare dirt motion blur screen effects blood frost" },
 			{ "CapsuleShadows", "character shadows npc shadows soft shadows" },
-			{ "DetailMaps", "micro detail close-up textures" },
 			{ "DynamicCubemaps", "reflections environment map envmap" },
 			{ "Effects11", "enb enbseries fx preset" },
 			{ "ExponentialHeightFog", "mist ground fog" },
@@ -2470,7 +2469,6 @@ namespace Util
 			{ "HiZOcclusion", "hi-z performance fps" },
 			{ "ImageBasedLighting", "ibl ambient light environment lighting" },
 			{ "InteriorSun", "windows sunlight indoors" },
-			{ "LandscapeSeams", "terrain quad borders texture limit" },
 			{ "LightLimitFix", "llf light count particle lights" },
 			{ "LinearLighting", "gamma srgb color space colour space" },
 			{ "LODBlending", "lod pop transition distant" },

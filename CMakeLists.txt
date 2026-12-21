@@ -1229,7 +1229,7 @@ find_program(
 # mx5 keeps the AIO well under Discord's 100 MB upload limit; mx1 is ~30 MB larger.
 set(SEVENZ_AIO_ARGS a -t7z -mx5 -mmt=on)
 set(AIO_ARCHIVE_NAME "BottledShaders_AIO")
-set(PACK_PATHS "${CMAKE_SOURCE_DIR}/packs/Detail Maps Pack")
+set(PACK_PATHS "")
 
 # Zip base CommunityShaders and all addons as their own zip in dist folder
 if(ZIP_TO_DIST)
@@ -1591,7 +1591,6 @@ message("  Build cmake targets:")
 message("    - Package-Core: Core package")
 message("    - Package-AIO-Manual: AIO package (manual)")
 message("    - Package-<Feature>: Individual feature packages")
-message("    - Package-DetailMapsPack: Detail Maps Pack (not in the AIO)")
 message("  Or use cmake --install for custom deployment:")
 message("    cmake --install ./build/ALL --prefix <TARGET_DIR>")
 message("Try switching to build preset 'Dev' for faster iteration time")

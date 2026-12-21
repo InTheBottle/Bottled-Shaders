@@ -26,7 +26,6 @@
 #include "Features/HDRDisplay.h"
 #include "Features/HiZOcclusion.h"
 #include "Features/InteriorSun.h"
-#include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
@@ -201,11 +200,6 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 			// Cached hybrid shaders can outlive the replacement toggle. Vanilla needs the base descriptor.
 			if (!shaderCache->IsEnabled() || !state->ShaderEnabled(type))
 				pixelDescriptor &= ~pbrMato;
-		}
-
-		if ((pixelDescriptor & landscapeSeams) && !globals::features::landscapeSeams.IsRenderable()) {
-			vertexDescriptor &= ~landscapeSeams;
-			pixelDescriptor &= ~landscapeSeams;
 		}
 
 		// Vanilla has no shader for either flag. Drop them if the terrain or hybrid shader is unavailable.

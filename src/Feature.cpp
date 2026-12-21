@@ -8,7 +8,6 @@
 #include "Features/CameraFX.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
-#include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
@@ -29,7 +28,6 @@
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
-#include "Features/LandscapeSeams.h"
 #include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
@@ -290,8 +288,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::nightEye,
 		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
 		&globals::features::furShells,
-		&globals::features::detailMaps,
-		&globals::features::landscapeSeams,
 		&globals::features::snowDeformation,
 		&globals::features::atmosphericOptics,
 		&globals::features::treeInstancing  // last, so its Utility and Lighting geometry hooks wrap the others

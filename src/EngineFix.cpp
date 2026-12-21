@@ -4,6 +4,7 @@
 #include "EngineFixes/CullPoolExhaustionFix.h"
 #include "EngineFixes/EffectShaderNoDecalsFix.h"
 #include "EngineFixes/EmptyOverlayCullFix.h"
+#include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/LightListSearchFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
 #include "EngineFixes/ShadowCascadeCacheFix.h"
@@ -35,6 +36,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&cullPoolExhaustionFix,
 		&effectShaderNoDecalsFix,
 		&emptyOverlayCullFix,
+		&LandscapeSeamsFix::GetInstance(),
 		&lightListSearchFix,
 		&regionLightEmittanceFix,
 		&shadowCascadeCacheFix,
