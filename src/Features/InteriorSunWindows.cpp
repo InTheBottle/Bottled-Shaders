@@ -3,6 +3,7 @@
 
 #include "Buffer.h"
 #include "I18n/I18n.h"
+#include "Profiler.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
@@ -16,20 +17,12 @@
 namespace
 {
 	constexpr size_t kCascadeCount = 3;
-	constexpr UINT kReceiverSlots[kCascadeCount] = { 58, 59, 68 };
+	// Mirrors the NearEntry/FarEntry/DistantEntry and CasterEntry registers in Common/WindowShadow.hlsli.
+	constexpr std::array<UINT, kCascadeCount> kReceiverSlots{ 58, 59, 68 };
 	constexpr UINT kCasterSlot = 16;
 	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
 	constexpr wchar_t kUtilityShader[] = L"Data\\Shaders\\Utility.hlsl";
 	constexpr auto kRescanInterval = std::chrono::seconds(2);
-
-	void BindReceivers(ID3D11ShaderResourceView* const* entries)
-	{
-		auto context = globals::d3d::context;
-		for (size_t i = 0; i < kCascadeCount; ++i) {
-			context->PSSetShaderResources(kReceiverSlots[i], 1, &entries[i]);
-			context->CSSetShaderResources(kReceiverSlots[i], 1, &entries[i]);
-		}
-	}
 
 	struct Pane
 	{
@@ -106,6 +99,8 @@ namespace
 		std::vector<Pane> panes;
 		std::unordered_map<RE::FormID, LoadedReference> references;
 		std::unordered_set<const RE::BSGeometry*> geometries;
+		// Panes drawn into the current camera's entries; a transmit-only pane keeps its native caster.
+		std::unordered_set<const RE::BSGeometry*> skippedCasters;
 		std::array<Cascade, kCascadeCount> cascades;
 		Cascade volumetricCasterEntry;
 		Cascade mergedEntry;
@@ -139,6 +134,29 @@ namespace
 	};
 	std::atomic<std::shared_ptr<const ShaftSet>> shaftSet;
 
+	void BindReceivers(ID3D11ShaderResourceView* const (&entries)[kCascadeCount])
+	{
+		auto context = globals::d3d::context;
+		for (size_t i = 0; i < kCascadeCount; ++i) {
+			context->PSSetShaderResources(kReceiverSlots[i], 1, &entries[i]);
+			context->CSSetShaderResources(kReceiverSlots[i], 1, &entries[i]);
+		}
+	}
+
+	std::string AssetPath(const char* path, std::string_view directory)
+	{
+		if (!path || !*path)
+			return {};
+		auto normalized = Util::FixFilePath(path);
+		if (normalized.starts_with('/'))
+			normalized.erase(0, 1);
+		if (normalized.starts_with("data/"))
+			normalized.erase(0, 5);
+		if (!normalized.starts_with(directory))
+			normalized.insert(0, directory);
+		return normalized;
+	}
+
 	bool ReadMeshList(const json& list, std::vector<std::string>& meshes)
 	{
 		if (!list.is_array())
@@ -146,10 +164,10 @@ namespace
 		for (const auto& item : list) {
 			if (!item.is_string())
 				return false;
-			auto mesh = InteriorSunCompat::NormalizeMeshPath(item.get_ref<const std::string&>());
-			if (!InteriorSunCompat::IsValidMeshPath(mesh))
+			auto mesh = AssetPath(item.get_ref<const std::string&>().c_str(), "meshes/");
+			if (!mesh.ends_with(".nif"))
 				return false;
-			meshes.push_back(InteriorSunCompat::ToForwardSlashes(std::move(mesh)));
+			meshes.push_back(std::move(mesh));
 		}
 		return true;
 	}
@@ -161,7 +179,7 @@ namespace
 		thread_local std::map<std::string, const WindowTextureRule*, std::less<>> cache;
 		if (const auto cached = cache.find(path); cached != cache.end())
 			return cached->second;
-		const auto key = InteriorSunCompat::ToForwardSlashes(InteriorSunCompat::NormalizeTexturePath(path));
+		const auto key = AssetPath(path, "textures/");
 		auto it = windows.masks.find(key);
 		constexpr std::string_view pbr = "textures/pbr/";
 		if (it == windows.masks.end() && key.starts_with(pbr))
@@ -186,7 +204,7 @@ namespace
 		for (const char* candidate : { diffuse ? diffuse->name.c_str() : nullptr, path }) {
 			if (const auto* rule = FindTextureRule(candidate)) {
 				if (sourcePath)
-					*sourcePath = InteriorSunCompat::ToForwardSlashes(InteriorSunCompat::NormalizeTexturePath(candidate));
+					*sourcePath = AssetPath(candidate, "textures/");
 				return rule;
 			}
 		}
@@ -197,10 +215,7 @@ namespace
 	{
 		auto* base = ref ? ref->GetBaseObject() : nullptr;
 		auto* model = base ? base->As<RE::TESModel>() : nullptr;
-		const char* path = model ? model->GetModel() : nullptr;
-		if (!path || !*path)
-			return {};
-		return InteriorSunCompat::ToForwardSlashes(InteriorSunCompat::NormalizeMeshPath(path));
+		return AssetPath(model ? model->GetModel() : nullptr, "meshes/");
 	}
 
 	float WindowGlowMultiplier(const RE::BSRenderPass* pass)
@@ -244,6 +259,7 @@ namespace
 		std::unordered_set<const RE::BSGeometry*> geometries;
 		if (windows.cell != cell) {
 			windows.references.clear();
+			// A merge failure belongs to the cell whose shell caused it; give the next cell a fresh attempt.
 			windows.detectionFailed = false;
 		}
 		cell->ForEachReference([&](RE::TESObjectREFR* ref) {
@@ -317,10 +333,9 @@ namespace
 	bool Pipeline::Initialize()
 	{
 		auto device = globals::d3d::device;
-		bytecode = InteriorSunCompat::CompileShaderBlob(kShader, {}, "vs_5_0", "PaneVS");
-		if (!bytecode)
+		paneVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(kShader, {}, "vs_5_0", "PaneVS", bytecode.put())));
+		if (!paneVS || !bytecode)
 			return false;
-		DX::ThrowIfFailed(device->CreateVertexShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, paneVS.put()));
 		Util::SetResourceName(paneVS.get(), "InteriorSun::Pane VS");
 		fullscreenVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(kShader, {}, "vs_5_0", "FullscreenVS")));
 		const std::vector<std::pair<const char*, const char*>> paneDefines{
@@ -460,7 +475,7 @@ namespace
 		auto transform = geometry->world;
 		transform.translate -= adjust;
 		alignas(16) DirectX::XMFLOAT3X4 world;
-		InteriorSunCompat::StoreTransform3x4NoScale(world, transform);
+		Util::StoreTransform3x4NoScale(world, transform);
 		const float4x4 viewProj = eye.viewProjMat;
 		PaneConstants cb{};
 		DirectX::XMStoreFloat4x4(&cb.worldViewProj, DirectX::XMMatrixScaling(transform.scale, transform.scale, transform.scale) *
@@ -506,16 +521,17 @@ namespace
 	{
 		if (!windows.current)
 			return false;
-		auto matches = [](const auto& state) { return state.depthStencil == windows.target && state.depthStencilSlice == windows.slice; };
-		return matches(globals::game::shadowState->GetRuntimeData());
+		const auto& state = globals::game::shadowState->GetRuntimeData();
+		return state.depthStencil == windows.target && state.depthStencilSlice == windows.slice;
 	}
 
 	bool Rasterize(Cascade& cascade, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, ID3D11DepthStencilView* dsv)
 	{
-		TracyD3D11Zone(globals::state->tracyCtx, "InteriorSun::WindowShadow");
 		auto context = globals::d3d::context;
 		auto& pipeline = windows.pipeline;
-		InteriorSunCompat::FullscreenPassScope scope(context);
+		globals::profiler->BeginPass("InteriorSun::WindowShadow");
+		const SKSE::stl::scope_exit endPass([]() noexcept { globals::profiler->EndPass(); });
+		Util::FullscreenPassScope scope(context);
 		D3D11_VIEWPORT viewport{ eye.viewPort[0] * cascade.width, (1.0f - eye.viewPort[2]) * cascade.height,
 			(eye.viewPort[1] - eye.viewPort[0]) * cascade.width, (eye.viewPort[2] - eye.viewPort[3]) * cascade.height, 0.0f, 1.0f };
 		if (viewport.Width <= 0 || viewport.Height <= 0)
@@ -535,11 +551,16 @@ namespace
 		context->PSSetShader(pipeline.panePS.get(), nullptr, 0);
 		auto cb = pipeline.constants->CB();
 		context->VSSetConstantBuffers(0, 1, &cb);
-		const UINT alphaReferenceSlot = 11;
-		context->PSSetConstantBuffers(alphaReferenceSlot, 1, &cb);
+		// Utility.hlsl reads AlphaTestRefRS from b11, the first float of the pane constants.
+		context->PSSetConstantBuffers(11, 1, &cb);
 		bool drew = false;
-		for (auto& pane : windows.panes)
-			drew |= DrawPane(pane, eye, adjust);
+		for (auto& pane : windows.panes) {
+			if (!DrawPane(pane, eye, adjust))
+				continue;
+			drew = true;
+			if (!pane.transmitOnly)
+				windows.skippedCasters.insert(pane.geometry.get());
+		}
 		// The volumetric pass intersects both depth maps, so only the main map should impose the pane's alpha.
 		if (cascade.detectOpenings || !drew || !dsv)
 			return drew || cascade.detectOpenings;
@@ -600,6 +621,7 @@ namespace
 	{
 		UnbindCaster();
 		windows.current = nullptr;
+		windows.skippedCasters.clear();
 		auto scene = globals::game::smState->shadowSceneNode[0];
 		auto sun = scene ? scene->GetRuntimeData().sunShadowDirLight : nullptr;
 		if (!sun)
@@ -630,11 +652,10 @@ void InteriorSun::LoadWindowTextures()
 	if (!config)
 		return;
 	for (const auto& [source, value] : config->items()) {
-		auto resolved = InteriorSunCompat::NormalizeTexturePath(source);
-		if (!InteriorSunCompat::IsValidTexturePath(resolved))
-			continue;
-		auto key = InteriorSunCompat::ToForwardSlashes(std::move(resolved));
+		auto key = AssetPath(source.c_str(), "textures/");
 		auto original = std::filesystem::path(key);
+		if (original.has_root_path() || std::ranges::find(original, "..") != original.end() || original.extension() != ".dds")
+			continue;
 		WindowTextureRule rule;
 		const json* mask = &value;
 		if (value.is_object()) {
@@ -678,11 +699,10 @@ void InteriorSun::LoadWindowTextures()
 	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
 }
 
-void InteriorSun::OnShaderSourceChanged(const std::filesystem::path& path)
+void InteriorSun::OnShaderSourceChanged(const std::filesystem::path&)
 {
-	const auto name = path.filename().wstring();
-	if (name == L"Utility.hlsl" || name == L"WindowShadow.hlsl" || name == L"WindowShadow.hlsli" || name == L"PhysicalOpenings.hlsl" || name == L"OpeningShell.hlsl")
-		windowShadersChanged.store(true, std::memory_order_release);
+	// Utility.hlsl pulls in most of Common/, so any watched shader edit can change the window pipeline.
+	windowShadersChanged.store(true, std::memory_order_release);
 }
 
 void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light)
@@ -733,10 +753,10 @@ void InteriorSun::PreShadowMaps()
 		BindReceivers(none);
 		windows.receiverBound = false;
 	}
-	auto cell = globals::game::tes->interiorCell;
+	auto cell = globals::game::tes ? globals::game::tes->interiorCell : nullptr;
 	if (IsInteriorWithSun(cell))
 		ApplyInteriorShadowDistance();
-	if (windows.masks.empty() || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
+	if ((windows.masks.empty() && !settings.DetectOpenings) || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
 		if (windows.cell)
 			OnSceneTransitionReset(true);
 		return;
@@ -844,7 +864,8 @@ void InteriorSun::GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) cons
 
 bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
-	return renderThread && windows.shadowPhase && !windows.geometries.empty() && IsCurrentTarget() && windows.geometries.contains(pass->geometry);
+	return renderThread && windows.shadowPhase && !windows.failed && !windows.skippedCasters.empty() && IsCurrentTarget() &&
+	       windows.skippedCasters.contains(pass->geometry);
 }
 
 void InteriorSun::PostShadowMaps()
@@ -886,6 +907,10 @@ void InteriorSun::PostShadowMaps()
 					cascade.detectOpenings = false;
 					if (windows.panes.empty())
 						continue;
+					// Rasterize left the depth close to the detector, so close it with the authored panes alone.
+					Util::FullscreenPassScope scope(globals::d3d::context);
+					auto& pipeline = windows.pipeline;
+					windows.detector.CloseShadowDepth(cascade.openings, cascade.srv.get(), pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get());
 				}
 			}
 			if (preview && !cascade.detectOpenings)
@@ -901,11 +926,11 @@ void InteriorSun::OnSceneTransitionReset(bool)
 {
 	windows.preview.reset();
 	windows.cell = nullptr;
-	shaftSet.store(nullptr, std::memory_order_release);
 	windows.references.clear();
 	windows.detector.SetShell({});
 	windows.panes.clear();
 	windows.geometries.clear();
+	shaftSet.store(nullptr, std::memory_order_release);
 }
 
 void InteriorSun::ClearShaderCache()

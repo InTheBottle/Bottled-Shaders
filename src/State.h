@@ -478,6 +478,7 @@ public:
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
 		PlacedFire = 1 << 27,
+		HairNormalFlow = 1 << 28,  ///< Hair normal map holds the normal xy in RG and the flow xy in BA (HairSpecular)
 		SnowInactive = 1 << 29,
 	};
 
@@ -492,7 +493,8 @@ public:
 		THLand5HasDisplacement = 1 << 5,
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
-		TVMeshVariation = 1 << 10
+		TVMeshVariation = 1 << 10,
+		TerrainNoBlend = 1 << 11
 	};
 
 	bool inWorld = false;
@@ -565,8 +567,13 @@ public:
 		// Model-space height of the grass mesh being drawn, for root-to-tip canopy occlusion.
 		float GrassCanopyHeight;
 
+		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
+		// slices per element (ExtendedMaterials::PrepareHeightPyramids).
+		uint HeightPyramidSlices[4];
+
+		// Interior Sun window glow scale for the current lighting draw; 1 leaves emittance unchanged.
 		float MaterialEmissiveMultiplier = 1.0f;
-		float MaterialPadding[3]{};
+		float PerShaderPadding[3]{};
 
 		bool operator==(const PermutationCB& other) const
 		{
@@ -575,7 +582,9 @@ public:
 			       ExtraShaderDescriptor == other.ExtraShaderDescriptor &&
 			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor &&
 			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
-			       GrassCanopyHeight == other.GrassCanopyHeight && MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
+			       GrassCanopyHeight == other.GrassCanopyHeight &&
+			       std::equal(std::begin(HeightPyramidSlices), std::end(HeightPyramidSlices), std::begin(other.HeightPyramidSlices)) &&
+			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);

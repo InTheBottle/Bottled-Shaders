@@ -21,6 +21,7 @@ namespace Permutation
 	{
 		static const uint Glowmap = 2;
 		static const uint TreeAnim = 12;
+		static const uint MTLandLODBlend = 19;
 	}
 
 	namespace LightingFlags
@@ -100,6 +101,7 @@ namespace Permutation
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
 		static const uint PlacedFire = (1 << 27);
+		static const uint HairNormalFlow = (1 << 28);
 		static const uint SnowInactive = (1u << 29);
 	}
 
@@ -113,6 +115,7 @@ namespace Permutation
 		static const int THLand5HasDisplacement = (1 << 5);
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
+		static const int TerrainNoBlend = (1 << 11);  // the mesh opts out of Terrain Blending
 	}
 
 	cbuffer PerShader : register(b4)
@@ -127,8 +130,12 @@ namespace Permutation
 		uint RenderToUI;
 		float GrassCanopyHeight;  // Model-space height of the grass mesh being drawn
 
-		float MaterialEmissiveMultiplier;
-		float3 MaterialPadding;
+		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
+		// slices per component (ExtendedMaterials::HeightPyramidSlice).
+		uint4 HeightPyramidSlices;
+
+		float MaterialEmissiveMultiplier;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
+		float3 PerShaderPadding;
 	};
 
 }

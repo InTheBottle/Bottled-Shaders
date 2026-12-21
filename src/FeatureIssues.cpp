@@ -105,7 +105,15 @@ namespace FeatureIssues
 								   .userMessage = "Footstep Particles is now Particle Simulation. Your settings carry over; remove the old FootstepParticles files.",
 								   .removedInVersion = { 2, 0, 0 },
 								   .modifiedShaderDirectory = false,
-								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
+								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "RainRefraction", { .shortName = "RainRefraction",
+								.displayName = "Rain Refraction",
+								.rejectionReason = "Renamed to Real Rain",
+								.replacementFeature = "RealRain",
+								.userMessage = "Rain Refraction is now Real Rain and your settings carry over. Remove the old Rain Refraction files.",
+								.removedInVersion = { 2, 1, 0 },
+								.modifiedShaderDirectory = false,
+								.issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
 	};
 
 	const std::vector<FeatureIssueInfo>& GetFeatureIssues()

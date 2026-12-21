@@ -3,6 +3,7 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraFX.h"
 #include "Features/CapsuleShadows.h"
@@ -42,7 +43,7 @@
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/Rainbows.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
@@ -109,7 +110,7 @@ namespace globals
 		LightBleedFix lightBleedFix{};
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
-		RainRefraction rainRefraction{};
+		RealRain realRain{};
 		RadianceCascades radianceCascades{};
 		RadianceReflections radianceReflections{};
 		ScreenSpaceShadows screenSpaceShadows{};
@@ -162,6 +163,7 @@ namespace globals
 		LandscapeSeams landscapeSeams{};
 		SnowDeformation snowDeformation{};
 		SceneManager sceneManager{};
+		AtmosphericOptics atmosphericOptics{};
 
 		namespace llf
 		{

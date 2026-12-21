@@ -64,6 +64,12 @@ namespace
 	constexpr uint32_t FirstPersonRenderMode = 0x16;
 	constexpr std::string_view EmptyOverlayPath = "textures\\actors\\character\\overlays\\default.dds";
 
+	bool IsPbrMatoPixel(uint32_t a_descriptor)
+	{
+		using Flags = SIE::ShaderCache::LightingShaderFlags;
+		return (a_descriptor & static_cast<uint32_t>(Flags::PbrMato)) && (a_descriptor & static_cast<uint32_t>(Flags::ProjectedUV)) && !(a_descriptor & static_cast<uint32_t>(Flags::TruePbr));
+	}
+
 	bool IsFirstPersonPass()
 	{
 		auto* accumulator = *globals::game::currentAccumulator.get();
@@ -732,6 +738,8 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 
 	shells = std::min(shells, GetResolvableShells(values.Length, distance));
 
+	if (IsPbrMatoPixel(state->modifiedPixelDescriptor))
+		return;
 	auto* shaderCache = globals::shaderCache;
 	auto* vertexShader = shaderCache->GetVertexShader(*a_shader, state->modifiedVertexDescriptor | FurFlag);
 	auto* pixelShader = shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor | FurFlag);
@@ -776,6 +784,8 @@ void FurShells::BeginOverlayPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pas
 	if (modelSpaceNormals != static_cast<bool>(a_body.normalView))
 		return;
 
+	if (IsPbrMatoPixel(state->modifiedPixelDescriptor))
+		return;
 	auto* shaderCache = globals::shaderCache;
 	auto* vertexShader = shaderCache->GetVertexShader(*a_shader, state->modifiedVertexDescriptor | FurFlag);
 	auto* pixelShader = shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor | FurFlag);

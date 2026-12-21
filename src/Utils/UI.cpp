@@ -2483,7 +2483,7 @@ namespace Util
 			{ "ProceduralNightSky", "stars aurora" },
 			{ "RadianceCascades", "gi ao ambient occlusion global illumination indirect light bounce" },
 			{ "RadianceReflections", "ssr screen space reflections" },
-			{ "RainRefraction", "raindrops droplets" },
+			{ "RealRain", "raindrops droplets" },
 			{ "ReverseZ", "z-fighting depth precision flicker" },
 			{ "ScreenSpaceShadows", "contact shadows" },
 			{ "Skin", "face pores" },

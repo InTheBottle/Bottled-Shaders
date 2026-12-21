@@ -11,7 +11,6 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
-#include "EngineFixes/LODBlendRingFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "FeatureIssues.h"
 #include "Features/CSEditor.h"
@@ -20,14 +19,16 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/EyeShading.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/HDRDisplay.h"
+#include "Features/HairSpecular.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PostProcessing.h"
 #include "Features/PostProcessing/HistogramAutoExposure.h"
 #include "Features/ProceduralNightSky.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Skin.h"
@@ -152,13 +153,17 @@ void State::UpdateLightingShaderPermutation(RE::BSShader* a_shader, RE::BSRender
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
 	constexpr auto isEye = static_cast<uint32_t>(ExtraShaderDescriptors::IsEye);
-	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | isEye);
+	constexpr auto hairNormalFlow = static_cast<uint32_t>(ExtraShaderDescriptors::HairNormalFlow);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | isEye | hairNormalFlow);
 
 	if (IsEyePass(a_shader, a_pass))
 		permutationData.ExtraShaderDescriptor |= isEye;
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	if (HairSpecular::HasNormalFlow(a_pass->shaderProperty))
+		permutationData.ExtraShaderDescriptor |= hairNormalFlow;
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
@@ -321,9 +326,9 @@ void State::Draw(bool a_isCompute)
 			cloudShadows.SkyShaderHacks();
 		}
 
-		if (globals::features::rainRefraction.loaded) {
-			ZoneScopedN("RainRefraction::ParticleShaderHacks");
-			globals::features::rainRefraction.ParticleShaderHacks();
+		if (globals::features::realRain.loaded) {
+			ZoneScopedN("RealRain::ParticleShaderHacks");
+			globals::features::realRain.ParticleShaderHacks();
 		}
 
 		if (terrainHelper.loaded) {
@@ -349,10 +354,20 @@ void State::Draw(bool a_isCompute)
 
 		if (globals::features::softBody.loaded)
 			globals::features::softBody.PreDraw();
+		if (globals::features::extendedMaterials.loaded) {
+			ZoneScopedN("ExtendedMaterials::PrepareHeightPyramids");
+			globals::features::extendedMaterials.PrepareHeightPyramids(context);
+		}
 
 		if (permutationData != permutationDataPrevious) {
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
+		}
+
+		// Last, so the bake's target, viewport and shaders replace whatever the hooks above bound.
+		if (globals::features::extendedMaterials.loaded) {
+			if (globals::features::extendedMaterials.terrainVTBake.IsBaking())
+				globals::features::extendedMaterials.terrainVTBake.ShaderHacks();
 		}
 
 		if (currentShader && updateShader) {
@@ -601,7 +616,6 @@ void State::Reset()
 	}
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
-	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();
 
 	worldRenderedThisFrame = false;
@@ -815,6 +829,9 @@ void State::Load(bool a_allowReload)
 		}
 	}
 	json settings = defaultSettings;
+	// The locale captured at startup is not a saved user preference.
+	if (auto general = settings.find("General"); general != settings.end() && general->is_object())
+		general->erase("Language");
 
 	// Step 2: Read the user's config
 	json userSettings = json::object();
@@ -825,6 +842,25 @@ void State::Load(bool a_allowReload)
 		logger::info("No usable user config at: {}", userConfigFilePath.string());
 	}
 	MigrateRenamedFeatures(userSettings);
+
+	// Renamed features keep the settings and boot toggle saved under their former names
+	for (auto* feature : Feature::GetFeatureList()) {
+		const auto legacy = feature->GetLegacyNames();
+		if (!legacy.name.empty() && !userSettings.contains(feature->GetName())) {
+			if (const auto found = userSettings.find(legacy.name); found != userSettings.end()) {
+				logger::info("Moving {} settings to {}", legacy.name, feature->GetName());
+				userSettings[feature->GetName()] = std::move(*found);
+				userSettings.erase(legacy.name);
+			}
+		}
+		if (const auto boot = userSettings.find("Disable at Boot"); !legacy.shortName.empty() && boot != userSettings.end() && boot->is_object() &&
+																	!boot->contains(feature->GetShortName())) {
+			if (const auto found = boot->find(legacy.shortName); found != boot->end()) {
+				(*boot)[feature->GetShortName()] = *found;
+				boot->erase(legacy.shortName);
+			}
+		}
+	}
 
 	// Before the layering below, so a newly applied default pack's Baseline and boot toggles take effect this launch.
 	auto packBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
@@ -883,7 +919,7 @@ void State::Load(bool a_allowReload)
 		ClearDisabledFeatures();
 		for (auto& [featureName, featureStatus] : disabledFeaturesJson.items()) {
 			if (featureStatus.is_boolean()) {
-				disabledFeatures[featureName] = featureStatus.get<bool>();
+				disabledFeatures[Feature::CurrentShortName(featureName)] = featureStatus.get<bool>();
 			} else {
 				logger::warn("Invalid entry for feature '{}' in 'Disable at Boot', expected boolean.", featureName);
 			}
@@ -1172,7 +1208,7 @@ void State::LoadFromJson(nlohmann::json& settings)
 			// No saved language preference — auto-detect from system locale on first launch
 			auto* i18n = I18n::GetSingleton();
 			auto detected = i18n->DetectSystemLocale();
-			if (detected != "en" && detected != i18n->GetCurrentLocale()) {
+			if (detected != i18n->GetCurrentLocale()) {
 				i18n->SetLocale(detected);
 				logger::info("[I18n] Auto-detected system locale: '{}'", detected);
 			}
@@ -1195,7 +1231,7 @@ void State::LoadFromJson(nlohmann::json& settings)
 		favoriteFeatures.clear();
 		for (auto& [featureName, isFavorite] : settings["Favorites"].items()) {
 			if (isFavorite.is_boolean() && isFavorite.get<bool>())
-				favoriteFeatures[featureName] = true;
+				favoriteFeatures[Feature::CurrentShortName(featureName)] = true;
 		}
 	}
 
@@ -1660,11 +1696,13 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 										(uint32_t)SIE::ShaderCache::LightingShaderFlags::TruePbr |
 										(uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
 
+				// LandscapeSeams is a runtime branch in Lighting.hlsl: stripping it here leaves it in the uploaded descriptor.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::AmbientSpecular |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::ShadowDir |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::DefShadow |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::CharacterLight |
-									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow);
+									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow |
+									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
 
 				{
 					// Seams is a runtime branch on landscape; eyes keep the bit as EYE_SHADING.
@@ -1692,6 +1730,11 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 
 				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
+
+				// MTLandLODBlend draws as MTLand: LOD terrain carries the real landscape layers (Extended
+				// Materials LodTerrain), so loaded terrain no longer fades to the LOD diffuse.
+				if (SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor) == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
+					a_pixelDescriptor = (a_pixelDescriptor & ~(0x3Fu << 24)) | ((uint32_t)SIE::ShaderCache::LightingShaderTechniques::MTLand << 24);
 
 				if (deferred->deferredPass || a_forceDeferred)
 					a_pixelDescriptor |= (uint32_t)SIE::ShaderCache::LightingShaderFlags::Deferred;

@@ -4,9 +4,9 @@
 #include "EngineFixes/CullPoolExhaustionFix.h"
 #include "EngineFixes/EffectShaderNoDecalsFix.h"
 #include "EngineFixes/EmptyOverlayCullFix.h"
-#include "EngineFixes/LODBlendRingFix.h"
 #include "EngineFixes/LightListSearchFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
+#include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "EngineFixes/ShadowCasterFlagFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
@@ -22,6 +22,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 	static EmptyOverlayCullFix emptyOverlayCullFix;
 	static LightListSearchFix lightListSearchFix;
 	static RegionLightEmittanceFix regionLightEmittanceFix;
+	static ShadowCascadeCacheFix shadowCascadeCacheFix;
 	static ShadowCasterFlagFix shadowCasterFlagFix;
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
@@ -34,9 +35,9 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&cullPoolExhaustionFix,
 		&effectShaderNoDecalsFix,
 		&emptyOverlayCullFix,
-		&LODBlendRingFix::GetInstance(),
 		&lightListSearchFix,
 		&regionLightEmittanceFix,
+		&shadowCascadeCacheFix,
 		&shadowCasterFlagFix,
 		&shadowmapCascadeCullingFix,
 		&shadowmapRasterizerFix,

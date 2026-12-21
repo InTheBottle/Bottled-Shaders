@@ -15,8 +15,10 @@ namespace SceneSettingsPolicy
 		{ "TerrainVariation" },
 		{ "ImageBasedLighting", "DisableInWorldMap" },
 		{ "ImageBasedLighting", "DisableInLoadingScreen" },
+		// Scene presets tune one interior through the Interior* intensities, which multiply these
 		{ "InteriorSun", "GlobalDirectionalIntensity" },
 		{ "InteriorSun", "GlobalVolumetricIntensity" },
+		{ "LinearLighting", "enableACEScg" },
 		{ "PhysicalSky", "enableAllExteriorCells" },
 		{ "PhysicalSky", "forceEnableAllInteriorCells" },
 		{ "PhysicalSky", "fallbackZBottom" },
@@ -56,6 +58,8 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSky", "cloudMap", "procedural", "parameters", "modelingGain", "noise" },
 		{ "PhysicalSky", "cloudMap", "procedural", "parameters", "modelingGain", "exponent" },
 		{ "PhysicalSky", "cloudMap", "procedural", "parameters", "heightVariation", "noise" },
+		// Feature switch, never a look
+		{ "SkySync", "Enabled" },
 		// Debug visualisation, never a look
 		{ "LightLimitFix", "EnableLightsVisualisation" },
 		{ "LightLimitFix", "LightsVisualisationMode" },
@@ -99,11 +103,17 @@ namespace SceneSettingsPolicy
 		{ "PostProcessing" },
 		{ "RadianceCascades" },
 		{ "ScreenSpaceShadows" },
-		// Sky north only: the rest of Sky Sync (sun path, moon light, shadow fades) stays global.
+		// Sky north everywhere; the rest of Sky Sync is in kInteriorFeatureWhitelist.
 		{ "SkySync", "OverrideSkyNorth" },
 		{ "SkySync", "SkyNorthAngle" },
 		{ "SnowCover" },
 		{ "SubsurfaceScattering" },
+	};
+
+	/// Interior and location scenes may set these, but a location's value applies only while the player is indoors.
+	inline const std::vector<SettingPolicyPath> kInteriorFeatureWhitelist = {
+		// Indoors the sun path only steers Interior Sun; outdoors a per-location path would jump the sun.
+		{ "SkySync" },
 	};
 
 	inline const std::vector<SettingPolicyPath> kTimeOfDayFeatureWhitelist = {
@@ -114,6 +124,8 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
 		{ "ProceduralSun" },
+		// Rain visibility wants more by day than at night, and rain rate and gusts differ by weather
+		{ "RealRain" },
 		{ "RadianceCascades" },
 		{ "ScreenSpaceShadows" },
 		{ "Skylighting" },

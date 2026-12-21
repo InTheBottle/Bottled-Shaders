@@ -32,7 +32,7 @@
 #include "Features/ParticleSim.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RenderDoc.h"
@@ -192,17 +192,33 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 	auto state = globals::state;
 	auto shaderCache = globals::shaderCache;
 
-	// Landscape Seams: drop the seams bit while the terrain shader is compiling or failed.
-	constexpr auto landscapeSeamsFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
-	if (shader->shaderType.get() == RE::BSShader::Type::Lighting && (pixelDescriptor & landscapeSeamsFlag) != 0) {
-		auto probeVertexDescriptor = vertexDescriptor;
-		auto probePixelDescriptor = pixelDescriptor;
-		state->ModifyShaderLookup(*shader, probeVertexDescriptor, probePixelDescriptor);
-		if (!globals::features::landscapeSeams.IsRenderable() ||
-			shaderCache->GetVertexShader(*shader, probeVertexDescriptor) == nullptr ||
-			shaderCache->GetPixelShader(*shader, probePixelDescriptor) == nullptr) {
-			vertexDescriptor &= ~landscapeSeamsFlag;
-			pixelDescriptor &= ~landscapeSeamsFlag;
+	const auto type = shader->shaderType.get();
+	if (type == RE::BSShader::Type::Lighting) {
+		constexpr auto pbrMato = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::PbrMato);
+		constexpr auto landscapeSeams = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
+		if (pixelDescriptor & pbrMato) {
+			vertexDescriptor &= ~static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred);
+			// Cached hybrid shaders can outlive the replacement toggle. Vanilla needs the base descriptor.
+			if (!shaderCache->IsEnabled() || !state->ShaderEnabled(type))
+				pixelDescriptor &= ~pbrMato;
+		}
+
+		if ((pixelDescriptor & landscapeSeams) && !globals::features::landscapeSeams.IsRenderable()) {
+			vertexDescriptor &= ~landscapeSeams;
+			pixelDescriptor &= ~landscapeSeams;
+		}
+
+		// Vanilla has no shader for either flag. Drop them if the terrain or hybrid shader is unavailable.
+		constexpr auto optionalLightingFlags = landscapeSeams | pbrMato;
+		if (pixelDescriptor & optionalLightingFlags) {
+			auto probeVertexDescriptor = vertexDescriptor;
+			auto probePixelDescriptor = pixelDescriptor;
+			state->ModifyShaderLookup(*shader, probeVertexDescriptor, probePixelDescriptor);
+			if (shaderCache->GetVertexShader(*shader, probeVertexDescriptor) == nullptr ||
+				shaderCache->GetPixelShader(*shader, probePixelDescriptor) == nullptr) {
+				vertexDescriptor &= ~landscapeSeams;
+				pixelDescriptor &= ~optionalLightingFlags;
+			}
 		}
 	}
 
@@ -243,7 +259,6 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	bool shaderFound = func(shader, vertexDescriptor, pixelDescriptor, skipPixelShader);
 
-	const auto type = shader->shaderType.get();
 	if (!shaderFound && shaderCache->IsEnabled() && type > 0 && type < RE::BSShader::Type::Total &&
 		state->enabledClasses[type - 1] && type != RE::BSShader::Type::Effect) {
 		RE::BSGraphics::VertexShader* vertexShader = shaderCache->GetVertexShader(*shader, state->modifiedVertexDescriptor);
@@ -467,6 +482,7 @@ namespace WeatherExtensions
 			if (globals::features::volumetricLighting.loaded)
 				globals::features::volumetricLighting.ApplyGodRaySettings();
 			globals::features::volumetricLighting.FinishSkyUpdate(sky);
+			globals::features::interiorSun.OnSkyUpdateColors();
 			if (globals::features::extendedHorizon.loaded)
 				globals::features::extendedHorizon.OnSkyUpdate();
 		}
@@ -637,8 +653,23 @@ namespace PostProcessingExtensions
 				cube->compositeOffsetVector = savedComposite;
 				cube->frameVelocityVector = savedFrameVelocity;
 			}
-			if (globals::features::rainRefraction.loaded)
-				globals::features::rainRefraction.ModifyParticle();
+			if (globals::features::realRain.loaded)
+				globals::features::realRain.ModifyParticle(Pass);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct BSParticleShader_RestoreGeometry
+	{
+		static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
+		{
+			// Before the engine restores its state, while the rain draw's targets and occlusion map are still bound
+			if (globals::features::realRain.loaded) {
+				globals::features::realRain.DrawDropCopies();
+				globals::features::realRain.DrawRainLayers();
+				globals::features::realRain.RestoreParticleResources();
+			}
+			func(This, Pass, RenderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1588,6 +1619,7 @@ namespace Hooks
 		stl::write_thunk_call<GrassExtensions::BSGrassShaderProperty_ctor>(REL::RelocationID(15214, 15383).address() + Util::VersionedRelocation::Select(0x45B, 0x4F5, 0x4FD));
 		stl::write_vfunc<0x6, GrassExtensions::BSGrassShader_SetupGeometry>(RE::VTABLE_BSGrassShader[0]);
 		stl::write_vfunc<0x6, PostProcessingExtensions::BSParticleShader_SetupGeometry>(RE::VTABLE_BSParticleShader[0]);
+		stl::write_vfunc<0x7, PostProcessingExtensions::BSParticleShader_RestoreGeometry>(RE::VTABLE_BSParticleShader[0]);
 
 		logger::info("Installing post-processing hooks");
 		stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674).address() + REL::Relocate(0x1EA, 0x178));

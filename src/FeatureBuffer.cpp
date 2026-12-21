@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "Features/AtmosphericOptics.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
@@ -22,7 +23,7 @@
 #include "Features/ProceduralNightSky.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/Skin.h"
 #include "Features/SnowCover.h"
 #include "Features/SoftBody.h"
@@ -109,7 +110,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::volumetricLighting.GetCommonBufferData(),
 		globals::features::extendedHorizon.GetCommonBufferData(),
 		globals::features::hairBacklighting.settings,
-		globals::features::rainRefraction.GetCommonBufferData(),
+		globals::features::realRain.GetCommonBufferData(),
 		globals::features::nightEye.GetCommonBufferData(),
 		globals::features::proceduralNightSky.GetCommonBufferData(),
 		fireColor,
@@ -121,5 +122,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::waterEffects.GetCommonBufferData(),
 		globals::features::radianceCascades.GetCommonBufferData(),
 		globals::features::softBody.GetCommonBufferData(),
-		globals::features::proceduralSun.GetCommonBufferData());
+		globals::features::proceduralSun.GetCommonBufferData(),
+		globals::features::atmosphericOptics.GetCommonBufferData());
 }
