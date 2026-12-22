@@ -704,7 +704,8 @@ float4 ShadePixel(PS_INPUT input)
 	                   (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
 	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
 	float softness = saturate((sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));
-	float proximity = smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
+	// Smoke already fades near the camera in the vertex shader (SmokeNearFade).
+	float proximity = input.Type == ParticleSim::TypeFireSmoke ? 1.0 : smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
 	float coverage = saturate(sheet.a * window * softness * proximity);
 	float alpha = saturate(coverage * input.Color.a);
 	if (alpha <= 0.002)

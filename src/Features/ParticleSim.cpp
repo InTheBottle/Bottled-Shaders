@@ -202,9 +202,10 @@ namespace
 	constexpr size_t kMaxLoadedCloudRefs = 65536;
 	constexpr uint32_t kMaxSettlingFrames = 120;
 	constexpr float kSmokePuffsPerSecond = 1.6f;
+	constexpr float kSmokeDriftSpread = 0.3f;
 	constexpr float kSmokeCeilingReach = 3000.0f;
 	constexpr float kSmokeMaxRadius = 320.0f;
-	constexpr float kSmokeMinOpacity = 0.01f;
+	constexpr float kSmokeMinOpacity = 0.004f;
 	constexpr float kSmokeHoodGap = 60.0f;
 	constexpr float kSmokeCeilingRecheck = 0.4f;
 	constexpr float kEmberSourcesPerSecond = 2.5f;
@@ -264,6 +265,8 @@ namespace
 	} };
 	// Top and height in v of the six cloud strips stacked in skyrimcloudsheet01.dds, matching CloudShape01-06's UVs.
 	constexpr std::array<std::array<float, 2>, 6> kCloudBands{ { { 0.009f, 0.152f }, { 0.210f, 0.117f }, { 0.357f, 0.136f }, { 0.539f, 0.103f }, { 0.688f, 0.106f }, { 0.834f, 0.166f } } };
+	// Bands for smoke, which rolls freely: the third band has a flat base that would show as a straight cut.
+	constexpr std::array<size_t, 5> kSmokeBands{ 0, 1, 3, 4, 5 };
 
 	int32_t ClassifyCloudModel(const char* a_model)
 	{
@@ -2944,15 +2947,15 @@ void ParticleSim::UnhideAllFireSmoke()
 	smokeHiddenRefs.clear();
 }
 
-bool ParticleSim::IsEmberFireBase(RE::TESBoundObject* a_base)
+float ParticleSim::GetEmberFireRadius(RE::TESBoundObject* a_base)
 {
 	if (!emberFireModelsLoaded || !Util::IsPlacedFireCandidate(a_base))
-		return false;
+		return 0.0f;
 	auto known = emberFireBases.find(a_base->GetFormID());
 	if (known == emberFireBases.end()) {
 		const auto* model = a_base->As<RE::TESModel>();
-		const bool fire = model && model->GetModel() && emberFireModels.contains(SnowCover::GetFireModelKey(model->GetModel()));
-		known = emberFireBases.emplace(a_base->GetFormID(), fire).first;
+		const auto listed = model && model->GetModel() ? emberFireModels.find(SnowCover::GetFireModelKey(model->GetModel())) : emberFireModels.end();
+		known = emberFireBases.emplace(a_base->GetFormID(), listed != emberFireModels.end() ? listed->second : 0.0f).first;
 	}
 	return known->second;
 }
@@ -2987,6 +2990,7 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 	{
 		float distance;
 		RE::NiPoint4 source;
+		RE::NiPoint4 smoke;
 		RE::NiAVObject* root;
 		RE::FormID id;
 	};
@@ -2998,7 +3002,8 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 			return RE::BSContainer::ForEachResult::kStop;
 		if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
 			return RE::BSContainer::ForEachResult::kContinue;
-		auto* root = IsEmberFireBase(a_ref->GetBaseObject()) ? a_ref->Get3D() : nullptr;
+		const float modelRadius = GetEmberFireRadius(a_ref->GetBaseObject());
+		auto* root = modelRadius > 0.0f ? a_ref->Get3D() : nullptr;
 		if (!root)
 			return RE::BSContainer::ForEachResult::kContinue;
 
@@ -3016,7 +3021,16 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 		}
 		const RE::NiPoint3 position{ (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, std::max(lo.z, origin.z) };
 		const RE::NiPoint4 source{ position.x, position.y, position.z, std::clamp(0.25f * std::max(hi.x - lo.x, hi.y - lo.y), 6.0f, 120.0f) };
-		candidates.push_back({ position.GetDistance(a_cameraPosition), source, root, a_ref->GetFormID() });
+		// Drifting sparks and glow cards inflate the live bounds, so smoke centres on the tightest flame shapes and is no wider than the listed model.
+		float centerX = 0.0f, centerY = 0.0f, totalWeight = 0.0f;
+		for (const auto& flame : flames) {
+			const float weight = 1.0f / (flame.radius * flame.radius);
+			centerX += flame.center.x * weight;
+			centerY += flame.center.y * weight;
+			totalWeight += weight;
+		}
+		const RE::NiPoint4 smoke{ centerX / totalWeight, centerY / totalWeight, position.z, std::min(source.w, std::max(0.5f * modelRadius * a_ref->GetScale(), 6.0f)) };
+		candidates.push_back({ position.GetDistance(a_cameraPosition), source, smoke, root, a_ref->GetFormID() });
 		return RE::BSContainer::ForEachResult::kContinue;
 	});
 
@@ -3041,7 +3055,7 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 				smokeAcceptDistance = priority;
 				break;
 			}
-			merge(smokeSources, candidate->source);
+			merge(smokeSources, candidate->smoke);
 			SetFireSmokeHidden(candidate->root, true);
 			smokeHiddenRefs.insert(candidate->id);
 			smoked.insert(candidate->id);
@@ -3214,7 +3228,7 @@ void ParticleSim::HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_cl
 			return true;
 		if (a_clouds && !TrackCloudRef(ref))
 			return false;
-		if (!smokeActive || ref->IsDisabled() || ref->IsDeleted() || !IsEmberFireBase(ref->GetBaseObject()))
+		if (!smokeActive || ref->IsDisabled() || ref->IsDeleted() || GetEmberFireRadius(ref->GetBaseObject()) <= 0.0f)
 			return true;
 		auto* root = ref->Get3D();
 		if (!root)
@@ -3483,17 +3497,21 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		sprite.Position.x += a_puff.velocity.x * a_deltaTime;
 		sprite.Position.y += a_puff.velocity.y * a_deltaTime;
 		sprite.Position.z = std::min(sprite.Position.z + a_puff.velocity.z * a_deltaTime, limitZ);
+		// A plume widens in proportion to the distance it rises; wind mostly carries it along.
+		const float carriedSpeed = std::hypot(a_puff.velocity.x, a_puff.velocity.y);
+		const float travelled = (a_puff.velocity.z + carriedSpeed * (pooled ? 1.0f : kSmokeDriftSpread)) * a_deltaTime;
 		const float roomRadius = roofed ? std::clamp((a_puff.ceilingZ - a_puff.baseZ) * 0.8f, 15.0f, kSmokeMaxRadius) : kSmokeMaxRadius;
 		if (a_puff.radius < roomRadius)
-			a_puff.radius = std::min(a_puff.radius + a_puff.growth * a_deltaTime, roomRadius);
+			a_puff.radius = std::min(a_puff.radius + a_puff.entrainment * travelled, roomRadius);
 		const float radius = a_puff.radius;
 		sprite.HalfWidth = radius;
 		sprite.HalfHeight = radius;
 		sprite.HalfDepth = radius;
 		sprite.Softness = radius * 0.4f;
 		const float life = a_puff.age / a_puff.lifetime;
-		const float thinning = std::sqrt(a_puff.startRadius / std::max(radius, a_puff.startRadius));
-		sprite.Opacity = a_puff.opacity * thinning * smoothstep(0.0f, 0.12f, life) * (1.0f - smoothstep(0.4f, 1.0f, life)) * settings.FireSmoke;
+		// Overlap along the column grows with the radius, so anything slower than 1/radius would thicken the smoke as it rises; 5/3 is the plume dilution law.
+		const float thinning = std::pow(a_puff.startRadius / std::max(radius, a_puff.startRadius), 5.0f / 3.0f);
+		sprite.Opacity = a_puff.opacity * thinning * smoothstep(0.0f, 0.6f, a_puff.age) * (1.0f - smoothstep(0.4f, 1.0f, life)) * settings.FireSmoke;
 		return false;
 	});
 
@@ -3502,34 +3520,23 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		return;
 	}
 	auto sizeOf = [](const RE::NiPoint4& a_source) { return std::clamp(a_source.w / 30.0f, 0.2f, 1.5f); };
-	float totalSize = 0.0f;
-	for (const auto& source : smokeSources)
-		totalSize += sizeOf(source);
-	smokeBudget = std::min(smokeBudget + kSmokePuffsPerSecond * std::min(totalSize, 16.0f) * (raining ? 1.4f : 1.0f) * a_deltaTime, 8.0f);
+	smokeBudget = std::min(smokeBudget + kSmokePuffsPerSecond * static_cast<float>(smokeSources.size()) * (raining ? 1.4f : 1.0f) * a_deltaTime, 8.0f);
 	while (smokeBudget >= 1.0f && smokePuffs.size() < kMaxSmokePuffs) {
 		smokeBudget -= 1.0f;
-		float pick = random() * totalSize;
-		const RE::NiPoint4* chosen = &smokeSources.back();
-		for (const auto& source : smokeSources) {
-			pick -= sizeOf(source);
-			if (pick <= 0.0f) {
-				chosen = &source;
-				break;
-			}
-		}
-		const auto& source = *chosen;
+		// Fires take turns, so each column gets evenly spaced puffs.
+		const auto& source = smokeSources[smokeNextSource++ % smokeSources.size()];
 		const float size = sizeOf(source);
 		SmokePuff puff;
 		auto& sprite = puff.sprite;
-		const auto& band = kCloudBands[std::min(static_cast<size_t>(random() * 6.0f), kCloudBands.size() - 1)];
-		puff.radius = std::clamp(source.w * 0.8f, 8.0f, 60.0f);
+		const auto& band = kCloudBands[kSmokeBands[std::min(static_cast<size_t>(random() * static_cast<float>(kSmokeBands.size())), kSmokeBands.size() - 1)]];
+		puff.radius = std::clamp(source.w * 0.8f, 6.0f, 96.0f);
 		puff.startRadius = puff.radius;
-		puff.growth = (16.0f + 14.0f * random()) * size;
+		puff.entrainment = 0.16f + 0.08f * random();
 		puff.lifetime = (6.0f + 9.0f * std::min(size, 1.0f)) * (0.8f + 0.4f * random());
-		puff.opacity = (0.18f + 0.09f * random()) * std::min(0.5f + size, 1.0f);
+		puff.opacity = (0.28f + 0.12f * random()) * std::min(0.5f + size, 1.0f);
 		puff.baseZ = source.z;
 		puff.velocity = { (random() - 0.5f) * 12.0f, (random() - 0.5f) * 12.0f, (40.0f + 30.0f * random()) * (0.6f + 0.4f * size) };
-		sprite.Position = { source.x + (random() - 0.5f) * source.w * 0.6f, source.y + (random() - 0.5f) * source.w * 0.6f, source.z + source.w * 1.5f + 30.0f };
+		sprite.Position = { source.x + (random() - 0.5f) * source.w * 0.6f, source.y + (random() - 0.5f) * source.w * 0.6f, source.z + source.w * 2.0f + 10.0f };
 		sprite.Kind = 2;
 		puff.originX = source.x;
 		puff.originY = source.y;
@@ -3541,7 +3548,7 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		sprite.BandTop = band[0];
 		sprite.BandHeight = band[1];
 		sprite.UStart = random();
-		sprite.UWidth = 0.45f + 0.3f * random();
+		sprite.UWidth = band[1] * cloudSheetAspect;
 		sprite.Seed = random();
 		sprite.Softness = puff.radius * 0.4f;
 		sprite.Shade = 0.42f + 0.14f * random();
