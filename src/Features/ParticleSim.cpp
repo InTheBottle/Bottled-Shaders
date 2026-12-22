@@ -2916,18 +2916,15 @@ void ParticleSim::SetFireSmokeHidden(RE::NiAVObject* a_object, bool a_hidden)
 	if (!a_object)
 		return;
 	if (auto* geometry = a_object->AsGeometry()) {
-		auto* property = geometry->GetGeometryRuntimeData().shaderProperty.get();
-		if (!property || property->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
+		// Smoke = an effect particle system blended over the scene; flames and sparks blend additively or premultiplied.
+		if (!geometry->AsParticlesGeom())
 			return;
-		const auto* material = static_cast<RE::BSEffectShaderMaterial*>(property->material);
-		auto mentionsSmoke = [](const char* a_text) {
-			if (!a_text)
-				return false;
-			std::string lower{ a_text };
-			std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char a_char) { return static_cast<char>(std::tolower(a_char)); });
-			return lower.find("smoke") != std::string::npos;
-		};
-		if ((mentionsSmoke(geometry->name.c_str()) || (material && mentionsSmoke(material->sourceTexturePath.c_str()))) && geometry->GetAppCulled() != a_hidden)
+		const auto& data = geometry->GetGeometryRuntimeData();
+		auto* property = data.shaderProperty.get();
+		auto* alpha = data.alphaProperty.get();
+		if (!property || !alpha || property->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get() || property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kPremultAlpha))
+			return;
+		if (alpha->GetAlphaBlending() && alpha->GetDestBlendMode() == RE::NiAlphaProperty::AlphaFunction::kInvSrcAlpha && geometry->GetAppCulled() != a_hidden)
 			geometry->SetAppCulled(a_hidden);
 		return;
 	}

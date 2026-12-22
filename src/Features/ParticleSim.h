@@ -578,7 +578,7 @@ private:
 	bool smokeActive = false;
 	/** @brief Rises, spreads and drifts smoke puffs from the fires ScanEmberFires found outdoors. */
 	void UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
-	/** @brief Shows or hides a fire's own smoke particle systems, which the smoke puffs replace. */
+	/** @brief Shows or hides a fire's own smoke (its alpha-blended BSEffect particle systems), which the smoke puffs replace. */
 	static void SetFireSmokeHidden(RE::NiAVObject* a_object, bool a_hidden);
 	void UnhideAllFireSmoke();
 	/** @brief Finds enabled placed refs near the player whose model is on the Snow Cover fire list; each source sits at the bottom of its additive flame shapes, not below the ref origin, w = flame spread. */
