@@ -714,7 +714,13 @@ float4 ShadePixel(PS_INPUT input)
 
 	float3 positionWS = input.WorldPosition;
 	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(sheet.rgb)) * input.Color.rgb;
-	return Finish(input, albedo * CloudLighting(positionWS, normalize(positionWS), sheet.a * window), 0.0, alpha, coverage);
+	float3 lighting = CloudLighting(positionWS, normalize(positionWS), sheet.a * window);
+#	if defined(PHYSICAL_SKY)
+	// Mountain clouds stand in for sky statics, so they keep Physical Sky's brightness for them.
+	if (input.Type == ParticleSim::TypeCloud && SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics)
+		lighting *= SharedData::physSkyData.skyStaticsBrightness;
+#	endif
+	return Finish(input, albedo * lighting, 0.0, alpha, coverage);
 }
 #else
 float4 ShadePixel(PS_INPUT input)
