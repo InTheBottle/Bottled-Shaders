@@ -591,12 +591,12 @@ Texture2D<float4> TexSkyTail : register(t66);
 #	ifndef PS_PREPASS_RSRCS
 #		if defined(PSHADER)
 	Texture2D<float4> TexLightningChannels : register(t54);
-	TextureCube<float4> TexLightningReflection : register(t24);
+	TextureCube<float4> TexLightningReflection : register(t109);
 #		else
 	Texture2D<float4> TexLightningChannels : register(t113);
 	TextureCube<float4> TexLightningReflection : register(t109);
 #		endif
-	// Volumetric cloud main-view result and shadow volume. Pixel shaders use t110-t112 to avoid feature texture conflicts.
+	// Volumetric cloud main-view result and shadow volume. Pixel shaders leave t24, t27 and t28 to Extended Materials.
 #		if defined(PS_DEFERRED_RSRCS)
 	Texture2D<float> TexVolTr : register(t22);
 	Texture2D<float4> TexVolLum : register(t23);
@@ -607,8 +607,8 @@ Texture2D<float4> TexSkyTail : register(t66);
 	Texture2D<float> TexVolTr : register(t100);
 	Texture2D<float4> TexVolLum : register(t101);
 	Texture3D<float> TexShadowVolume : register(t34);
-	TextureCube<float> TexVolCubeTr : register(t27);
-	TextureCube<float4> TexVolCubeLum : register(t28);
+	TextureCube<float> TexVolCubeTr : register(t114);
+	TextureCube<float4> TexVolCubeLum : register(t115);
 #			else
 	Texture2D<float> TexVolTr : register(t110);
 	Texture2D<float4> TexVolLum : register(t111);

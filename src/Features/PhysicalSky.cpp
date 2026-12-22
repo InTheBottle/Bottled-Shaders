@@ -2304,7 +2304,7 @@ void PhysicalSky::ReflectionsPrepass()
 		auto* phaseSrv = texDiskPhaseLut->srv.get();
 		globals::d3d::context->PSSetShaderResources(57, 1, &phaseSrv);
 		auto* lightningReflection = texLightningCubeLum ? texLightningCubeLum->srv.get() : nullptr;
-		globals::d3d::context->PSSetShaderResources(24, 1, &lightningReflection);
+		globals::d3d::context->PSSetShaderResources(109, 1, &lightningReflection);
 		std::array srvs = { texTrLut->srv.get(), texSvLut->srv.get(), texApLut->srv.get() };
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());
 		ID3D11ShaderResourceView* shadowSrv = texShadowVolume ? texShadowVolume->srv.get() : nullptr;
@@ -2313,7 +2313,7 @@ void PhysicalSky::ReflectionsPrepass()
 		globals::d3d::context->PSSetShaderResources(69, 1, &shadowMeanSrv);
 		if (texVolCubeTr && texVolCubeLum) {
 			std::array<ID3D11ShaderResourceView*, 2> volCubeSrvs = { texVolCubeTr->srv.get(), texVolCubeLum->srv.get() };
-			globals::d3d::context->PSSetShaderResources(27, (uint)volCubeSrvs.size(), volCubeSrvs.data());
+			globals::d3d::context->PSSetShaderResources(114, (uint)volCubeSrvs.size(), volCubeSrvs.data());
 			auto* cubeDepth = texVolCubeAux ? texVolCubeAux->srv.get() : nullptr;
 			globals::d3d::context->PSSetShaderResources(67, 1, &cubeDepth);
 		}
@@ -2464,14 +2464,14 @@ void PhysicalSky::Prepass()
 		auto* channels = texLightningChannels ? texLightningChannels->srv.get() : nullptr;
 		auto* reflection = texLightningCubeLum ? texLightningCubeLum->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(54, 1, &channels);
-		globals::d3d::context->PSSetShaderResources(24, 1, &reflection);
+		globals::d3d::context->PSSetShaderResources(109, 1, &reflection);
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());
 		auto* skyTailSrv = texSkyTail ? texSkyTail->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(66, 1, &skyTailSrv);
 		auto* shadowMeanSrv = texCloudShadowMean ? texCloudShadowMean->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(69, 1, &shadowMeanSrv);
 
-		// Bind volumetric cloud results and shadow volume for pixel shaders. Use t110-t112 to avoid feature texture conflicts.
+		// Bind volumetric cloud results and shadow volume for pixel shaders.
 		// RenderVolumetricClouds already bound the reconstructed/composited result.
 		// Do not replace it with the NDF-only trace before the sky is drawn.
 		if (texVolTr && texVolLum && (!renderVolumetricClouds || globals::features::viewAtmosphere.CompositeEnabled())) {
@@ -2482,7 +2482,7 @@ void PhysicalSky::Prepass()
 		}
 		if (texVolCubeTr && texVolCubeLum) {
 			std::array<ID3D11ShaderResourceView*, 2> volCubeSrvs = { texVolCubeTr->srv.get(), texVolCubeLum->srv.get() };
-			globals::d3d::context->PSSetShaderResources(27, (uint)volCubeSrvs.size(), volCubeSrvs.data());
+			globals::d3d::context->PSSetShaderResources(114, (uint)volCubeSrvs.size(), volCubeSrvs.data());
 			auto* cubeDepth = texVolCubeAux ? texVolCubeAux->srv.get() : nullptr;
 			globals::d3d::context->PSSetShaderResources(67, 1, &cubeDepth);
 		}

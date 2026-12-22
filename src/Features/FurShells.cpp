@@ -54,7 +54,8 @@ namespace
 	constexpr uint32_t ShellTextureSlot = 122;
 	constexpr uint32_t NormalTextureSlot = 122;
 	constexpr uint32_t DepthTextureSlot = 123;
-	constexpr uint32_t PerPassSlot = 13;
+	constexpr uint32_t PerPassVertexSlot = 13;
+	constexpr uint32_t PerPassPixelSlot = 9;
 	constexpr uint32_t ResolvesPerFrame = 16;
 	constexpr uint32_t DepthCopyIdleReleaseFrames = 600;
 	constexpr size_t MaxEntries = 8192;
@@ -828,8 +829,8 @@ void FurShells::BindPass(const PerPass& a_perPass, ID3D11ShaderResourceView* a_s
 	}
 
 	ID3D11Buffer* buffer = perPassCB->CB();
-	context->VSSetConstantBuffers(PerPassSlot, 1, &buffer);
-	context->PSSetConstantBuffers(PerPassSlot, 1, &buffer);
+	context->VSSetConstantBuffers(PerPassVertexSlot, 1, &buffer);
+	context->PSSetConstantBuffers(PerPassPixelSlot, 1, &buffer);
 	context->PSSetShaderResources(ShellTextureSlot, 1, &a_shellView);
 	if (a_normalView)
 		context->VSSetShaderResources(NormalTextureSlot, 1, &a_normalView);

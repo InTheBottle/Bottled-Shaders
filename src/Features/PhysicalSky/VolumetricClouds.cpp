@@ -1679,10 +1679,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		ID3D11ShaderResourceView* nullTemporalSrvs[6] = {};
 		ID3D11ShaderResourceView* nullOutputs[2] = {};
 		context->PSSetShaderResources(100, 2, nullOutputs);
-		context->PSSetShaderResources(27, 2, nullOutputs);
+		context->PSSetShaderResources(114, 2, nullOutputs);
 		context->PSSetShaderResources(56, 1, nullOutputs);
 		context->PSSetShaderResources(54, 1, nullOutputs);
-		context->PSSetShaderResources(24, 1, nullOutputs);
+		context->PSSetShaderResources(109, 1, nullOutputs);
 		texVolCubeTr.swap(texVolCubeHistoryTr);
 		const auto voxelRect = voxelCloudManager.ScreenRect(cloudData.bottomZ, lowW, lowH);
 		const bool voxelVisible = !voxelRect.Empty() && !state->isMapMenuOpen;
@@ -2042,7 +2042,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		auto* channels = texLightningChannels->srv.get();
 		auto* reflection = texLightningCubeLum->srv.get();
 		context->PSSetShaderResources(54, 1, &channels);
-		context->PSSetShaderResources(24, 1, &reflection);
+		context->PSSetShaderResources(109, 1, &reflection);
 	}
 }
 

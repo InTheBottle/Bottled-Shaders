@@ -1197,8 +1197,13 @@ PS_OUTPUT main(PS_INPUT input)
 		const bool applyFog = true;
 #	endif
 #	if !defined(MOTIONVECTORS_NORMALS)
+		float fogFactor = 0;
+#		if defined(EXP_HEIGHT_FOG)
+		float vanillaFogFactor = 0;
+		float expFogFactor = 0;
+#		endif
 		if (applyFog) {
-			float fogFactor = input.FogParam.w;
+			fogFactor = input.FogParam.w;
 			float3 fogColor = input.FogParam.xyz;
 #		if defined(IBL)
 			if (SharedData::iblSettings.EnableIBL) {
@@ -1206,9 +1211,8 @@ PS_OUTPUT main(PS_INPUT input)
 			}
 #		endif
 #		if defined(EXP_HEIGHT_FOG)
-			float vanillaFogFactor = fogFactor;
+			vanillaFogFactor = fogFactor;
 			float3 vanillaFogColor = fogColor;
-			float expFogFactor = 0;
 			if (SharedData::exponentialHeightFogSettings.enabled) {
 				const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 				float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFogInternal(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, fogColor, true, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1), !inReflection);
