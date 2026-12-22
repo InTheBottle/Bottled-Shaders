@@ -698,7 +698,10 @@ float4 ShadePixel(PS_INPUT input)
 
 	float4 sheet = CloudSheet.Sample(CloudSampler, input.TexCoord);
 	float2 edge = abs(input.SphereCoord);
-	float window = (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
+	// Smoke puffs are rolled at random, so they fade in a circle, as SmokeTransmittance does; mountain clouds are upright strips.
+	float window = input.Type == ParticleSim::TypeFireSmoke ?
+	                   1.0 - smoothstep(0.4, 1.0, length(edge)) :
+	                   (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
 	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
 	float softness = saturate((sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));
 	float proximity = smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
@@ -842,6 +845,11 @@ PS_OUTPUT main(PS_INPUT input)
 	// Front depth for the min blend: a faint fragment reports itself further back, so the front moves continuously as fog thickens.
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass) {
 		float dense = smoothstep(0.05, 0.35, color.a);
+#if defined(MOUNTAIN_CLOUD)
+		// A smoke puff is thin: as the front it would take over the colour of the dense cloud behind it.
+		if (input.Type == ParticleSim::TypeFireSmoke)
+			discard;
+#endif
 		if (dense <= 0.0)
 			discard;
 		output.Color = OITDepth / dense;
@@ -849,7 +857,13 @@ PS_OUTPUT main(PS_INPUT input)
 		return output;
 	}
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
-		output.Color = color * WBOITWeight(OITDepth, FrontDepth.Load(int3(input.Position.xy, 0)));
+		float weight = WBOITWeight(OITDepth, FrontDepth.Load(int3(input.Position.xy, 0)));
+#if defined(MOUNTAIN_CLOUD)
+		// Weighted by its nearness, the faintest wisp would repaint the clouds behind it and end in a hard outline, so smoke counts by its opacity alone.
+		if (input.Type == ParticleSim::TypeFireSmoke)
+			weight = 1.0;
+#endif
+		output.Color = color * weight;
 	} else {
 		output.Color = color;
 	}
