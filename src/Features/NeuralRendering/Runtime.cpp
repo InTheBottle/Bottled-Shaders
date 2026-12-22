@@ -35,9 +35,6 @@ namespace NeuralRenderingNGX
 	{
 		constexpr wchar_t kRuntimeName[] = L"nvngx_dlssnr.dll";
 		constexpr auto kFeatureDlssNr = static_cast<NVSDK_NGX_Feature>(18);
-		// NGX project identity must match Streamline::LoadInterposer; both use the process-wide core.
-		constexpr const char* kNgxProjectId = "f8776929-c969-43bd-ac2b-294b4de58aac";
-		constexpr const char* kNgxEngineVersion = "1.0.0";
 		constexpr std::array<const char*, 5> kRequiredExports{
 			"NVSDK_NGX_D3D12_Init_Ext",
 			"NVSDK_NGX_D3D12_CreateFeature",
@@ -47,8 +44,6 @@ namespace NeuralRenderingNGX
 		};
 
 		using GetUnsignedValue = unsigned int(NVSDK_CONV*)();
-		using InitD3D12WithProjectId = NVSDK_NGX_Result(NVSDK_CONV*)(const char*, NVSDK_NGX_EngineType,
-			const char*, const wchar_t*, ID3D12Device*, NVSDK_NGX_Version, const NVSDK_NGX_FeatureCommonInfo*);
 		using InitD3D12WithApplicationId = NVSDK_NGX_Result(NVSDK_CONV*)(unsigned long long, const wchar_t*,
 			ID3D12Device*, NVSDK_NGX_Version, const NVSDK_NGX_FeatureCommonInfo*);
 		// The snippet's Init_Ext takes an NGX parameter block, unlike the core's feature-path info.
@@ -433,8 +428,8 @@ namespace NeuralRenderingNGX
 			return false;
 		}
 
-		// Initialize the resident NGX core with Streamline identity and the DLSS-SR search path. Snippet
-		// Init_Ext alone cannot locate DLSS-SR.
+		// Initialize the resident NGX core with the runtime's own application ID and the DLSS-SR search path.
+		// Snippet Init_Ext alone cannot locate DLSS-SR.
 		std::error_code absoluteError;
 		auto featureDirectory = std::filesystem::absolute(path_.parent_path(), absoluteError);
 		if (absoluteError)
@@ -445,22 +440,15 @@ namespace NeuralRenderingNGX
 		featureInfo.PathListInfo.Path = featurePaths;
 		featureInfo.PathListInfo.Length = static_cast<unsigned int>(std::size(featurePaths));
 
-		auto initializeWithProjectId = reinterpret_cast<InitD3D12WithProjectId>(
-			GetProcAddress(core, "NVSDK_NGX_D3D12_Init_with_ProjectID"));
 		auto initializeWithApplicationId = reinterpret_cast<InitD3D12WithApplicationId>(
 			GetProcAddress(core, "NVSDK_NGX_D3D12_Init_Ext"));
-		if (initializeWithProjectId) {
-			ngxResult_ = static_cast<std::uint32_t>(initializeWithProjectId(kNgxProjectId,
-				NVSDK_NGX_ENGINE_TYPE_CUSTOM, kNgxEngineVersion, writablePath.c_str(), device,
-				NVSDK_NGX_Version_API, &featureInfo));
-		} else if (initializeWithApplicationId) {
-			ngxResult_ = static_cast<std::uint32_t>(initializeWithApplicationId(applicationId_,
-				writablePath.c_str(), device, NVSDK_NGX_Version_API, &featureInfo));
-		} else {
+		if (!initializeWithApplicationId) {
 			status_ = RuntimeStatus::InitializationFailed;
-			detail_ = "NGX core is missing its D3D12 initialization entry points";
+			detail_ = "NGX core is missing NVSDK_NGX_D3D12_Init_Ext";
 			return false;
 		}
+		ngxResult_ = static_cast<std::uint32_t>(initializeWithApplicationId(applicationId_,
+			writablePath.c_str(), device, NVSDK_NGX_Version_API, &featureInfo));
 		if (ngxResult_ != NVSDK_NGX_Result_Success) {
 			status_ = RuntimeStatus::InitializationFailed;
 			detail_ = std::format("NGX core D3D12 init failed 0x{:08X} featurePath={}",
