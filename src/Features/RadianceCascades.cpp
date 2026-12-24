@@ -456,6 +456,7 @@ void RadianceCascades::DrawVoxelStats()
 
 void RadianceCascades::SetupResources()
 {
+	ReleaseTextures();  // the render targets may have changed size
 	auto device = globals::d3d::device;
 	passCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PassCB>(), "RadianceCascades::PassCB");
 
@@ -507,8 +508,8 @@ void RadianceCascades::SetupTextures()
 
 	// Radiance keeps a render-target binding so GenerateMips can stand in for the downsample shader;
 	// its per-mip views are made by hand.
-	texRadiance = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, kRadianceMips, "RadianceCascades::Radiance", true);
-	for (uint mip = 0; mip < kRadianceMips; ++mip) {
+	texRadiance = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, Util::MipChainLength(outputSize[0], outputSize[1], kRadianceMips), "RadianceCascades::Radiance", true);
+	for (uint mip = 0; mip < texRadiance->desc.MipLevels; ++mip) {
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
 			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
 			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
@@ -899,7 +900,7 @@ void RadianceCascades::BuildRadianceMips()
 	context->CSSetShader(downsampleCS.get(), nullptr, 0);
 	ID3D11ShaderResourceView* nullSRV = nullptr;
 	ID3D11UnorderedAccessView* nullUAV = nullptr;
-	for (uint mip = 1; mip < kRadianceMips; ++mip) {
+	for (uint mip = 1; mip < texRadiance->desc.MipLevels; ++mip) {
 		const uint w = std::max(1u, (uint)texRadiance->desc.Width >> mip);
 		const uint h = std::max(1u, (uint)texRadiance->desc.Height >> mip);
 		ID3D11ShaderResourceView* source = srvRadianceMips[mip - 1].get();
