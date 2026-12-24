@@ -13,6 +13,7 @@
 #include "PostProcessing/HistogramAutoExposure.h"
 #include "ReverseZ.h"
 #include "ScreenshotFeature.h"
+#include "Features/Effects11.h"
 #include "State.h"
 #include "Upscaling.h"
 #include "Utils/FileSystem.h"
@@ -2124,14 +2125,14 @@ NeuralRendering::DisplayTransform NeuralRendering::MakeDisplayTransform() const
 	}
 
 	// While its pipeline runs, Post Processing's Composite applies its auto exposure downstream
-	// of every pre-tonemap placement; mirror its formula (composite.ps.hlsl).
+	// of every pre-tonemap placement; mirror its formula (composite.ps.hlsl). The scene here still carries PreExposure.
 	auto& postProcessing = globals::features::postProcessing;
 	if (postProcessing.loaded && postProcessing.IsPipelineRunning()) {
 		auto* autoExposure = postProcessing.GetPipelineFeature<HistogramAutoExposure>(PostProcessing::FeaturePipelineIndex::AutoExposure);
 		if (autoExposure && autoExposure->enabled && autoExposure->GetAdaptationSRV()) {
 			display.postProcessExposure = true;
 			display.postProcessAdaptationSRV = autoExposure->GetAdaptationSRV();
-			display.postProcessExposureScale = 0.18f * std::exp2(autoExposure->settings.ExposureCompensation);
+			display.postProcessExposureScale = 0.18f * std::exp2(autoExposure->settings.ExposureCompensation) / std::max(globals::state->preExposure, 1e-6f);
 			display.postProcessAdaptationRange[0] = std::exp2(autoExposure->settings.AdaptationRange.x - 3.0f);
 			display.postProcessAdaptationRange[1] = std::exp2(autoExposure->settings.AdaptationRange.y - 3.0f);
 		}
@@ -2205,7 +2206,7 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 	// owns the output.
 	const auto& hdrDisplay = globals::features::hdrDisplay;
 	const bool sceneLinear = hdrDisplay.loaded && hdrDisplay.framebufferRedirected &&
-	                         (IsLinearLightingActive() ||
+	                         ((IsLinearLightingActive() && !globals::features::effects11.ReplacedTonemapperThisFrame()) ||
 								 globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing);
 	options.colorDomain = sceneLinear ? ColorDomain::kSceneLinear : ColorDomain::kDisplayGamma;
 	// Finished Image uses an identity display transform regardless of the stored proxy curve.

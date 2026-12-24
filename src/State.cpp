@@ -512,6 +512,7 @@ void State::SetPostProcessingFallback(bool fallback)
 
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
+	globals::features::effects11.ClearTonemappedImage();
 	if (GetTonemapOwner() != TonemapOwner::kEffects11)
 		return false;
 

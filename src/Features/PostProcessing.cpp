@@ -7,6 +7,7 @@
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "imgui_stdlib.h"
 
+#include "Features/Effects11.h"
 #include "Menu.h"
 #include "Menu/Fonts.h"
 #include "Menu/MenuIcons.h"
@@ -788,7 +789,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		return std::nullopt;
 	auto& ll = globals::features::linearLighting;
 	const bool linear = ll.IsLinearLightingActive();
-	if (bypass && !linear)
+	if (bypass && (!linear || globals::features::effects11.IsActive()))
 		return std::nullopt;
 
 	auto renderer = globals::game::renderer;
@@ -925,7 +926,8 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 
 bool PostProcessing::WantsTonemapOwnership() const
 {
-	if (globals::features::linearLighting.IsLinearLightingActive())
+	// Bypassed under Effects 11, whose preset tonemaps even with Linear Lighting on.
+	if (!bypass && globals::features::linearLighting.IsLinearLightingActive())
 		return !globals::state->IsMainLoadingOrFlatMapOpen();
 	return !bypass;
 }
