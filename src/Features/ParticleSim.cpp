@@ -25,6 +25,7 @@
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
+#include "Wind.h"
 
 #include "RE/B/bhkPickData.h"
 
@@ -1762,9 +1763,9 @@ void ParticleSim::BuildAmbientEvents(const RE::NiPoint3& a_cameraPosition, float
 	};
 
 	auto sky = globals::game::sky;
-	const float windStrength = sky ? std::clamp(sky->windSpeed, 0.0f, 1.0f) : 0.0f;
-	const float windAngle = sky ? sky->windAngle : 0.0f;
-	const RE::NiPoint3 windDirection{ std::cos(windAngle), std::sin(windAngle), 0.0f };
+	const auto& ambientWind = Wind::Get();
+	const float windStrength = sky ? ambientWind.speed : 0.0f;
+	const RE::NiPoint3 windDirection{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
 	const bool precipitation = sky && sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy, RE::TESWeather::WeatherDataFlag::kSnow);
 	const auto& rotate = camera->world.rotate;
 	const float cameraYaw = std::atan2(rotate.entry[1][0], rotate.entry[0][0]);
@@ -1868,15 +1869,15 @@ void ParticleSim::BuildDriftEvents(const RE::NiPoint3& a_cameraPosition, float a
 		return t * t * (3.0f - 2.0f * t);
 	};
 
-	const float windStrength = std::clamp(sky->windSpeed, 0.0f, 1.0f);
+	const auto& ambientWind = Wind::Get();
+	const float windStrength = ambientWind.speed;
 	debug.driftWind = windStrength;
 	const float windFactor = smoothstep(0.05f, 0.45f, windStrength);
 	if (windFactor <= 0.0f) {
 		driftBudget = 0.0f;
 		return;
 	}
-	const float windAngle = sky->windAngle;
-	const RE::NiPoint3 windDirection{ std::cos(windAngle), std::sin(windAngle), 0.0f };
+	const RE::NiPoint3 windDirection{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
 	const bool snowing = sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow);
 	const auto& rotate = camera->world.rotate;
 	const float cameraYaw = std::atan2(rotate.entry[1][0], rotate.entry[0][0]);
@@ -3377,7 +3378,7 @@ void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_
 	});
 
 	const uint32_t target = morning > 0.05f && mistTile ? static_cast<uint32_t>(static_cast<float>(kMaxMistPatches) * std::min(settings.RiverMist, 1.0f)) : 0u;
-	const float windAngle = sky ? sky->windAngle : 0.0f;
+	const auto& mistWind = Wind::Get().direction;
 	auto& snowCover = globals::features::snowCover;
 	for (uint32_t probe = 0; probe < kMistProbesPerFrame && mistPatches.size() < target; ++probe) {
 		const float angle = random() * 6.2831853f;
@@ -3405,7 +3406,7 @@ void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_
 		sprite.Position = { point.x, point.y, waterHeight };
 		sprite.Seed = random();
 		const float speed = (4.0f + 10.0f * wind) * (0.7f + 0.6f * random());
-		patch.velocity = RE::NiPoint3{ std::cos(windAngle), std::sin(windAngle), 0.0f } * speed;
+		patch.velocity = RE::NiPoint3{ mistWind.x, mistWind.y, 0.0f } * speed;
 		patch.lifetime = 40.0f + 50.0f * random();
 		patch.opacity = 0.6f + 0.4f * random();
 		patch.waterZ = waterHeight;
@@ -3452,9 +3453,9 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 	};
 
 	auto sky = globals::game::sky;
-	const float wind = sky ? std::clamp(sky->windSpeed, 0.0f, 1.0f) : 0.0f;
-	const float windAngle = sky ? sky->windAngle : 0.0f;
-	const RE::NiPoint3 windDirection{ std::cos(windAngle), std::sin(windAngle), 0.0f };
+	const auto& ambientWind = Wind::Get();
+	const float wind = sky ? ambientWind.speed : 0.0f;
+	const RE::NiPoint3 windDirection{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
 	const bool raining = sky && sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy);
 
 	const float reachSq = kSmokeReach * kSmokeReach * 1.5f;
@@ -3968,9 +3969,9 @@ ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a
 		data.ForceParams.x = static_cast<float>(count);
 	}
 
-	if (auto sky = globals::game::sky; sky && !(data.FrameFlags & kFrameFlagInterior)) {
-		const float windSpeed = std::clamp(sky->windSpeed, 0.0f, 1.0f) * 60.0f;
-		data.Wind = { std::cos(sky->windAngle) * windSpeed, std::sin(sky->windAngle) * windSpeed };
+	if (globals::game::sky && !(data.FrameFlags & kFrameFlagInterior)) {
+		const auto& ambientWind = Wind::Get();
+		data.Wind = { ambientWind.direction.x * ambientWind.speed * 60.0f, ambientWind.direction.y * ambientWind.speed * 60.0f };
 	}
 
 	return data;
