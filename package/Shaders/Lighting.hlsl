@@ -3504,7 +3504,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (hasWindowShadows) {
 		DirectionalShadowLightData sun = DirectionalShadowLights[0];
 		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
-		float4 positionAbsWS = float4(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, 1);
+#	if defined(LIGHT_LIMIT_FIX)
+		const float3 windowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
+#	else
+		const float3 windowEye = FrameBuffer::CameraPosAdjust.xyz;
+#	endif
+		float4 positionAbsWS = float4(input.WorldPosition.xyz + windowEye, 1);
 		windowVisibility = 0.0;
 		[branch] if (depth < sun.EndSplitDistances.y)
 		{
@@ -4089,7 +4094,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		[branch] if (projection.weight < 1)
 #			endif
 		{
-			EvaluateLighting(pointLightContext, material,
+			EvaluateLighting(pointLightContext, pointLightMaterial,
 				tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, pointLightOutput);
 #			if defined(WETNESS_EFFECTS)
 			if (waterRoughnessSpecular < 1)

@@ -452,10 +452,10 @@ namespace NeuralRenderingNGX
 		if (ngxResult_ != NVSDK_NGX_Result_Success) {
 			status_ = RuntimeStatus::InitializationFailed;
 			detail_ = std::format("NGX core D3D12 init failed 0x{:08X} featurePath={}",
-				ngxResult_, featureDirectory.string());
+				ngxResult_, Util::PathHelpers::ToUtf8(featureDirectory));
 			return false;
 		}
-		logger::info("[DLSSNR] NGX core D3D12 initialized featurePath={}", featureDirectory.string());
+		logger::info("[DLSSNR] NGX core D3D12 initialized featurePath={}", Util::PathHelpers::ToUtf8(featureDirectory));
 		device_ = device;
 		device_->AddRef();
 

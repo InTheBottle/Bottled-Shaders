@@ -1282,6 +1282,10 @@ struct NeuralRenderingBackend::State
 				globals::state->EndPerfEvent();
 				toneDataValid = true;
 			}
+		} else if (inputs.superResolutionMotionVectors) {
+			// Separate Upscaling's private DLSS SR reads this depth every frame, with or without a model evaluation.
+			DispatchTransfer(context, guideShader, { inputs.depthSRV }, depth.uav11.Get(),
+				nullptr, nullptr, guideWidth, guideHeight);
 		}
 
 		// Apply the model/proxy edit to the untouched source. Depth guides silhouette fading; motion

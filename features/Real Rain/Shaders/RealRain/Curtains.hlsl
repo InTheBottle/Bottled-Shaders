@@ -137,7 +137,12 @@ float4 main(VS_OUTPUT input) : SV_Target0
 	const float4 gust = SharedData::realRainSettings.Gust;
 	const float sceneDistance = length(scene.xy) * GAME_UNIT_TO_M;  // m, horizontal
 	// Sky pixels sit on the far plane, which turns with the camera. Trace them to Far so pitching doesn't move the readings
-	const bool sky = TexSceneDepth.Load(int3(pixel, 0)) >= 1.0 - 1e-6;
+	const float rawDepth = TexSceneDepth.Load(int3(pixel, 0));
+#		if defined(REVERSE_Z)
+	const bool sky = rawDepth <= 0.0;
+#		else
+	const bool sky = rawDepth >= 1.0 - 1e-6;
+#		endif
 	const float farEnd = sky ? RainCurtains::Far : min(isfinite(sceneDistance) ? sceneDistance : RainCurtains::Far, RainCurtains::Far);
 	// z keeps the ray's end even with no curtain, so next frame can tell what was in front
 	if (horizontal < 1e-3 || gust.w <= 0.0 || direction.z >= RainCurtains::ZenithFadeEnd || farEnd <= RainCurtains::Near)

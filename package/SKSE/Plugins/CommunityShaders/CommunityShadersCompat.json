@@ -9,6 +9,7 @@
         "HairBacklighting",
         "HeatHaze",
         "HiZOcclusion",
+        "NeuralRendering",
         "NightEye",
         "ParticleSim",
         "ProceduralLightning",

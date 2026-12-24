@@ -729,7 +729,7 @@ bool PhysicalSky::EnsureVolumetricScreenResources()
 
 void PhysicalSky::ReleaseVolumetricScreenResources()
 {
-	// Cloud transmittance and luminance sit on t100-t101, the lightning channels on t54 and the filtered aux target on
+	// Cloud transmittance and luminance sit on t100-t101, the lightning channels on t107 and the filtered aux target on
 	// t56 (ViewAtmosphere::CompositeAfterWater): unbind them so the freed targets are not held by the pixel shader stage.
 	ID3D11ShaderResourceView* nullViews[2] = {};
 	globals::d3d::context->PSSetShaderResources(100, 2, nullViews);

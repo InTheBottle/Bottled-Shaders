@@ -204,10 +204,15 @@ namespace NeuralRenderingNGX
 			return true;
 		const HRESULT result = fence12_->SetEventOnCompletion(value, fenceEvent_);
 		if (FAILED(result)) return RecordFailure(result);
-		const DWORD waitResult = WaitForSingleObject(fenceEvent_, timeoutMs);
-		if (waitResult != WAIT_OBJECT_0)
-			return RecordFailure(waitResult == WAIT_TIMEOUT ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) :
-															  HRESULT_FROM_WIN32(GetLastError()));
+		// An earlier wait that timed out can still signal the event, so check the fence after each wake.
+		const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+		do {
+			const ULONGLONG now = GetTickCount64();
+			const DWORD waitResult = WaitForSingleObject(fenceEvent_, now < deadline ? static_cast<DWORD>(deadline - now) : 0);
+			if (waitResult != WAIT_OBJECT_0)
+				return RecordFailure(waitResult == WAIT_TIMEOUT ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) :
+																  HRESULT_FROM_WIN32(GetLastError()));
+		} while (fence12_->GetCompletedValue() < value);
 		lastError_ = S_OK;
 		return true;
 	}

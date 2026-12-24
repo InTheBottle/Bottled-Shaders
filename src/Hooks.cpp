@@ -476,8 +476,8 @@ namespace WeatherExtensions
 				globals::features::effects11.FinishSkyUpdateColors(sky);
 			if (globals::features::volumetricLighting.loaded)
 				globals::features::volumetricLighting.ApplyGodRaySettings();
-			globals::features::volumetricLighting.FinishSkyUpdate(sky);
 			globals::features::interiorSun.OnSkyUpdateColors();
+			globals::features::volumetricLighting.FinishSkyUpdate(sky);
 			if (globals::features::extendedHorizon.loaded)
 				globals::features::extendedHorizon.OnSkyUpdate();
 		}

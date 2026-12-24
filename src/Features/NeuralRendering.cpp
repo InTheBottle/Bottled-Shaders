@@ -1357,7 +1357,7 @@ void NeuralRendering::DrawPresetPopups()
 		if (problem && !presetEditor.name.empty())
 			ImGui::TextColored(palette.Error, "%s", problem);
 		else if (!problem)
-			ImGui::TextDisabled("%s", std::format("{} {}.json", T(TKEY("preset_file_label"), "File:"), name).c_str());
+			ImGui::TextDisabled("%s", std::format("{} {}.json", T(TKEY("preset_file_label"), "File:"), name).c_str());  // i18n-ignore: file name
 
 		ImGui::Separator();
 		const char* confirmLabel = presetEditor.action == Action::kRename ? T(TKEY("preset_rename_confirm"), "Rename") :
@@ -1482,6 +1482,9 @@ void NeuralRendering::DataLoaded()
 		actorTypeNPCKeyword = form->As<RE::BGSKeyword>();
 	if (!actorTypeNPCKeyword)
 		logger::warn("[NeuralRendering] ActorTypeNPC keyword not found; the Equipment category will be empty");
+
+	if (!MenuOpenCloseEventHandler::Register())
+		logger::warn("[NeuralRendering] MenuOpenCloseEventHandler registration failed; temporal history may survive loading transitions");
 }
 
 void NeuralRendering::PostPostLoad()
@@ -1498,9 +1501,6 @@ void NeuralRendering::PostPostLoad()
 	// hair, and the first-person view - write their Neural Rendering category
 	// (see RestoreCategories).
 	stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-
-	if (!MenuOpenCloseEventHandler::Register())
-		logger::warn("[NeuralRendering] MenuOpenCloseEventHandler registration failed; temporal history may survive loading transitions");
 
 	logger::info("[NeuralRendering] Installed hooks");
 }
@@ -2249,6 +2249,7 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 	if (!sceneLinear && hdrDisplay.loaded && hdrDisplay.framebufferRedirected && hdrDisplay.settings.hdrPaperWhite > 0)
 		options.highlightWhite = static_cast<float>(hdrDisplay.settings.hdrPeakNits) / static_cast<float>(hdrDisplay.settings.hdrPaperWhite);
 
+	resourcesActive = true;
 	globals::profiler->BeginPass("NeuralRendering::Generate");
 	const bool evaluated = Evaluate(colorIn, a_colorOut,
 		depthTexture, depthSRV, materialCategoriesSRV, REX::W32::AsReal(motionVector.texture), REX::W32::AsReal(motionVector.SRV),
@@ -2261,7 +2262,6 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 		return false;
 	}
 
-	resourcesActive = true;
 	return true;
 }
 

@@ -124,6 +124,7 @@ void InteriorSun::LoadSettings(json& o_json)
 	settings.Effects11VolumetricDesaturation = Util::ClampFinite(settings.Effects11VolumetricDesaturation, Settings{}.Effects11VolumetricDesaturation, -1.0f, 1.0f);
 	for (auto* channel : { &settings.Effects11VolumetricColorFilter.x, &settings.Effects11VolumetricColorFilter.y, &settings.Effects11VolumetricColorFilter.z })
 		*channel = Util::ClampFinite(*channel, 1.0f, 0.0f, 1.0f);
+	settings.InteriorShadowDistance = Util::ClampFinite(settings.InteriorShadowDistance, Settings{}.InteriorShadowDistance, 1000.0f, 8000.0f);
 	if (gInteriorShadowDistance)
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
 }

@@ -724,12 +724,8 @@ float4 ShadePixel(PS_INPUT input)
 	return Finish(input, albedo * lighting, 0.0, alpha, coverage);
 }
 #else
-float4 ShadePixel(PS_INPUT input)
+float4 ShadeFlake(PS_INPUT input)
 {
-	float2 uvWidth = fwidth(input.TexCoord);
-	if ((input.Type & 0xFFu) == ParticleSim::TypeLeaf)
-		return ShadeLeaf(input, max(max(uvWidth.x, uvWidth.y), 1e-3));
-
 	uint type = input.Type & 0xFFu;
 	bool snowy = (input.Type & 0x100u) != 0;
 	float2 uv = input.TexCoord;
@@ -827,6 +823,17 @@ float4 ShadePixel(PS_INPUT input)
 	}
 
 	return Finish(input, color, highlight, alpha, coverage);
+}
+
+float4 ShadePixel(PS_INPUT input)
+{
+	float2 uvWidth = fwidth(input.TexCoord);
+	float4 color;
+	if ((input.Type & 0xFFu) == ParticleSim::TypeLeaf)
+		color = ShadeLeaf(input, max(max(uvWidth.x, uvWidth.y), 1e-3));
+	else
+		color = ShadeFlake(input);
+	return color;
 }
 #endif
 

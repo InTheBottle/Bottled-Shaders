@@ -862,7 +862,7 @@ void InteriorSun::GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) cons
 {
 	static_assert(kCascadeCount == 3);
 	for (size_t i = 0; i < kCascadeCount; ++i)
-		entries[i] = windows.receiverBound && windows.cascades[i].written ? windows.cascades[i].srv.get() : nullptr;
+		entries[i] = windows.receiverBound && windows.cascades[i].held ? windows.cascades[i].srv.get() : nullptr;
 }
 
 bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
