@@ -126,12 +126,12 @@ void RealRain::BindRainResources(RainResourceSlots& a_saved)
 				 { 66, view(sky.texSkyTail) },
 				 { 67, view(sky.texVolCubeAux) },  // Cloud cubemap depth
 				 { 109, view(sky.texLightningCubeLum) },
-				 { 110, view(sky.texVolTr) },   // Main-view cloud, for the curtains' haze (ViewMedium::SampleViewMedium)
-				 { 111, view(sky.texVolLum) },  //
-				 { 113, view(sky.texLightningChannels) },
+				 { 100, view(sky.texVolTr) },   // Main-view cloud, for the curtains' haze (ViewMedium::SampleViewMedium)
+				 { 101, view(sky.texVolLum) },  //
+				 { 107, view(sky.texLightningChannels) },
 				 { 114, view(sky.texVolCubeTr) },
 				 { 115, view(sky.texVolCubeLum) },
-				 { 116, view(sky.texVolFilteredAux) } })  // Main-view cloud depth (ViewMedium's TexMediumCloudDepth)
+				 { 56, view(sky.texVolFilteredAux) } })  // Main-view cloud depth (ViewMedium's TexMediumCloudDepth)
 			bindings[count++] = binding;
 	}
 
