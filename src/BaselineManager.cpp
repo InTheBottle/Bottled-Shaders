@@ -238,7 +238,7 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 	const json canonicalShape = featureJson;
 	auto it = featureFileMap.find(featureName);
 	if (it != featureFileMap.end()) {
-		auto* feature = Feature::FindFeatureByShortName(featureName);
+		auto* feature = Feature::FindAnyFeatureByShortName(featureName);  // layers are built at boot, before any feature loads
 		auto order = it->second;
 		if (!packIds.empty()) {
 			order.clear();

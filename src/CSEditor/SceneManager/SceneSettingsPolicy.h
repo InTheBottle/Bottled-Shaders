@@ -140,6 +140,7 @@ namespace SceneSettingsPolicy
 		{ "NeuralRendering" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
+		{ "ProceduralNightSky" },
 		{ "ProceduralSun" },
 		// Rain visibility wants more by day than at night, and rain rate and gusts differ by weather
 		{ "RealRain" },

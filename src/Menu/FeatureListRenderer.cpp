@@ -1563,7 +1563,6 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 
 void FeatureListRenderer::DrawMenuVisitor::operator()(const BuiltInMenu& menu)
 {
-	const bool editedBefore = WasItemEditedThisFrame();
 	if (ImGui::BeginChild("##FeatureConfigFrame", { 0, 0 }, true)) {
 		if (!menu.description.empty()) {
 			DrawPageTitle(menu.name, "");
@@ -1573,8 +1572,6 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(const BuiltInMenu& menu)
 		menu.func();
 	}
 	ImGui::EndChild();
-	if (!editedBefore && WasItemEditedThisFrame() && !globals::menu->AreSettingEditsIgnored())
-		globals::menu->MarkUnsavedChanges();
 }
 
 void FeatureListRenderer::DrawMenuVisitor::operator()(const std::string&)
