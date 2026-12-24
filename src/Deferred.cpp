@@ -425,7 +425,7 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                 // t8  SkylightingProbeArray
 			radianceCascades.loaded ? radianceCascades.GetCompositeAmbientSRV() : nullptr,        // t9  RcAmbientTexture (Radiance Cascades GI)
-			nullptr,                                                                              // t10
+			radianceCascades.loaded ? radianceCascades.GetCompositeBentNormalSRV() : nullptr,     // t10 RcBentNormalTexture (Radiance Cascades GI)
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t11 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t12 SkyIBLTexture
 			nullptr,                                                                              // t13

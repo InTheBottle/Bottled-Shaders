@@ -5,6 +5,7 @@
 #include <codecvt>
 #include <unordered_set>
 
+#include <DDSTextureLoader.h>
 #include <pystring/pystring.h>
 
 #include "BaselineManager.h"
@@ -1610,6 +1611,35 @@ void State::CheckTypedUAVLoadSupport()
 	}
 }
 
+void State::SetupBlueNoise()
+{
+	auto device = globals::d3d::device;
+	winrt::com_ptr<ID3D11Resource> texture;
+	if (FAILED(DirectX::CreateDDSTextureFromFile(device, L"Data\\Shaders\\Common\\BlueNoise\\STBN.dds", texture.put(), blueNoiseSRV.put()))) {
+		logger::warn("[State] The blue noise texture failed to load; interleaved gradient noise is used instead.");
+		constexpr uint32_t size = 64;
+		constexpr uint32_t slices = 32;
+		std::vector<uint8_t> noise(size * size * slices);
+		std::array<D3D11_SUBRESOURCE_DATA, slices> data{};
+		for (uint32_t slice = 0; slice < slices; ++slice) {
+			const double frame = (slice % 16) / 16.0;
+			for (uint32_t i = 0; i < size * size; ++i) {
+				const double phase = (i % size + frame * 4.7526) * 0.06711056 + (i / size + frame * 3.1914) * 0.00583715;
+				const double value = 52.9829189 * (phase - std::floor(phase));
+				noise[slice * size * size + i] = static_cast<uint8_t>((value - std::floor(value)) * 256.0);
+			}
+			data[slice] = { noise.data() + slice * size * size, size, 0 };
+		}
+		const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_R8_UNORM, size, size, slices, 1, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE);
+		winrt::com_ptr<ID3D11Texture2D> fallback;
+		DX::ThrowIfFailed(device->CreateTexture2D(&desc, data.data(), fallback.put()));
+		DX::ThrowIfFailed(device->CreateShaderResourceView(fallback.get(), nullptr, blueNoiseSRV.put()));
+		texture = fallback;
+	}
+	Util::SetResourceName(texture.get(), "State::BlueNoise");
+	Util::SetResourceName(blueNoiseSRV.get(), "State::BlueNoise SRV");
+}
+
 void State::SetupResources()
 {
 	for (auto& c : drawCalls)
@@ -1631,6 +1661,7 @@ void State::SetupResources()
 	auto [data, size] = GetFeatureBufferData(false);
 	(void)data;
 	featureDataCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc((uint32_t)size), "State::FeatureDataCB");
+	SetupBlueNoise();
 
 	// Grab main texture to get resolution
 	D3D11_TEXTURE2D_DESC texDesc{};

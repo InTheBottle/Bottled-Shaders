@@ -33,6 +33,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	AOPower,
 	AOSource,
 	AOQuality,
+	BentNormals,
 	AORadius,
 	LightScene,
 	Temporal,
@@ -310,6 +311,12 @@ void RadianceCascades::DrawSettings()
 	}
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("ao_quality_tooltip"), "Depth samples per pixel for ray-traced AO. The main cost of the AO; higher is smoother."));
+	{
+		auto bentGuard = Util::DisableGuard(settings.AOSource != kAOTraced);
+		ImGui::Checkbox(T(TKEY("bent_normals"), "Bent Normals"), &settings.BentNormals);
+	}
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("bent_normals_tooltip"), "Darkens reflections more toward the side the ray-traced AO found blocked, and less toward the open side."));
 	{
 		auto aoGuard = Util::DisableGuard(e11Managed);
 		ImGui::SliderFloat(T(TKEY("ao_power"), "AO Strength"), &settings.AOPower, 0.0f, 6.0f, "%.2f");
@@ -615,10 +622,10 @@ void RadianceCascades::SetupAOResources()
 		DX::ThrowIfFailed(device->CreateUnorderedAccessView(texAOPacked->resource.get(), &uavDesc, uavAOPackedMips[mip].put()));
 		Util::SetResourceName(uavAOPackedMips[mip].get(), "RadianceCascades::AOPacked UAV mip%u", mip);
 	}
-	texAORaw = MakeTexture(width, height, DXGI_FORMAT_R8_UNORM, 1, "RadianceCascades::AORaw");
-	texAOFiltered = MakeTexture(width, height, DXGI_FORMAT_R8_UNORM, 1, "RadianceCascades::AOFiltered");
-	texAO[0] = MakeTexture(width, height, DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceCascades::AOA");
-	texAO[1] = MakeTexture(width, height, DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceCascades::AOB");
+	texAORaw = MakeTexture(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, "RadianceCascades::AORaw");
+	texAOFiltered = MakeTexture(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, "RadianceCascades::AOFiltered");
+	texAO[0] = MakeTexture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::AOA");
+	texAO[1] = MakeTexture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::AOB");
 	aoCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<AOCB>(), "RadianceCascades::AOCB");
 
 	winrt::com_ptr<ID3D11Resource> table;
@@ -689,7 +696,7 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 	ID3D11Buffer* aoBuffers[] = { aoCB->CB() };
 	context->CSSetConstantBuffers(1, 1, aoBuffers);
 
-	ID3D11ShaderResourceView* nullSRVs[3] = {};
+	ID3D11ShaderResourceView* nullSRVs[4] = {};
 	ID3D11UnorderedAccessView* nullUAVs[kAOMaxMips] = {};
 	{
 		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV) };
@@ -704,13 +711,13 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 		context->CSSetUnorderedAccessViews(0, kAOMaxMips, nullUAVs, nullptr);
 	}
 	{
-		ID3D11ShaderResourceView* srvs[] = { texAOPacked->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), aoOccluderTable.get() };
+		ID3D11ShaderResourceView* srvs[] = { texAOPacked->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), aoOccluderTable.get(), globals::state->GetBlueNoiseSRV() };
 		ID3D11UnorderedAccessView* uavs[] = { texAORaw->uav.get() };
-		context->CSSetShaderResources(0, 3, srvs);
+		context->CSSetShaderResources(0, 4, srvs);
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		context->CSSetShader(aoMainCS[settings.AOQuality].get(), nullptr, 0);
 		context->Dispatch((width + 15) / 16, (height + 15) / 16, 1);
-		context->CSSetShaderResources(0, 3, nullSRVs);
+		context->CSSetShaderResources(0, 4, nullSRVs);
 		context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
 	}
 	{
@@ -933,6 +940,11 @@ ID3D11ShaderResourceView* RadianceCascades::GetCompositeAmbientSRV() const
 	return packedReady && ambientReady ? texPackedAmbient->srv.get() : nullptr;
 }
 
+ID3D11ShaderResourceView* RadianceCascades::GetCompositeBentNormalSRV() const
+{
+	return packedReady && bentNormalReady ? texAO[current ^ 1]->srv.get() : nullptr;
+}
+
 RadianceCascades::CommonBufferData RadianceCascades::GetCommonBufferData() const
 {
 	const bool replace = settings.ReplaceAmbient && LightsScene() && !globals::state->isMapMenuOpen;
@@ -943,6 +955,7 @@ RadianceCascades::CommonBufferData RadianceCascades::GetCommonBufferData() const
 void RadianceCascades::Draw()
 {
 	packedReady = false;
+	bentNormalReady = false;
 	ambientReady = false;
 	probeSources = {};
 
@@ -1330,6 +1343,7 @@ void RadianceCascades::Draw()
 		unbind();
 		globals::profiler->EndPass();
 		packedReady = true;
+		bentNormalReady = tracedAO && settings.BentNormals && settings.AOPower > 0.0f;
 		ambientReady = ambientActive;
 	} else {
 		globals::profiler->MarkPassSkipped(kPassTracedAO);

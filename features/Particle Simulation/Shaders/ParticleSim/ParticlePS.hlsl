@@ -5,6 +5,9 @@
 #include "Common/SharedData.hlsli"
 #include "ParticleSim/Common.hlsli"
 
+#define BLUE_NOISE_REGISTER t5
+#include "Common/BlueNoise/BlueNoise.hlsli"
+
 SamplerState LinearSampler : register(s0);
 
 #if defined(TERRAIN_BLENDING)
@@ -693,7 +696,7 @@ float4 ShadeRiverMist(PS_INPUT input)
 
 	const uint steps = 8;
 	float stepLength = (rayFar - rayNear) / steps;
-	float jitter = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
+	float jitter = BlueNoise::Sample(uint2(input.Position.xy), SharedData::FrameCount);
 	float opticalDepth = 0.0;
 	[loop] for (uint i = 0; i < steps; i++)
 	{

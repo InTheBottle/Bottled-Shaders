@@ -603,6 +603,9 @@ public:
 	std::unique_ptr<ConstantBuffer> sharedDataCB;
 	std::unique_ptr<ConstantBuffer> featureDataCB;
 
+	/** @brief Tiling spatiotemporal blue noise (64x64, 32 frames), sampled through Common/BlueNoise/BlueNoise.hlsli. */
+	ID3D11ShaderResourceView* GetBlueNoiseSRV() const { return blueNoiseSRV.get(); }
+
 	PermutationCB permutationData{};
 	PermutationCB permutationDataPrevious{};
 
@@ -749,5 +752,7 @@ private:
 	/// Hull and domain stages are bound for the current draw (BeginTessellation).
 	bool tessellating = false;
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
+	winrt::com_ptr<ID3D11ShaderResourceView> blueNoiseSRV;
+	void SetupBlueNoise();
 	std::mutex statsMutex;
 };

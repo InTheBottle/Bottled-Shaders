@@ -495,7 +495,7 @@ namespace
 	constexpr uint32_t kConstantSlots = 13;
 	constexpr uint32_t kCSResourceSlots = 8;
 	constexpr uint32_t kVSResourceSlots = 2;
-	constexpr uint32_t kPSResourceSlots = 5;
+	constexpr uint32_t kPSResourceSlots = 6;
 	constexpr uint32_t kPSSamplerSlots = 3;
 
 	constexpr std::array<const char*, static_cast<size_t>(ParticleSim::Surface::Count) + 1> kSurfaceNames{
@@ -3677,7 +3677,7 @@ void ParticleSim::RenderClouds(const RE::NiPoint3& a_cameraPosition)
 	context->VSSetShaderResources(0, 1, &spriteSRV);
 	context->VSSetShader(cloudVS.get(), nullptr, 0);
 
-	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV), cloudSheet.get(), mistTile.get() };
+	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV), cloudSheet.get(), mistTile.get(), nullptr, globals::state->GetBlueNoiseSRV() };
 	ID3D11SamplerState* pixelSamplers[kPSSamplerSlots] = { linearSampler.get(), cloudSampler.get(), mistSampler.get() };
 	context->PSSetConstantBuffers(0, 1, &frameBuffer);
 	context->PSSetConstantBuffers(5, 2, sharedBuffers);

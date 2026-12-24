@@ -2654,6 +2654,7 @@ void PhysicalSky::AccumShadow()
 			terrainShadows.IsShadowMapReady() ? terrainShadows.texShadowHeight->srv.get() : nullptr,
 			cloudShadows.loaded ? cloudShadows.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1]->srv.get() : nullptr,
 			VolumetricCloudsEnabled() && texShadowVolume ? texShadowVolume->srv.get() : nullptr,
+			globals::state->GetBlueNoiseSRV(),
 		};
 		auto uav = texApShadow->uav.get();
 

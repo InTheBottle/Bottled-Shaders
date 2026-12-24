@@ -4571,6 +4571,8 @@
     "feature.radiance_cascades.ao_traced_unavailable": "Ray-traced AO inactive: its shaders or occluder table failed to load. Cascade AO is used instead.",
     "feature.radiance_cascades.base_interval": "First Ray Length",
     "feature.radiance_cascades.base_interval_tooltip": "Ray length of the first cascade, in half-resolution pixels. Longer reaches further but blurs contact shadows.",
+    "feature.radiance_cascades.bent_normals": "Bent Normals",
+    "feature.radiance_cascades.bent_normals_tooltip": "Darkens reflections more toward the side the ray-traced AO found blocked, and less toward the open side.",
     "feature.radiance_cascades.cascade_count": "Cascades",
     "feature.radiance_cascades.cascade_count_tooltip": "Each cascade reaches four times further than the last.",
     "feature.radiance_cascades.cascade_size": "Cascade texture: %u x %u",

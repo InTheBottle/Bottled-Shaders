@@ -352,6 +352,7 @@ void ViewAtmosphere::Render()
 	bind(2, sky.texMsLut->srv.get());
 	bind(4, farthestDepthMips ? globals::hiZPyramid->GetSRV() : nullptr);
 	bind(5, engineShadows);
+	bind(6, globals::state->GetBlueNoiseSRV());
 	bind(25, cloudLayer ? cloudLayer->srv.get() : nullptr);
 	bind(31, environment);
 	bind(35, localLights ? lights.lights->srv.get() : nullptr);
@@ -393,7 +394,7 @@ void ViewAtmosphere::Render()
 		context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 	}
 	globals::profiler->EndPass();
-	for (UINT slot : { 0u, 1u, 2u, 4u, 5u, 25u, 31u, 35u, 36u, 37u, 50u, 60u, 61u, 67u, 68u, 69u, 70u, 74u, 76u, 77u, 98u, 102u, 103u, 112u, 127u })
+	for (UINT slot : { 0u, 1u, 2u, 4u, 5u, 6u, 25u, 31u, 35u, 36u, 37u, 50u, 60u, 61u, 67u, 68u, 69u, 70u, 74u, 76u, 77u, 98u, 102u, 103u, 112u, 127u })
 		bind(slot, nullptr);
 	ID3D11Buffer* nullBuffers[2]{};
 	ID3D11SamplerState* nullSamplers[2]{};
