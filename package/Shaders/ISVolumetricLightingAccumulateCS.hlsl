@@ -70,10 +70,10 @@ float GetVolumeDepth(float depthUv)
 	return InverseRepartitionTex.SampleLevel(InverseRepartitionSampler, depthUv, 0);
 }
 
-/** @brief Camera-relative world position of a point on the screen at the given device depth. */
+/** @brief Camera-relative world position of a point on the screen at the given standard (near = 0) device depth. */
 float3 GetPositionWS(float2 uv, float depth)
 {
-	float4 positionWS = mul(CameraViewProjInverse, float4(2 * uv.x - 1, 1 - 2 * uv.y, depth, 1));
+	float4 positionWS = mul(CameraViewProjInverse, float4(2 * uv.x - 1, 1 - 2 * uv.y, FrameBuffer::ToNativeDepth(depth), 1));
 	return positionWS.xyz * rcp(positionWS.w);
 }
 
@@ -119,6 +119,10 @@ float GetScattering(float3 positionWS, float shadowContribution)
 	float LdotN = dot(normalize(-positionWS), DirLightDirection);
 	float phaseFactor = (1 - PhaseScattering * PhaseScattering) * rcp(4 * Math::PI * (1 - LdotN * PhaseScattering));
 	float phaseContribution = lerp(1, phaseFactor, PhaseContribution);
+
+	// God Ray Strength's sunward share, set by VolumetricLighting::ApplyGodRaySettings
+	float godRayLobe = pow(saturate(dot(normalize(positionWS), SharedData::DirLightDirection.xyz)), SharedData::volumetricLightingSettings.GodRayExponent);
+	shadowContribution *= 1 + SharedData::volumetricLightingSettings.GodRayGain * godRayLobe;
 
 #	if defined(TERRAIN_SHADOWS) || defined(CLOUD_SHADOWS)
 	shadowContribution *= sqrt(ShadowSampling::GetWorldShadow(positionWS, PosAdjust));
