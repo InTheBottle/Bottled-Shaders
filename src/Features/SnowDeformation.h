@@ -45,7 +45,7 @@ struct SnowDeformation : Feature
 		bool UseSnowCover = true;
 		bool DisplaceShadows = true;
 		bool SinkActors = true;
-		bool FirmRoads = false;
+		bool FirmRoads = true;
 		bool SoftGround = true;
 		bool SnowHeightVariable = true;
 		float BlanketHeight = 20.0f;
