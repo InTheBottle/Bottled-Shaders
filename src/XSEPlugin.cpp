@@ -129,7 +129,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				globals::OnDataLoaded();
 				State::RegisterSceneTransitions();
-				UnifiedPresetCatalog::GetSingleton().ShowBaselineConflicts();
+				UnifiedPresetCatalog::GetSingleton().ShowStartupConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 

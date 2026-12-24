@@ -1,5 +1,6 @@
 #include "SnowDeformation.h"
 
+#include "Features/ExtendedMaterials.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
@@ -2706,7 +2707,8 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 {
 	if (drawActive)
 		EndLandscapeDraw();
-	if (shaderCompileFailed || !windowValid)
+	// A terrain page bake replays land draws flat into a tile
+	if (shaderCompileFailed || !windowValid || globals::features::extendedMaterials.terrainVTBake.IsBaking())
 		return;
 
 	const bool learnLayout = a_kind == DrawKind::Lighting && !lightingLayoutSeen;

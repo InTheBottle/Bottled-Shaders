@@ -2,6 +2,7 @@
 // Original code Copyright (c) 2022 Ilya Perapechka (MIT), modifications GPL-3.0 with Modding Exception (see EXCEPTIONS.md)
 
 #define LIGHTING
+#define PHYSSKY_CACHED_DIRLIGHT_TR
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -871,6 +872,15 @@ float GetLodLandBlendMultiplier(float parameter, float mask)
 {
 	return 0.8333333 * (parameter * (0.37 - mask) + mask) + 0.37;
 }
+
+#	if defined(LODLANDNOISE)
+/// Noise multiplier of LOD land, calibrated for the gamma-encoded LOD diffuse.
+float GetLodLandNoiseMultiplier(float3 encodedColor, float2 uv)
+{
+	const float noise = TexLandLodNoiseSampler.Sample(SampLandLodNoiseSampler, uv * 3.0.xx).x;
+	return GetLodLandBlendMultiplier(GetLodLandBlendParameter(encodedColor), noise);
+}
+#	endif
 
 #	if defined(FACEGEN)
 float3 GetFacegenBaseColor(float3 rawBaseColor, float2 uv)
@@ -1908,10 +1918,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (LANDSCAPE_PARALLAX_ENABLED) {
 		float terrainMaxTexDim = 0.0;
 		ExtendedMaterials::InitializeTerrainMipLevels(uv, mipLevels, terrainMaxTexDim);
-		ExtendedMaterials::InitTerrainParallax(input, uv, displacementParams[0].HeightScale);
-
-		// buried land has no relief of its own
+		// Buried land has no relief of its own; InitTerrainParallax keeps this scale for every height it reads
 		displacementParams[0].HeightScale *= 1.0 - snowBuried;
+		ExtendedMaterials::InitTerrainParallax(input, uv, displacementParams[0].HeightScale);
 		displacementParams[1] = displacementParams[0];
 		displacementParams[2] = displacementParams[0];
 		displacementParams[3] = displacementParams[0];
@@ -2090,7 +2099,22 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		elif defined(ENABLE_LL) && defined(FACEGEN_RGB_TINT)
 	sampledBaseColor.rgb = GetFacegenRGBTintBaseColor(sampledBaseColor.rgb, uv);
 #		endif
+#		if defined(LODLANDNOISE) && defined(SNOW_COVER)
+	float3 lodLandNoiseScale = 1.0;  // Applied after Snow Cover, so snow stays free of the noise
+#		endif
+#		if defined(LODLANDNOISE) && defined(ENABLE_LL)
+	// Multiplied before the decode: on linear colour the same factor would darken far less.
+	baseColor = ColorManagement::DiffuseToWorking(float4(sampledBaseColor.rgb * GetLodLandNoiseMultiplier(sampledBaseColor.rgb, uv), sampledBaseColor.a));
+#			if defined(SNOW_COVER)
+	if (SnowCover::IsActive()) {
+		const float3 noisyBaseColor = baseColor.rgb;
+		baseColor = ColorManagement::DiffuseToWorking(sampledBaseColor);
+		lodLandNoiseScale = Color::EnbColorPow(noisyBaseColor / max(baseColor.rgb, EPSILON_DIVISION));
+	}
+#			endif
+#		else
 	baseColor = Permutation::BaseTextureIsWorking ? sampledBaseColor : ColorManagement::DiffuseToWorking(sampledBaseColor, PBRTextures);
+#		endif
 	baseColor.rgb = Color::Albedo(baseColor.rgb);
 	float4 normalColor;
 	MESH_TV_SAMPLE_BIAS(normalColor, TexNormalSampler, SampNormalSampler, uv);
@@ -2152,19 +2176,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(MODELSPACENORMALS)
 #		if defined(LODLANDNOISE)
 	normal.xyz = normal.xzy - 0.5.xxx;
-#			if defined(ENABLE_LL)
-	float lodLandNoiseParameter = GetLodLandBlendParameter(sampledBaseColor.xyz);
-#			else
-	float lodLandNoiseParameter = GetLodLandBlendParameter(baseColor.xyz);
-#			endif
-	float noise = TexLandLodNoiseSampler.Sample(SampLandLodNoiseSampler, uv * 3.0.xx).x;
-	float lodLandNoiseMultiplier = GetLodLandBlendMultiplier(lodLandNoiseParameter, noise);
-#			if defined(SNOW_COVER)
-	if (!SnowCover::IsActive()) {
+#			if !defined(ENABLE_LL)
+	const float lodLandNoiseMultiplier = GetLodLandNoiseMultiplier(baseColor.xyz, uv);
+#				if defined(SNOW_COVER)
+	[flatten] if (SnowCover::IsActive())
+		lodLandNoiseScale = lodLandNoiseMultiplier;
+	else
+#				endif
 		baseColor.xyz *= lodLandNoiseMultiplier;
-	}
-#			else
-	baseColor.xyz *= lodLandNoiseMultiplier;
 #			endif
 	normal.xyz *= 2;
 	normal.w = 1;
@@ -2262,11 +2281,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif  // CS_SKIN
 
 #	if defined(CS_HAIR_SHADING)
-	float3 hairTint = 0;
+	// Vertex RGB is an ordinary colour over the NPC hair colour; black marks an accessory that takes neither.
+	const float hairTintWeight = Hair::GetTintWeight(input.Color.xyz);
+	const float3 hairTint = ColorManagement::SRGBToWorking(lerp(1, TintColor.xyz, hairTintWeight));
+	const float3 hairVertexColor = ColorManagement::SRGBToWorking(lerp(1, input.Color.xyz, hairTintWeight));
 
 	if (SharedData::hairSpecularSettings.Enabled) {
-		hairTint = ColorManagement::SRGBToWorking(lerp(1, Color::EnbColorPow(TintColor.xyz), input.Color.y));
-		baseColor.xyz *= hairTint;
+		// Before the mode step, so the vertex colour gets the same Marschner compensation as the texture and tint.
+		baseColor.xyz *= ColorManagement::SRGBToWorking(lerp(1, Color::EnbColorPow(TintColor.xyz), hairTintWeight)) * hairVertexColor;
 		baseColor.xyz = Hair::GetHairBaseColor(baseColor.xyz);
 	}
 
@@ -2538,7 +2560,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 projectedScale = ProjectedColorScale;
 #				endif
 #				if defined(ENABLE_LL)
-		projBaseColor *= ProjectedUVParams2.xyz * max(0, projectedScale);
+		projBaseColor *= ProjectedUVParams2.xyz * TransferFunctions::Gamma22ToLinear(max(0, projectedScale));
 		projBaseColor = Color::LinearSRGBToWorking(max(0, projBaseColor));
 #				else
 		projBaseColor *= Color::LinearSRGBToWorking(ProjectedUVParams2.xyz);
@@ -2727,7 +2749,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(CS_HAIR_SHADING)
 	float3 Bitangent = normalize(float3(input.TBN0.y, input.TBN1.y, input.TBN2.y));
 	float3 hairT = 0;
-	hairT = useHairFlowMap ? normalize(mul(tbn, sampledHairFlow)) : Bitangent;
+	const float3 flowDirection = mul(tbn, sampledHairFlow);
+	hairT = useHairFlowMap && dot(flowDirection, flowDirection) > EPSILON_LENGTH_SQ ? normalize(flowDirection) : Bitangent;
 	hairT = Hair::ReorientTangent(hairT, worldNormal);
 
 	if (SharedData::hairSpecularSettings.Enabled) {
@@ -3286,14 +3309,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			}
 #		endif
 		}
-#		if defined(LOD_LAND_BLEND) && defined(TRUE_PBR)
-		lodLandFadeFactor = snowFactor + (1 - snowFactor) * lodLandFadeFactor;
-		lodLandColor.rgb = lerp(lodLandColor.rgb, material.BaseColor * Color::PBRLightingScale, snowFactor);
-#		endif
 	}
 #		if defined(LODLANDNOISE)
 	if (SnowCover::IsActive()) {
-		material.BaseColor *= snowFactor + (1 - snowFactor) * lodLandNoiseMultiplier;
+		material.BaseColor *= lerp(lodLandNoiseScale, 1.0, snowFactor);
 	}
 #		endif
 #	endif  // SNOW_COVER
@@ -3909,9 +3928,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float contactShadowBackground = Color::RGBToLuminance(dirLightColor) * saturate(dirLightAngle) * dirDetailedShadow + Color::RGBToLuminance(Color::Ambient(max(0, mul(DirectionalAmbient, float4(worldNormal.xyz, 1.0)))));
 #			endif
 
+#			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
+#				if defined(DO_ALPHA_TEST)
+	// Leaves shade each other in slivers thinner than the trace can resolve, which shimmers.
+	const float localContactVisibility = 1.0;
+#				else
+	const float localContactVisibility = numClusteredLights > 0 ? ScreenSpaceShadows::GetLocalContactShadow(input.Position.xy, viewPosition.z) : 1.0;
+#				endif
+	const float3 contactFaceNormal = normalize(-cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
+#			endif
+
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
+		float localContactShadow = 1.0;
 		if (lightIndex < LightLimitFix::NumStrictLights) {
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
@@ -3920,6 +3950,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
+#			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
+			if (light.lightFlags & LightLimitFix::LightFlags::ContactShadow)
+				localContactShadow = localContactVisibility;
+#			endif
 		}
 
 		float3 lightDirection = light.positionWS.xyz - input.WorldPosition.xyz;
@@ -3930,7 +3964,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			continue;
 
 		float3 lightColor = Color::PointLight(light.color.xyz) * intensityMultiplier * light.fade;
-		float lightShadow = 1.0;
+		float lightShadow = localContactShadow;
 		float3 normalizedLightDirection = normalize(lightDirection);
 
 #			if defined(SKYLIGHTING)
@@ -4027,13 +4061,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float pointLightShadow = lightShadow * parallaxShadow;
 		MaterialProperties pointLightMaterial = material;
 		pointLightMaterial.Roughness = LightLimitFix::GetSphereLightRoughness(material.Roughness, light.sourceRadius, lightDist);
+		// Transmission and other soft light keep pointLightShadow: they are lit from behind.
+		float pointLightDetailedShadow = pointLightShadow;
+#			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
+		if (lightIndex >= LightLimitFix::NumStrictLights && (light.lightFlags & LightLimitFix::LightFlags::ContactShadow))
+			pointLightDetailedShadow *= ScreenSpaceShadows::GetLocalContactFaceShadow(contactFaceNormal, normalizedLightDirection);
+#			endif
 #			if defined(TRUE_PBR)
 		pointLightMaterial.CoatRoughness = LightLimitFix::GetSphereLightRoughness(material.CoatRoughness, light.sourceRadius, lightDist);
-		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);
+		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightDetailedShadow, pointLightShadow);
 		if (thinSurfaceNormals)
 			pointLightContext.backTransmissionVisibility = PBR::GetThinSurfaceBackTransmissionVisibility(thinSurfaceFaceNormal, normalizedLightDirection);
 #			else
-		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);
+		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, normalizedLightDirection, lightColor, pointLightDetailedShadow, pointLightShadow);
 #				if defined(CS_HAIR_SHADING)
 		if (SharedData::hairSpecularSettings.Enabled) {
 			float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, normalizedLightDirection, screenNoise);
@@ -4138,12 +4178,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(HAIR)
-	float3 vertexColor = ColorManagement::SRGBToWorking(lerp(1, TintColor.xyz, input.Color.y));
-	float vertexAO = 1;
 #		if defined(CS_HAIR_SHADING)
-	if (SharedData::hairSpecularSettings.Enabled)
-		vertexColor = 1;
+	float3 vertexColor = SharedData::hairSpecularSettings.Enabled ? 1 : hairTint * hairVertexColor;
+#		else
+	float3 vertexColor = ColorManagement::SRGBToWorking(lerp(1, TintColor.xyz, input.Color.y));
 #		endif
+	float vertexAO = 1;
 #		if defined(SKYLIGHTING)
 	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, input.WorldPosition.xyz, ambientNormal);
 #		endif

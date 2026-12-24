@@ -19,6 +19,15 @@ RWByteAddressBuffer Requests : register(u0);
 #define REQUEST_ORIGINS (REQUEST_BITMAPS + EM_VT_MIPS * 512)
 #define MAX_DISTANCE 200000.0
 
+bool IsSky(float depth)
+{
+#if defined(REVERSE_Z)
+	return depth <= 0.0;
+#else
+	return depth >= 1.0;
+#endif
+}
+
 float3 ReconstructWorld(uint2 pixel, uint2 size, float depth)
 {
 	const float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((float2(pixel) + 0.5) / float2(size));
@@ -59,13 +68,13 @@ void Request(float2 worldXY, uint mip)
 		return;
 
 	const float depth = TexDepth[pixel];
-	if (depth >= 1.0)
+	if (IsSky(depth))
 		return;
 	// Neighbours on sky or at a depth discontinuity would give huge derivatives; use the block centre's depth there.
 	float depthX = TexDepth[pixel + uint2(1, 0)];
 	float depthY = TexDepth[pixel + uint2(0, 1)];
-	depthX = depthX >= 1.0 ? depth : depthX;
-	depthY = depthY >= 1.0 ? depth : depthY;
+	depthX = IsSky(depthX) ? depth : depthX;
+	depthY = IsSky(depthY) ? depth : depthY;
 
 	const float3 position = ReconstructWorld(pixel, size, depth);
 	if (dot(position, position) > MAX_DISTANCE * MAX_DISTANCE)

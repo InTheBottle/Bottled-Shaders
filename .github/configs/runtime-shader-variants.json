@@ -86,6 +86,16 @@
             { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": [] },
             { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": ["TERRAIN_VARIATION"] }
         ],
+        "Lighting.hlsl": [
+            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY"] },
+            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "LOD_LAND_BLEND"] },
+            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR"] },
+            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR", "LOD_LAND_BLEND"] },
+            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY"] },
+            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "LOD_LAND_BLEND"] },
+            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR"] },
+            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR", "LOD_LAND_BLEND"] }
+        ],
         "Utility.hlsl": [
             {
                 "profile": "ps_5_0",
@@ -129,6 +139,12 @@
         "NightEye/NightEye.hlsl": [
             { "profile": "vs_5_0", "entry": "mainVS", "defines": ["VSHADER"] },
             { "profile": "ps_5_0", "entry": "mainPS", "defines": ["PSHADER"] }
+        ],
+        "ScreenSpaceShadows/LocalContactCS.hlsl": [
+            { "defines": [] },
+            { "defines": ["TERRAIN_BLENDING"] },
+            { "defines": ["BLUR"] },
+            { "defines": ["BLUR", "TERRAIN_BLENDING"] }
         ],
         "ScreenSpaceShadows/RaymarchCS.hlsl": [
             {

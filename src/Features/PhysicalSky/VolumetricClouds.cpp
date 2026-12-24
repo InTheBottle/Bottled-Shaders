@@ -733,7 +733,7 @@ void PhysicalSky::ReleaseVolumetricScreenResources()
 	// t56 (ViewAtmosphere::CompositeAfterWater): unbind them so the freed targets are not held by the pixel shader stage.
 	ID3D11ShaderResourceView* nullViews[2] = {};
 	globals::d3d::context->PSSetShaderResources(100, 2, nullViews);
-	globals::d3d::context->PSSetShaderResources(54, 1, nullViews);
+	globals::d3d::context->PSSetShaderResources(107, 1, nullViews);
 	globals::d3d::context->PSSetShaderResources(56, 1, nullViews);
 	for (const auto& target : kScreenTargets)
 		(this->*target.texture).reset();
@@ -1681,7 +1681,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->PSSetShaderResources(100, 2, nullOutputs);
 		context->PSSetShaderResources(114, 2, nullOutputs);
 		context->PSSetShaderResources(56, 1, nullOutputs);
-		context->PSSetShaderResources(54, 1, nullOutputs);
+		context->PSSetShaderResources(107, 1, nullOutputs);
 		context->PSSetShaderResources(109, 1, nullOutputs);
 		texVolCubeTr.swap(texVolCubeHistoryTr);
 		const auto voxelRect = voxelCloudManager.ScreenRect(cloudData.bottomZ, lowW, lowH);
@@ -2041,7 +2041,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->PSSetShaderResources(34, 1, &outputSrvs[2]);
 		auto* channels = texLightningChannels->srv.get();
 		auto* reflection = texLightningCubeLum->srv.get();
-		context->PSSetShaderResources(54, 1, &channels);
+		context->PSSetShaderResources(107, 1, &channels);
 		context->PSSetShaderResources(109, 1, &reflection);
 	}
 }

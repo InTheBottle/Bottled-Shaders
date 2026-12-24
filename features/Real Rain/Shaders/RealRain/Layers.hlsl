@@ -346,8 +346,14 @@ PS_OUTPUT main(VS_OUTPUT input)
 	const float2 clip = 2.0 * float2(screenUV.x, 1.0 - screenUV.y) - 1.0;
 	const float4 nearestPoint = mul(FrameBuffer::CameraViewProjInverse, float4(clip, nearestDepth, 1.0));
 	const float4 farthestPoint = mul(FrameBuffer::CameraViewProjInverse, float4(clip, farthestDepth, 1.0));
+#		if defined(REVERSE_Z)
+	// The smallest depth is the farthest point here
+	const float nearestDistance = nearestDepth <= 0.0 ? 1e6 : length(nearestPoint.xy / nearestPoint.w) * GAME_UNIT_TO_M;  // m, horizontal
+	const float farthestDistance = length(farthestPoint.xy / farthestPoint.w) * GAME_UNIT_TO_M;
+#		else
 	const float nearestDistance = length(nearestPoint.xy / nearestPoint.w) * GAME_UNIT_TO_M;  // m, horizontal
 	const float farthestDistance = farthestDepth >= 1.0 - 1e-6 ? 1e6 : length(farthestPoint.xy / farthestPoint.w) * GAME_UNIT_TO_M;
+#		endif
 	[branch] if (min(nearestDistance, farthestDistance) < 1.05 * RainLayers::Edges[farShell + 1] && max(nearestDistance, farthestDistance) > 0.95 * veilNear)
 	{
 		psout.NearLuminance.a = StretchGust(direction, horizontal, veilNear, veilNear);
@@ -418,7 +424,11 @@ PS_OUTPUT main(VS_OUTPUT input)
 	// distance would put the sky right next to the camera
 	const float rawDepth = TexSceneDepth.Load(int3(input.Position.xy, 0));
 	const float drawnDistance = length(input.CameraPosition.xy) * GAME_UNIT_TO_M;  // m, horizontal
+#		if defined(REVERSE_Z)
+	const bool sky = rawDepth <= 0.0;
+#		else
 	const bool sky = rawDepth >= 1.0 - 1e-6;
+#		endif
 	const float sceneDistance = sky ? 1e6 : drawnDistance * SharedData::GetScreenDepth(rawDepth) / input.Position.w;  // m, horizontal
 
 	const float4 dropVelocity = SharedData::realRainSettings.DropVelocity;  // game units per second
