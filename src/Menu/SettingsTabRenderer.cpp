@@ -604,6 +604,8 @@ namespace
 	}
 
 	bool g_fontsTabDrawn = false;
+	/// Set by RequestThemesTab until the Themes tab has been selected
+	bool g_themesTabRequested = false;
 
 	/** @brief Rebinding row; while the binding differs from its default, a reset button follows it. */
 	void KeybindingRow(const char* label, std::vector<InputCombo>& combo, const std::vector<InputCombo>& defaultCombo, bool& capturing, const char* id)
@@ -658,6 +660,11 @@ void SettingsTabRenderer::RenderThemeSaveNote()
 bool SettingsTabRenderer::IsThemeDirty()
 {
 	return themeDirty;
+}
+
+void SettingsTabRenderer::RequestThemesTab()
+{
+	g_themesTabRequested = true;
 }
 
 void SettingsTabRenderer::CheckThemeChanged(bool interacted)
@@ -844,7 +851,7 @@ void SettingsTabRenderer::RenderKeybindingsTab(SettingsState& state)
 void SettingsTabRenderer::RenderInterfaceTab()
 {
 	auto tabLabel = std::format("{}##{}", T("menu.settings.tab_interface", "Interface"), "GeneralInterfaceTab");
-	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading)) {
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, g_themesTabRequested ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
 		if (Util::BeginPillTabBar("##tabs")) {
 			RenderBehaviorTab();
 			RenderThemesTab();
@@ -871,7 +878,8 @@ void SettingsTabRenderer::RenderBehaviorTab()
 void SettingsTabRenderer::RenderThemesTab()
 {
 	auto tabLabel = std::format("{}##{}", T("menu.settings.tab_themes", "Themes"), "InterfaceThemesTab");
-	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading)) {
+	const auto flags = std::exchange(g_themesTabRequested, false) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, flags)) {
 		globals::menu->IgnoreSettingEditsThisFrame();
 		RenderThemeSaveNote();
 		RenderThemesSection();

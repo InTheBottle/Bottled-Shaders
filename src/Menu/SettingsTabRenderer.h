@@ -63,6 +63,8 @@ public:
 	static void RenderThemeSaveNote();
 	/** @brief Whether the theme differs from the selected theme's file, as of the last CheckThemeChanged(). */
 	static bool IsThemeDirty();
+	/** @brief Opens Interface > Themes the next time the General page draws. */
+	static void RequestThemesTab();
 	/**
 	 * @brief Compares the theme with the selected theme's file, for IsThemeDirty(). Call once a frame after the menu draws.
 	 * @param interacted A value was edited or something was clicked this frame; otherwise only a theme undo triggers the check.

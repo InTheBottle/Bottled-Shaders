@@ -42,6 +42,7 @@
 #include "Menu/OverlayRenderer.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "Menu/SettingsTabRenderer.h"
+#include "Menu/StatusBarRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "SaveManager.h"
 #include "ShaderCache.h"
@@ -904,7 +905,7 @@ void Menu::DrawSettings()
 		MenuHeaderRenderer::RenderHeader(isDocked);
 		Util::DrawRecacheBanner();
 
-		const float footerHeight = settings.Theme.ShowFooter ? MenuHeaderRenderer::GetStatusBarHeight() : 0.0f;
+		const float footerHeight = settings.Theme.ShowFooter ? StatusBarRenderer::GetHeight() : 0.0f;
 
 		// Static storage for menu state - must persist across frames
 		static size_t selectedMenu = 0;
@@ -932,7 +933,7 @@ void Menu::DrawSettings()
 			listHooks);
 
 		if (settings.Theme.ShowFooter)
-			MenuHeaderRenderer::RenderStatusBar();
+			StatusBarRenderer::Render(shortcuts);
 
 		// Global popups, once per frame
 		Util::DrawClearShaderCacheConfirmation();
