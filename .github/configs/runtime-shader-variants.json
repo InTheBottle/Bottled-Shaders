@@ -19,6 +19,32 @@
             { "profile": "vs_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] },
             { "profile": "ps_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] }
         ],
+        "GrassOptimizations/GrassCullingCS.hlsl": [
+            { "entry": "CullGrassV2", "defines": [] },
+            { "entry": "CullGrassV2", "defines": ["GRASS_COLLISION"] },
+            {
+                "entry": "CullGrassV2",
+                "defines": [
+                    "GRASS_COLLISION",
+                    "GRASS_LIGHTING",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CLOUD_SHADOWS",
+                    "TERRAIN_SHADOWS"
+                ]
+            },
+            {
+                "entry": "CullGrassV2",
+                "defines": [
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CLOUD_SHADOWS",
+                    "TERRAIN_SHADOWS"
+                ]
+            }
+        ],
         "RealRain/Curtains.hlsl": [
             { "profile": "vs_5_0", "entry": "main", "defines": [] },
             { "profile": "vs_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
