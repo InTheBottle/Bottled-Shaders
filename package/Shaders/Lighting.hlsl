@@ -3297,8 +3297,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		snowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
 		float3 treeSnowNormal = snowNormal;
 #			if defined(TREE_SNOW_COVERAGE_NORMAL)
-		snowNormal = normalize(treeSnowCoverageNormal + float3(0, 0, SnowCover::FoliageNormalBias));
+		float3 treeCoverNormal = treeSnowCoverageNormal;
+		float3 treeShapeNormal = frontFace ? vertexNormal : -vertexNormal;
+#			else
+		float3 treeCoverNormal = worldNormal;
+		float3 treeShapeNormal = vertexNormal;
 #			endif
+		// Needle normal maps alias into speckle under partial cover, so snow follows the branch until the seasonal snow line saturates it
+		snowNormal = normalize(lerp(treeShapeNormal, treeCoverNormal, saturate(snowEnvironment)) + float3(0, 0, SnowCover::FoliageNormalBias));
 		if (SharedData::snowCoverSettings.AffectTreeTint && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoFoliageTint)) {
 			SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 		}
@@ -3307,7 +3313,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 treeSnowNormal = snowNormal;
 		if (snowLODTree) {
 			treeSnowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
-			snowNormal = treeSnowNormal;
+			snowNormal = normalize(lerp(vertexNormal, snowNormal, saturate(snowEnvironment)) + float3(0, 0, SnowCover::FoliageNormalBias));
 			if (SharedData::snowCoverSettings.AffectTreeTint) {
 				SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 			}
