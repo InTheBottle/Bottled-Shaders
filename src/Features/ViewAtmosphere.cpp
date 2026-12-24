@@ -606,7 +606,7 @@ bool ViewAtmosphere::CompositeEnabled()
 		return false;
 	const auto& sky = globals::features::physicalSky;
 	const auto& fog = globals::features::exponentialHeightFog;
-	if (!(sky.loaded && sky.cbData.enabled) && !(fog.loaded && fog.settings.enabled))
+	if (!(sky.loaded && sky.cbData.enabled) && !fog.IsActive())
 		return false;
 	if (!mediumShaderRequested) {
 		mediumShaderRequested = true;
@@ -658,8 +658,8 @@ void ViewAtmosphere::CompositeAfterWater()
 	if (sky.loaded && sky.cbData.enabled && sky.cbData.enableVolumetricClouds)
 		sky.RenderVolumetricClouds(PhysicalSky::VolumetricCloudPass::kMainViewAndCubemap);
 
-	const std::array<uint32_t, 7> inheritedSlots = { 19, 22, 31, 76, 77, 78, 79 };
-	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 7> inherited;
+	const std::array<uint32_t, 8> inheritedSlots = { 19, 21, 22, 31, 76, 77, 78, 79 };
+	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, inheritedSlots.size()> inherited;
 	for (size_t i = 0; i < inheritedSlots.size(); ++i) {
 		context->PSGetShaderResources(inheritedSlots[i], 1, inherited[i].put());
 		auto* srv = inherited[i].get();
