@@ -33,6 +33,10 @@ Texture2D<float> FrontDepth : register(t4);
 #	include "PhysicalSky/Common.hlsli"
 #endif
 
+#if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+#	include "Common/ViewMedium.hlsli"
+#endif
+
 #include "Common/ShadowSampling.hlsli"
 
 #if defined(LIGHT_LIMIT_FIX)
@@ -133,10 +137,38 @@ float3 GetPointLighting(float3 positionWS, float2 screenPosition)
 static float3 Additive = 0.0;
 static float OITDepth = 0.0;
 
+float4 Compose(PS_INPUT input, float3 color, float3 highlight, float alpha, float coverage)
+{
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
+		Additive = PreExposure::Encode(max(highlight * coverage * saturate(input.Color.a * 2.0), 0.0));
+		return float4(PreExposure::Encode(max(color * alpha, 0.0)), alpha);
+	}
+	return float4(PreExposure::Encode(max(color * alpha + highlight * coverage * saturate(input.Color.a * 2.0), 0.0)), alpha);
+}
+
 float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float coverage)
 {
 	float3 positionWS = input.WorldPosition;
 	OITDepth = input.ViewDepth;
+
+#if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+	// Mirrors Effect.hlsl: sprites drawn after the post-water composite take the shared view medium in place of fog.
+	[branch] if (SharedData::PostWaterComposite)
+	{
+		const float2 screenUV = input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy * SharedData::BufferDim.zw;
+		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(positionWS, screenUV, LinearSampler);
+		if (input.Type & (ParticleSim::FlagBird | ParticleSim::FlagBat)) {
+			const float visibility = saturate(Color::RGBToLuminance(medium.transmittance));
+			alpha *= visibility;
+			coverage *= visibility;
+		} else {
+			color = ColorManagement::SceneColor::ScaleAndAddLinear(color, medium.transmittance, medium.luminance);
+			highlight = ColorManagement::SceneColor::ScaleByLinear(highlight, medium.transmittance);
+		}
+		return Compose(input, color, highlight, alpha, coverage);
+	}
+#endif
+
 	float fogFactor = 0.0;
 	float3 fogColor = 0.0;
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFog) {
@@ -172,12 +204,7 @@ float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float
 	highlight *= (1.0 - fogFactor) * (1.0 - heightFogFactor);
 	alpha *= 1.0 - heightFogFactor;
 	coverage *= 1.0 - heightFogFactor;
-
-	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
-		Additive = PreExposure::Encode(max(highlight * coverage * saturate(input.Color.a * 2.0), 0.0));
-		return float4(PreExposure::Encode(max(color * alpha, 0.0)), alpha);
-	}
-	return float4(PreExposure::Encode(max(color * alpha + highlight * coverage * saturate(input.Color.a * 2.0), 0.0)), alpha);
+	return Compose(input, color, highlight, alpha, coverage);
 }
 
 float SeedPuff(float2 uv, float seedValue, float axisView, float spin, float aaWidth, out float body, out float fibre)

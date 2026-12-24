@@ -1190,6 +1190,13 @@ PS_OUTPUT main(PS_INPUT input)
 #		else
 		blendedColor = ColorManagement::SceneColor::ScaleAndAddLinear(lightColor, medium.transmittance, medium.luminance);
 #		endif
+#		if defined(NIGHT_EYE) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+		[branch] if (NightEye::HasEyeshine())
+		{
+			const float3 eyeshine = NightEye::GetEyeshine() * saturate(Color::RGBToLuminance(baseTexColor.xyz)) * saturate(alpha);
+			blendedColor += ColorManagement::SceneColor::ScaleByLinear(eyeshine, medium.transmittance);
+		}
+#		endif
 	} else
 #	endif
 	{
