@@ -2832,6 +2832,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.xyz = Color::LinearToPBRMaterial(baseColor.xyz);
 
 #		if defined(GLINT)
+	material.Noise = screenNoise;
 	material.GlintScreenSpaceScale = max(1, glintParameters.x);
 #			if defined(SNOW_COVER_GLINT)
 	material.GlintLogMicrofacetDensity = SnowCover::DisabledGlintDensity;
@@ -3261,20 +3262,31 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 #		endif
 
+#		if defined(LANDSCAPE)
+		float snowLandHeight = 0;  // Blended (raw - 0.5) * HeightScale
+#			if defined(EMAT)
+		[branch] if (LANDSCAPE_PARALLAX_ENABLED)
+		{
+			if (!COMPUTE_TERRAIN_SHADOW_BASE(snowLandHeight))
+				snowLandHeight = 0;
+		}
+#			endif
+#		endif
+
 		float3 adjustedWorldPos = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 		float snowEnvironment = SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos);
 #		if defined(TRUE_PBR)
 #			if defined(TREE_ANIM)
 		float disp = 0;
 #			elif defined(LANDSCAPE)
-		float disp = sh0;  // GetTerrainHeight is already (raw - 0.5) * HeightScale
+		float disp = snowLandHeight;
 #			elif defined(EMAT)
 		float disp = snowHeightSampled ? (sh0 - 0.5) * displacementParams.HeightScale : 0;
 #			else
 		float disp = 0;
 #			endif
 #		elif defined(LANDSCAPE) && defined(EMAT)
-		float disp = sh0;  // GetTerrainHeight is already (raw - 0.5) * HeightScale
+		float disp = snowLandHeight;
 #		elif defined(EMAT) && !defined(TREE_ANIM)
 		float disp = snowHeightSampled ? (sh0 - 0.5) : 0;
 #		else
@@ -3341,6 +3353,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 		}
 	}
+#		if defined(PBR_MATO)
+	// Snow buries the projected layer, and its normal reaches the base layer's lighting.
+	projection.weight *= 1.0 - snowFactor;
+	baseWorldNormal = normalize(lerp(baseWorldNormal, worldNormal, snowFactor));
+#		endif
 #		if defined(LODLANDNOISE)
 	if (SnowCover::IsActive()) {
 		material.BaseColor *= lerp(lodLandNoiseScale, 1.0, snowFactor);
@@ -4449,7 +4466,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	indirectLobeWeights.specular *= eyeOcclusion;
 #	endif
 
-#	if defined(NIGHT_EYE)
+#	if defined(NIGHT_EYE) && !defined(LANDSCAPE)  // land uses the eyeshine mask's slot for Landscape Seams
 #		include "NightEye/LightingPS.hlsli"
 #	endif
 
