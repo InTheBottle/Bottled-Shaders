@@ -37,12 +37,11 @@ VSOut FullscreenVS(uint id : SV_VertexID)
 	return o;
 }
 
-void Accumulate(uint2 texel, float f, inout float4 w03, inout float2 w45, inout float3 color)
+void Accumulate(uint4 texel, float f, inout float4 w03, inout float2 w45, inout float3 color)
 {
 	w03 += f * float4(texel.x & 0xFF, (texel.x >> 8) & 0xFF, (texel.x >> 16) & 0xFF, texel.x >> 24);
 	w45 += f * float2(texel.y & 0xFF, (texel.y >> 8) & 0xFF);
-	const uint c = texel.y >> 16;
-	color += f * float3((c >> 11) / 31.0, ((c >> 5) & 63) / 63.0, (c & 31) / 31.0);
+	color += f / 255.0 * float3(texel.w & 0xFF, (texel.w >> 8) & 0xFF, (texel.w >> 16) & 0xFF);
 }
 
 struct PSOut
@@ -98,10 +97,10 @@ PSOut TerrainVTLodBakePS(VSOut input)
 		float4 w03 = 0;
 		float2 w45 = 0;
 		float3 vertexColor = 0;
-		Accumulate(LodTerrainData.Load(int3(base, 0)).xy, (1 - f.x) * (1 - f.y), w03, w45, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(1, 0), 0)).xy, f.x * (1 - f.y), w03, w45, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(0, 1), 0)).xy, (1 - f.x) * f.y, w03, w45, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(1, 1), 0)).xy, f.x * f.y, w03, w45, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base, 0)), (1 - f.x) * (1 - f.y), w03, w45, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(1, 0), 0)), f.x * (1 - f.y), w03, w45, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(0, 1), 0)), (1 - f.x) * f.y, w03, w45, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(1, 1), 0)), f.x * f.y, w03, w45, vertexColor);
 
 		// As loaded terrain's height blend (LandscapeHeightWeights, SharpenTerrainWeights): broken-up, smoothstepped
 		// weights sharpened by each layer's height, the diffuse alpha (its legacy height source).

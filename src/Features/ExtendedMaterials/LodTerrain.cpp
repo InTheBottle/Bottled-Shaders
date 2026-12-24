@@ -666,16 +666,18 @@ LodTerrain::CellJob LodTerrain::BuildCell(const LoadRequest& request, const Land
 				}
 				weights[0] = total < 255 ? 255 - total : 0;
 
-				uint32_t rgb565 = 0xFFFF;
+				// 8 bits a channel: normalized by its largest one, a coarser near-black grey turns green.
+				uint32_t rgb = 0xFFFFFF;
 				if (land.hasColors) {
 					const size_t colorIndex = ((qy * 16 + row) * 33 + qx * 16 + column) * 3;
-					rgb565 = ((land.colors[colorIndex] >> 3) << 11) | ((land.colors[colorIndex + 1] >> 2) << 5) | (land.colors[colorIndex + 2] >> 3);
+					rgb = land.colors[colorIndex] | (land.colors[colorIndex + 1] << 8) | (land.colors[colorIndex + 2] << 16);
 				}
 
 				const size_t texel = ((qy * kQuadVertices + row) * kSlotTexels + qx * kQuadVertices + column) * 4;
 				job.vertices[texel] = weights[0] | (weights[1] << 8) | (weights[2] << 16) | (weights[3] << 24);
-				job.vertices[texel + 1] = weights[4] | (weights[5] << 8) | (rgb565 << 16);
+				job.vertices[texel + 1] = weights[4] | (weights[5] << 8);
 				job.vertices[texel + 2] = std::bit_cast<uint32_t>(land.heights[(qy * 16 + row) * 33 + qx * 16 + column]);
+				job.vertices[texel + 3] = rgb;
 			}
 		}
 

@@ -112,6 +112,13 @@ struct SnowDeformation : Feature
 		bool trail = false;
 	};
 
+	struct alignas(16) CommonBufferData
+	{
+		float4 BlanketFade;  // Mirrors SnowBlanketSettings in SharedData.hlsli
+	};
+	STATIC_ASSERT_ALIGNAS_16(CommonBufferData);
+	CommonBufferData GetCommonBufferData() const;
+
 	struct SurfaceView
 	{
 		ID3D11ShaderResourceView* blanket = nullptr;

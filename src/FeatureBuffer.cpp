@@ -26,6 +26,7 @@
 #include "Features/RealRain.h"
 #include "Features/Skin.h"
 #include "Features/SnowCover.h"
+#include "Features/SnowDeformation.h"
 #include "Features/SoftBody.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
@@ -122,5 +123,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::radianceCascades.GetCommonBufferData(),
 		globals::features::softBody.GetCommonBufferData(),
 		globals::features::proceduralSun.GetCommonBufferData(),
-		globals::features::atmosphericOptics.GetCommonBufferData());
+		globals::features::atmosphericOptics.GetCommonBufferData(),
+		globals::features::snowDeformation.GetCommonBufferData());
 }

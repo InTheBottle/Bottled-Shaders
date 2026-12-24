@@ -1208,6 +1208,19 @@ bool UseSkylightingShadowVisibility()
 #	endif
 #	if defined(EM_TERRAIN_VT_OBJECTS)
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
+#		if defined(SNOW_COVER)
+Texture2D<float> TexSnowBlanket : register(t108);
+
+/** Height Snow Deformation lifts the loaded land by at a world position (BlanketAt in SnowDeformation/Common.hlsli). */
+float SnowBlanketRaise(float2 worldXY)
+{
+	const float4 blanketFade = SharedData::snowBlanketSettings.Fade;
+	const float2 fromCentre = abs(worldXY - blanketFade.xy);
+	const float fade = saturate(max(fromCentre.x, fromCentre.y) * blanketFade.z + blanketFade.w);
+	[branch] if (fade <= 0.0) return 0.0;
+	return TexSnowBlanket.SampleLevel(SampColorSampler, frac(worldXY / 8192.0 + 0.5 / 256.0), 0) * fade;
+}
+#		endif
 #	endif
 
 #	if defined(EXTENDED_TRANSLUCENCY) && !(defined(LOD) || defined(SKIN) || defined(HAIR) || defined(EYE) || defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS) || defined(DEPTH_WRITE_DECALS))
@@ -2218,6 +2231,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			baseColor.rgb = lerp(baseColor.rgb, Color::Albedo(TerrainVT::DecodeAlbedo(lodTerrain.albedo.rgb / coverage)), coverage);
 			// The page albedo carries the land's vertex tint; the LOD mesh's own vertex colour would darken it twice.
 			input.Color.rgb = lerp(input.Color.rgb, 1.0, coverage);
+#		if defined(LODLANDNOISE) && defined(SNOW_COVER)
+			lodLandNoiseScale = lerp(lodLandNoiseScale, 1.0, coverage);
+#		endif
 			// The page normal is tangent space on loaded land's basis (tangent +x, bitangent +y), here
 			// rebuilt around the LOD land's model-space normal.
 			const float3 lodNormal = normalize(normal.xyz);
@@ -2656,6 +2672,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			// band would cover a flat rock lying on the ground, so faces within ~8 degrees of the ground get a quarter of
 			// it. Embedded rocks meet the ground on shallow faces (20-30 degrees), which keep the full band.
 			const float band = EM_TERRAIN_OBJECT_BLEND * lerp(1.0, 0.25, smoothstep(0.95, 0.99, dot(surfaceNormal, groundNormal)));
+#		if defined(SNOW_COVER)
+			const float snowRaise = SnowBlanketRaise(absolutePosition.xy);
+			groundZ += snowRaise;
+#		endif
 			const float height = absolutePosition.z - groundZ;
 			const float edgeNoise = Random::ValueNoise2D(absolutePosition.xy * (1.0 / 24.0)) * 0.67 + Random::ValueNoise2D(absolutePosition.xy * (1.0 / 6.0)) * 0.33;
 			const float aboveGround = height - (edgeNoise - 0.5) * band;
@@ -2679,6 +2699,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					baseColor.rgb = lerp(baseColor.rgb, Color::Albedo(TerrainVT::DecodeAlbedo(ground.albedo.rgb / ground.albedo.a)), baseBlend);
 					// The page albedo carries the land's vertex tint in place of the object's.
 					input.Color.rgb = lerp(input.Color.rgb, 1.0, baseBlend);
+#		if defined(SNOW_COVER)
+					snowBuried = blend * saturate(snowRaise * 0.5);  // SnowBuryDepth (SnowDeformationDS.hlsl)
+#		endif
 					// The page normal is tangent space on the land's basis (tangent +x, bitangent +y), rebuilt around the ground normal.
 					const float3 groundTangent = normalize(float3(1.0, 0.0, 0.0) - groundNormal * groundNormal.x);
 					const float2 detailXY = ground.normalGloss.xy * 2.0 - 1.0;
@@ -2899,8 +2922,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	material.SpecularColor = 1.0;
 	// PBR pages: GetIndirectLobeWeights runs EnvBRDF where F0 > 0, and the G-buffer gloss is 1 - roughness, so
 	// image-based and deferred reflections follow the page like TruePBR land (min roughness: PBR::Constants).
-	material.F0 = lerp(lodPbrRmaos.w, baseColor.xyz, lodPbrRmaos.y) * lodPbrWeight;
-	material.Roughness = lerp(1.0, clamp(lodPbrRmaos.x, 0.04, 1.0), lodPbrWeight);
+	const float3 lodPbrF0 = lerp(lodPbrRmaos.w, baseColor.xyz, lodPbrRmaos.y);
+	const float lodPbrRoughness = clamp(lodPbrRmaos.x, 0.04, 1.0);
+	material.F0 = lodPbrF0 * lodPbrWeight;
+	material.Roughness = lerp(1.0, lodPbrRoughness, lodPbrWeight);
 #		else
 	material.SpecularColor = hasSpecular ? SpecularColor.xyz : 0;
 #		endif
@@ -2914,7 +2939,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	bool vanillaFresnelRoughness = false;
 	material.F0 = enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0;
 	if (hasSpecular && enableVanillaFresnel && !isEyeMaterial) {
-		material.F0 = saturate(glossiness * SpecularColor.xyz / Math::PI);
+		material.F0 = saturate(glossiness * material.SpecularColor / Math::PI);
 		float roughnessFromSpecular = (1.0 - glossiness) * (1.0 - glossiness);
 		float roughnessFromShininess = ShininessToRoughness(material.Shininess);
 		material.Roughness = lerp(roughnessFromShininess, roughnessFromSpecular, SharedData::vanillaFresnelSettings.SpecularRoughnessBlend * (1.0 - glossiness));
@@ -2926,6 +2951,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		material.Roughness = 0.1;
 		vanillaFresnelRoughness = true;
 	}
+#			if defined(EM_LOD_TERRAIN)
+	// TruePBR pages keep their own F0 and roughness, as TruePBR land skips this conversion.
+	material.F0 = lerp(material.F0, lodPbrF0, lodPbrWeight);
+	if (enableVanillaFresnel)
+		material.Roughness = lerp(material.Roughness, lodPbrRoughness, lodPbrWeight);
+#			endif
 	const float3 baseF0 = material.F0;
 #		endif  // VANILLA_FRESNEL
 #	endif      // TRUE_PBR
@@ -3798,7 +3829,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float3 V = dirLightContext.viewDir;
 		// Vanilla Blinn-Phong has no N.L: on LOD land's broad normals a low sun lights wide areas of half-vector-aligned
 		// texels it barely reaches, a fresnel-like glare that grows as the view steepens toward the sun.
-		dirLightOutput.specular *= saturate(dot(N, dirLightContext.lightDir));
+#		if defined(VANILLA_FRESNEL)
+		// Vanilla Fresnel's GGX already includes N.L.
+		if (!(SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX))
+#		endif
+			dirLightOutput.specular *= saturate(dot(N, dirLightContext.lightDir));
 		[branch] if (lodPbrWeight > 0.0)
 		{
 			// TruePBR land's sun specular (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
@@ -3809,7 +3844,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			const float NdotV = clamp(dot(N, V), EPSILON_DOT_CLAMP, 1.0);
 			const float D = BRDF::D_GGX(roughness, saturate(dot(N, H))) * LightDisk::GGXNormalization(roughness, dirLightContext.lightDisk);
 			const float visibility = BRDF::Vis_SmithJoint(roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
-			const float3 F = BRDF::F_Schlick(material.F0 / lodPbrWeight, saturate(dot(V, H)));
+#		if defined(SNOW_COVER)
+			const float3 pbrF0 = lerp(lodPbrF0, material.F0, snowFactor);
+#		else
+			const float3 pbrF0 = lodPbrF0;
+#		endif
+			const float3 F = BRDF::F_Schlick(pbrF0, saturate(dot(V, H)));
 			// Legacy light units, scaled as EvaluateWetnessLighting scales its PBR lobe in legacy shaders.
 			const float3 pbrSpecular = D * visibility * F * dirLightContext.lightColor * dirLightContext.detailedShadow * NdotL * Color::PBRLightingCompensation * Color::PBRLightingScale;
 			dirLightOutput.specular = lerp(dirLightOutput.specular, pbrSpecular, lodPbrWeight);
