@@ -225,15 +225,22 @@ void ProcessTerrainHeightWeights(TerrainHeightBlend blend, float heights[6], out
 
 #endif
 
+/// Height of each engine layer at coords, 0 for a layer under the weight floor or the gate.
+void SampleTerrainHeights(float2 coords, float mipLevels[6], DisplacementParams params[6], float layerGateThreshold, float4 w1, float2 w2, StochasticOffsets sharedOffset, out float heights[6])
+{
+	[unroll] for (uint i = 0; i < 6; i++)
+		heights[i] = 0;
+
+	EM_TERRAIN_FOREACH_LAYER(EM_TERRAIN_LAYER_SCALAR)
+}
+
 /// Blended landscape height at coords with a prepared blend (PrepareTerrainHeightBlend of the same w1, w2).
 float GetTerrainHeightPrepared(float screenNoise, PS_INPUT input, float2 coords, float mipLevels[6], DisplacementParams params[6], TerrainHeightBlend blend, float4 w1, float2 w2,
 	StochasticOffsets sharedOffset,
 	out float weights[6])
 {
-	float layerGateThreshold = blend.layerGateThreshold;
-	float heights[6] = { 0, 0, 0, 0, 0, 0 };
-
-	EM_TERRAIN_FOREACH_LAYER(EM_TERRAIN_LAYER_SCALAR)
+	float heights[6];
+	SampleTerrainHeights(coords, mipLevels, params, blend.layerGateThreshold, w1, w2, sharedOffset, heights);
 
 	float total = 0.0;
 	ProcessTerrainHeightWeights(blend, heights, weights, total);

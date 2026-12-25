@@ -13,11 +13,12 @@
 #include <vector>
 
 #include "Buffer.h"
+#include "EngineFixes/LandscapeSeamsFix.h"
 
 /**
  * @brief LAND layers and heights of a toroidal window of cells around the camera, which the RVT bakes under LOD
  * land (TerrainVTLodBake.ps.hlsl) and objects blend into the ground by (ExtendedMaterialsLodTerrain.hlsli). A worker
- * reads LAND and decodes layers to 256^2; the render thread uploads.
+ * reads LAND, blends it across quad borders (LandscapeSeamsFix) and decodes layers to 256^2; the render thread uploads.
  */
 class LodTerrain
 {
@@ -25,7 +26,7 @@ public:
 	static constexpr int32_t kCells = 32;  // EM_LOD_TERRAIN_CELLS, a power of two
 	static constexpr uint32_t kQuadVertices = 17;
 	static constexpr uint32_t kSlotTexels = 2 * kQuadVertices;
-	static constexpr uint32_t kLayers = 6;
+	static constexpr uint32_t kLayers = LandscapeSeamsFix::MaxLayers;  // EM_TERRAIN_LAYERS
 	static constexpr uint32_t kPaletteSize = 128;
 	static constexpr uint32_t kPaletteResolution = 256;
 	static constexpr uint32_t kPaletteMips = 9;
@@ -78,7 +79,7 @@ public:
 private:
 	struct alignas(16) WindowCB
 	{
-		float4 Window;  // xy: window corner (absolute world units), z: 1 when the window holds data, w: 1 to height-blend layers
+		float4 Window;  // xy: window corner (absolute world units), z: 1 when the window holds data, w: layer UV tiles across a quad
 		int32_t Cell[4];
 		float4 VTBakeRect;                   // terrain virtual texture bake: xy world minimum of the tile (border included), zw its size
 		float4 VTBakeEyeRect;                // VTBakeRect with xy minus the camera
@@ -122,21 +123,10 @@ private:
 	};
 	using Job = std::variant<PaletteJob, CellJob>;
 
-	/// Raw LAND layers of one cell.
+	/// The LAND record of one cell.
 	struct LandRecord
 	{
-		struct Layer
-		{
-			RE::FormID texture = 0;
-			uint16_t order = 0;
-			std::array<uint8_t, kQuadVertices * kQuadVertices> weight{};
-		};
-		struct Quad
-		{
-			RE::FormID base = 0;
-			std::vector<Layer> layers;
-		};
-		std::array<Quad, 4> quads;
+		std::array<LandscapeSeamsFix::Quad, 4> quads;  // south-west, south-east, north-west, north-east
 		std::array<uint8_t, 33 * 33 * 3> colors{};
 		bool hasColors = false;
 		/// VHGT heights, world units, row 0 south; kNoHeight without a VHGT.
@@ -159,7 +149,12 @@ private:
 
 	void WorkerLoop(std::stop_token stop);
 	bool ReadLand(RE::TESWorldSpace* worldSpace, int32_t x, int32_t y, LandRecord& out);
-	uint8_t AcquireLayer(RE::FormID landTexture, std::vector<uint8_t>& acquired);
+	/** @brief Cell (x, y)'s LAND of the worker's worldspace, or nullptr when it has none; kept until TakeLand. */
+	const LandRecord* PeekLand(int32_t x, int32_t y);
+	std::unique_ptr<LandRecord> TakeLand(int32_t x, int32_t y);
+	/** @brief Registers the quads that decide how cell (x, y) blends: its own and its eight neighbours'. */
+	void RegisterQuads(int32_t x, int32_t y);
+	uint8_t AcquireLayer(RE::TESLandTexture* landTexture, std::vector<uint8_t>& acquired);
 	void Release(uint64_t id);
 	CellJob BuildCell(const LoadRequest& request, const LandRecord& land, std::vector<uint8_t>& acquired);
 
@@ -194,10 +189,12 @@ private:
 	// Worker only.
 	RE::TESWorldSpace* workerWorldSpace = nullptr;
 	std::unordered_map<RE::TESFile*, RE::TESFile*> duplicates;
+	/// LAND read for a neighbour ahead of the cell's own request; null where a cell has none.
+	std::unordered_map<uint32_t, std::unique_ptr<LandRecord>> lands;
 	std::array<uint32_t, kPaletteSize> paletteRefs{};
-	std::array<RE::FormID, kPaletteSize> paletteOwner{};
-	std::unordered_map<RE::FormID, uint8_t> paletteSlots;
-	std::unordered_set<RE::FormID> failedTextures;
+	std::array<RE::TESLandTexture*, kPaletteSize> paletteOwner{};
+	std::unordered_map<RE::TESLandTexture*, uint8_t> paletteSlots;
+	std::unordered_set<RE::TESLandTexture*> failedTextures;
 
 	std::unordered_map<uint64_t, std::vector<uint8_t>> cellRefs;
 

@@ -13,6 +13,10 @@
 static const float HEIGHT_INFLUENCE = 0.3;  // How much height affects blending (0=pure stochastic, 1=pure height)
 static const float2x2 SKEW_MATRIX = float2x2(1.0, 0.0, -0.57735027, 1.15470054);
 static const float WORLD_SCALE = 332.54;
+// World units WORLD_SCALE lattice cells span on landscape: a LOD block of 4 x 4 cells.
+static const float LANDSCAPE_LATTICE_UNITS = 16384.0;
+// Landscape lattice cells repeat after this many: far from the origin they outgrow hash2D2D's precision.
+static const float LANDSCAPE_LATTICE_PERIOD = 1024.0;
 // Mesh UVs already tile, so one lattice cell maps to one UV tile.
 static const float MESH_SCALE = 1.0;
 static const float2 HASH_MULTIPLIER = float2(1271.5151, 3337.8237);
@@ -92,6 +96,12 @@ inline float StochasticCornerWeight(float2 skewUV, float2 cell)
 		c2 = t;                                       \
 	}
 
+// period < 1 leaves the cell as is. The max() is for fxc: a literal 0 period would otherwise warn X4008.
+inline float2 WrapCell(float2 cell, float period)
+{
+	return period >= 1.0 ? cell - period * floor(cell / max(period, 1.0)) : cell;
+}
+
 // Two highest barycentric corners of the triangular grid.
 // Near c1/c2 ties, fade w2 so the discarded corner cannot pop;
 // near c0/c1 ties, disable that fade so the primary swap stays symmetric.
@@ -99,7 +109,8 @@ inline float StochasticCornerWeight(float2 skewUV, float2 cell)
 // Corners are chosen once per 2x2 quad, so each tap's UV offset is constant across the quad and
 // Sample/SampleBias get clean implicit derivatives (hardware mip and anisotropic filtering).
 // Weights stay per pixel, evaluated against the quad's corners.
-inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, float2 pixelPos)
+// period >= 1 hashes the cells modulo period.
+inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, float2 pixelPos, float period = 0.0)
 {
 	STOCHASTIC_CORNERS(uv, scale)
 
@@ -122,16 +133,10 @@ inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, 
 	float w2 = b2 * b2 * (b1 < b2 ? 1.0 : fade);
 
 	StochasticOffsets o;
-	o.offset1 = hash2D2D(tapCells.xy);
-	o.offset2 = hash2D2D(tapCells.zw);
+	o.offset1 = hash2D2D(WrapCell(tapCells.xy, period));
+	o.offset2 = hash2D2D(WrapCell(tapCells.zw, period));
 	o.tap1Weight = w1 * rcp(max(w1 + w2, 1e-8));
 	return o;
-}
-
-// period < 1 leaves the cell as is. The max() is for fxc: a literal 0 period would otherwise warn X4008.
-inline float2 WrapCell(float2 cell, float period)
-{
-	return period >= 1.0 ? cell - period * floor(cell / max(period, 1.0)) : cell;
 }
 
 // Per-pixel corners, no quad read: sample with an explicit mip level or gradients, because plain Sample would
@@ -167,10 +172,11 @@ inline float2 StochasticCellUV(float2 cell, float scale)
 	return mul(float2x2(1.0, 0.0, 0.5, 0.8660254), cell) / scale;
 }
 
+// One lattice over absolute world xy: the landscape's UVs restart at every quad and LOD block, which would cut the pattern there.
 // pixelPos is SV_Position.xy; it selects the pixel's slot in its 2x2 quad.
-inline StochasticOffsets ComputeStochasticOffsets(float2 landscapeUV, float2 pixelPos)
+inline StochasticOffsets ComputeStochasticOffsetsLandscape(float2 worldXY, float2 pixelPos)
 {
-	return ComputeStochasticOffsetsScaled(landscapeUV, WORLD_SCALE, pixelPos);
+	return ComputeStochasticOffsetsScaled(worldXY / LANDSCAPE_LATTICE_UNITS, WORLD_SCALE, pixelPos, LANDSCAPE_LATTICE_PERIOD);
 }
 
 inline StochasticOffsets ComputeStochasticOffsetsMesh(float2 meshUV, float2 pixelPos)

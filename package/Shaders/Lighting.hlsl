@@ -1369,21 +1369,30 @@ LandscapeBlend BlendLandscapeLayers(PS_INPUT input, float2 uv, bool landscapeSea
 #		endif  // !EM_TERRAIN_VT_LAND
 #	endif      // LANDSCAPE
 
-#	if defined(LANDSCAPE) && defined(EMAT)
-/// Height-sharpened landscape layer weights at `coords` (sum 1), from the engine layers of `input`, and
-/// the raw blended height there at HeightScale 1 (TruePBR layer scales kept) and full height blending:
-/// what the terrain virtual texture's height layer stores and what GetParallaxCoords blends near the camera.
-/// @param mipLevels Shared mip of the six layers (ExtendedMaterials::InitializeTerrainMipLevels).
-float LandscapeHeightWeights(PS_INPUT input, float2 coords, float mipLevels[6], StochasticOffsets sharedOffset, out float weights[6])
+#	if defined(LANDSCAPE) && defined(EMAT) && defined(EM_VT_BAKE)
+/// Height of borrowed layer `layer`, sampled as SampleTerrainHeights samples the engine's.
+float BorrowedLayerHeight(uint layer, Texture2D<float4> colorTexture, Texture2D<float4> displacementTexture, float weight, float2 coords, float mipLevel, StochasticOffsets sharedOffset)
 {
-	float4 w1 = input.LandBlendWeights1;
-	float2 w2 = input.LandBlendWeights2.xy;
-	const float totalWeight = dot(w1, 1.0) + w2.x + w2.y;
-	if (totalWeight > 0.0) {
-		w1 /= totalWeight;
-		w2 /= totalWeight;
+	float height = 0.0;
+	[branch] if (weight > 0.01)
+	{
+		[branch] if (LandscapeSeams::HasFlag(LandscapeSeams::FlagDisplacement, layer))
+		{
+			height = (ExtendedMaterials::TerrainParallaxTexSample(displacementTexture, coords, mipLevel, sharedOffset, layer).x - 0.5) * LandscapeSeams::Data.PBRParams[layer].y;
+		}
+#		if !defined(TRUE_PBR)
+		else
+		{
+			height = ExtendedMaterials::TerrainParallaxTexSample(colorTexture, coords, mipLevel, sharedOffset, layer).w - 0.5;
+		}
+#		endif
 	}
+	return height;
+}
 
+/// Blended landscape height at HeightScale 1; height blending also sharpens the weights (sum 1, the two borrowed layers last).
+float BlendLandscapeHeights(float2 world, float2 coords, float mipLevels[6], StochasticOffsets sharedOffset, inout float4 w1, inout float4 w2)
+{
 	DisplacementParams params[6];
 	[unroll] for (uint i = 0; i < 6; i++)
 	{
@@ -1401,17 +1410,26 @@ float LandscapeHeightWeights(PS_INPUT input, float2 coords, float mipLevels[6], 
 	params[5].HeightScale = LandscapeTexture6PBRParams.y;
 #		endif
 
-	const float blendFactor = SharedData::extendedMaterialSettings.EnableHeightBlending ? 1.0 : 0.0;
-	if (SharedData::extendedMaterialSettings.EnableHeightBlending)
-		ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, w1, w2);
-	w1 = lerp(w1, smoothstep(0, 1, w1), blendFactor);
-	w2 = lerp(w2, smoothstep(0, 1, w2), blendFactor);
-	const ExtendedMaterials::TerrainHeightBlend blend = ExtendedMaterials::PrepareTerrainHeightBlend(blendFactor, w1, w2, params);
-	return ExtendedMaterials::GetTerrainHeightPrepared(0.0, input, coords, mipLevels, params, blend, w1, w2, sharedOffset, weights);
-}
-#	endif
+	const bool heightBlend = SharedData::extendedMaterialSettings.EnableHeightBlending;
+	if (heightBlend)
+		ExtendedMaterials::ShapeTerrainWeights(world, Permutation::HeightPyramidSlices, w1, w2);
 
-#	if defined(LANDSCAPE) && defined(EMAT) && defined(EM_VT_BAKE)
+	float engineHeights[6];
+	ExtendedMaterials::SampleTerrainHeights(coords, mipLevels, params, 0.0, w1, w2.xy, sharedOffset, engineHeights);
+	float heights[EM_TERRAIN_LAYERS];
+	[unroll] for (uint j = 0; j < 6; j++)
+		heights[j] = engineHeights[j];
+	heights[6] = BorrowedLayerHeight(0, LandscapeSeams::Color0, LandscapeSeams::Displacement0, w2.z, coords, mipLevels[0], sharedOffset);
+	heights[7] = BorrowedLayerHeight(1, LandscapeSeams::Color1, LandscapeSeams::Displacement1, w2.w, coords, mipLevels[0], sharedOffset);
+
+	float height;
+	if (heightBlend)
+		height = ExtendedMaterials::SharpenTerrainLayers(heights, w1, w2);
+	else
+		height = dot(w1, float4(heights[0], heights[1], heights[2], heights[3])) + dot(w2, float4(heights[4], heights[5], heights[6], heights[7]));
+	return height;
+}
+
 struct VTBakeOutput
 {
 	float4 Albedo: SV_Target0;
@@ -1429,21 +1447,19 @@ struct VTBakeOutput
 /// diffuse do; shading keeps only the vertex brightness where the page shows.
 VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 {
+	const float2 world = input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy;
 	const bool landscapeSeams = LandscapeSeams::IsActive();
 	[branch] if (landscapeSeams)
 	{
-		LandscapeSeams::Load(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.LandBlendWeights1, input.LandBlendWeights2);
+		LandscapeSeams::Load(world, input.LandBlendWeights1, input.LandBlendWeights2);
 	}
 
-	float totalWeight = dot(input.LandBlendWeights1, 1.0) + input.LandBlendWeights2.x + input.LandBlendWeights2.y;
-	if (landscapeSeams) {
-		totalWeight += dot(LandscapeSeams::ExtraWeights, 1.0);
-		if (totalWeight > 0.0)
-			LandscapeSeams::ExtraWeights /= totalWeight;
-	}
+	float4 w1 = input.LandBlendWeights1;
+	float4 w2 = float4(input.LandBlendWeights2.xy, LandscapeSeams::ExtraWeights);
+	const float totalWeight = dot(w1, 1.0) + dot(w2, 1.0);
 	if (totalWeight > 0.0) {
-		input.LandBlendWeights1 /= totalWeight;
-		input.LandBlendWeights2.xy /= totalWeight;
+		w1 /= totalWeight;
+		w2 /= totalWeight;
 	}
 
 	const float2 uv = input.TexCoord0.xy;
@@ -1451,23 +1467,19 @@ VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 	float maxTexDim;
 	ExtendedMaterials::InitializeTerrainMipLevels(uv, mipLevels, maxTexDim);
 #		if defined(TERRAIN_VARIATION)
-	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.TexCoord0.zw, input.Position.xy);
+	StochasticOffsets sharedOffset = ComputeStochasticOffsetsLandscape(world, input.Position.xy);
 #		else
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #		endif
 
-	// Height blending covers only the engine layers; they keep their share beside the borrowed ones.
 	float height = 0.0;
 	[branch] if (LANDSCAPE_PARALLAX_ENABLED)
 	{
-		float weights[6];
-		height = LandscapeHeightWeights(input, uv, mipLevels, sharedOffset, weights);
-		if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
-			const float engineShare = dot(input.LandBlendWeights1, 1.0) + input.LandBlendWeights2.x + input.LandBlendWeights2.y;
-			input.LandBlendWeights1 = float4(weights[0], weights[1], weights[2], weights[3]) * engineShare;
-			input.LandBlendWeights2.xy = float2(weights[4], weights[5]) * engineShare;
-		}
+		height = BlendLandscapeHeights(world, uv, mipLevels, sharedOffset, w1, w2);
 	}
+	input.LandBlendWeights1 = w1;
+	input.LandBlendWeights2.xy = w2.xy;
+	LandscapeSeams::ExtraWeights = w2.zw;
 
 	const LandscapeBlend blend = BlendLandscapeLayers(input, uv, landscapeSeams LANDSCAPE_OFFSET_ARG);
 
@@ -1697,7 +1709,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(LANDSCAPE)
 #		if defined(TERRAIN_VARIATION) || defined(EMAT)
 #			if defined(TERRAIN_VARIATION)
-	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.TexCoord0.zw, input.Position.xy);
+	StochasticOffsets sharedOffset = ComputeStochasticOffsetsLandscape(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.Position.xy);
 #			else
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #			endif
@@ -1949,8 +1961,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 
 #			if !defined(EM_TERRAIN_VT_LAND)  // the virtual texture bakes the broken-up weights per page
-		if (SharedData::extendedMaterialSettings.EnableHeightBlending)
-			ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.LandBlendWeights1, input.LandBlendWeights2.xy);
+		if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
+			float4 w2 = float4(input.LandBlendWeights2.xy, LandscapeSeams::ExtraWeights);
+			ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, Permutation::HeightPyramidSlices, input.LandBlendWeights1, w2);
+			input.LandBlendWeights2.xy = w2.xy;
+			LandscapeSeams::ExtraWeights = w2.zw;
+		}
 #			endif
 		float weights[6];
 		weights[0] = input.LandBlendWeights1.x;

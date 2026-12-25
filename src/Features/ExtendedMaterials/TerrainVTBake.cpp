@@ -5,6 +5,7 @@
 #include <cmath>
 #include <sstream>
 
+#include "EngineFixes/LandscapeSeamsFix.h"
 #include "Features/TerrainVariation.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -354,8 +355,10 @@ void TerrainVTBake::ShaderHacks()
 {
 	auto* context = globals::d3d::context;
 	auto* state = globals::state;
-	auto* vertexShader = GetBakeShader(vertexShaders, state->currentVertexDescriptor, "vs_5_0", "main");
-	auto* pixelShader = GetBakeShader(pixelShaders, state->currentPixelDescriptor, "ps_5_0", "TerrainVTBakePS");
+	// The seams bit is a runtime branch on land, not a permutation.
+	constexpr uint32_t seams = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
+	auto* vertexShader = GetBakeShader(vertexShaders, state->currentVertexDescriptor & ~seams, "vs_5_0", "main");
+	auto* pixelShader = GetBakeShader(pixelShaders, state->currentPixelDescriptor & ~seams, "ps_5_0", "TerrainVTBakePS");
 
 	// The draw still runs: with no target and no pixel shader it writes nothing.
 	if (!vertexShader || !pixelShader) {
@@ -371,6 +374,7 @@ void TerrainVTBake::ShaderHacks()
 	context->RSSetState(rasterState.get());
 	// The tile the vertex shader draws into (VTBakeRect).
 	lod->Bind(context);
+	LandscapeSeamsFix::GetInstance().BindDisplacements(context, LodTerrain::kDataSlot);
 	context->VSSetShader(static_cast<ID3D11VertexShader*>(vertexShader), nullptr, 0);
 	context->PSSetShader(static_cast<ID3D11PixelShader*>(pixelShader), nullptr, 0);
 }
