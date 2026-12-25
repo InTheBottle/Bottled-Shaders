@@ -543,14 +543,13 @@ namespace SharedData
 		uint Enable;
 		uint EnableGGX;
 		uint EnableDynamicCubemapsConversion;
-		uint EnableEyeSpecialHandling;
 		float RoughnessMultiplier;
 		float SpecularRoughnessBlend;
 		float BaseF0Multiplier;
 		float MinF0;
 		float CubemapToF0Multiplier;
 		float ComplexMaterialF0Multiplier;
-		float2 pad;
+		float3 pad;
 	};
 
 	struct SnowCoverSettings

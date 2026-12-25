@@ -243,11 +243,8 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #endif
 
 	const bool notSky = abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6;
-	// Eyes (mask profile 4) take the game's ambient and reflections, as in Lighting.hlsl.
+	// Eyes (mask profile 4) skip the interior reflection floor: it outshines the light on a face in the dark.
 	const bool eyePixel = MasksTexture[dispatchID.xy].y > 3.5;
-#if defined(IBL)
-	const bool iblLit = SharedData::iblSettings.EnableIBL && !eyePixel;
-#endif
 #if defined(RADIANCE_CASCADES)
 	const bool rcActive = notSky && RcActive();
 #endif
@@ -353,7 +350,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #	endif
 
 #	if defined(IBL)
-			if (iblLit) {
+			if (SharedData::iblSettings.EnableIBL) {
 				float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 				float3 fullSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
 				float3 envSpecular, skySpecular;
@@ -361,7 +358,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 				if (SharedData::iblSettings.DALCMode >= 2) {
 					float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
 					float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
-					if (SharedData::InInterior)
+					if (SharedData::InInterior && !eyePixel)
 						envRadiance = max(envRadiance, envSample);
 					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;

@@ -66,15 +66,44 @@ static thread_local std::vector<bool> s_perfEventEmitted;
 
 namespace
 {
-	bool ContainsEye(std::string_view a_name)
+	constexpr char FoldPathChar(char a_char)
 	{
-		constexpr std::string_view eye = "eye";
-		return std::search(
-				   a_name.begin(), a_name.end(),
-				   eye.begin(), eye.end(),
-				   [](char a_lhs, char a_rhs) {
-					   return static_cast<char>(std::tolower(static_cast<unsigned char>(a_lhs))) == a_rhs;
-				   }) != a_name.end();
+		if (a_char == '/')
+			return '\\';
+		return a_char >= 'A' && a_char <= 'Z' ? static_cast<char>(a_char + ('a' - 'A')) : a_char;
+	}
+
+	bool ContainsAny(std::string_view a_text, std::initializer_list<std::string_view> a_lowercaseWords)
+	{
+		return std::ranges::any_of(a_lowercaseWords, [&](std::string_view a_word) {
+			return !std::ranges::search(a_text, a_word, std::ranges::equal_to{}, FoldPathChar).empty();
+		});
+	}
+
+	// Lashes and brows count too: like the eyes they must stay as dark as the light that falls on them.
+	bool IsEyeShape(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material)
+	{
+		using Feature = RE::BSShaderMaterial::Feature;
+		const auto skinned = [&] { return a_geometry.GetGeometryRuntimeData().skinInstance != nullptr; };
+		const auto named = [&](std::initializer_list<std::string_view> a_words) { return ContainsAny(a_geometry.name.c_str(), a_words); };
+		const auto textured = [&](std::initializer_list<std::string_view> a_words) {
+			return a_material.diffuseTexture && ContainsAny(a_material.diffuseTexture->name.c_str(), a_words);
+		};
+		switch (a_material.GetFeature()) {
+		case Feature::kEye:
+			return true;
+		case Feature::kEnvironmentMap:
+			// Overlays such as CVEO's EnvironmentScleraLayer only show by their texture folder that they are eyes.
+			return named({ "eye" }) || (skinned() && textured({ "\\eyes\\" }));
+		case Feature::kGlowMap:
+			return skinned() && (named({ "eye" }) || textured({ "\\eyes\\" }));
+		case Feature::kHairTint:
+			return named({ "lashes", "eyelash", "brows", "eyebrow" }) || textured({ "lashes", "eyelash", "brows", "eyebrow", "brow\\" });
+		case Feature::kDefault:
+			return skinned() && named({ "lashes", "eyelash" });
+		default:
+			return false;
+		}
 	}
 
 	bool IsEyePass(const RE::BSShader* a_shader, const RE::BSRenderPass* a_pass)
@@ -85,22 +114,14 @@ namespace
 				return true;
 		}
 
-		if (!a_pass || !a_pass->shaderProperty)
+		if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 			return false;
 
 		const auto* lightingProperty = a_pass->shaderProperty->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get() ?
 		                                   static_cast<const RE::BSLightingShaderProperty*>(a_pass->shaderProperty) :
 		                                   nullptr;
-		if (!lightingProperty || !lightingProperty->material)
-			return false;
-
-		const auto feature = lightingProperty->material->GetFeature();
-		if (feature == RE::BSShaderMaterial::Feature::kEye)
-			return true;
-
-		return feature == RE::BSShaderMaterial::Feature::kEnvironmentMap &&
-		       a_pass->geometry &&
-		       ContainsEye(a_pass->geometry->name.c_str());
+		return lightingProperty && lightingProperty->material &&
+		       IsEyeShape(*a_pass->geometry, *static_cast<const RE::BSLightingShaderMaterialBase*>(lightingProperty->material));
 	}
 
 	class LoadingMenuEvents final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
@@ -211,7 +232,7 @@ void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
 		return;
 
 	ID3D11PixelShader* target = variant.full;
-	if (variant.eyeEligible && EyeShading::IsEyePass(variant.descriptor)) {
+	if (variant.eyeEligible && EyeShading::IsEyePass(variant.descriptor, a_pass)) {
 		if (!variant.eyeResolved) {
 			variant.eyeResolved = true;
 			auto* eye = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::EyeShading));

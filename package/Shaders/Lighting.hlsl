@@ -1031,7 +1031,7 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 #		include "WaterEffects/WaterCaustics.hlsli"
 #	endif
 
-#	if defined(EYE)
+#	if defined(EYE) || defined(EYE_SHADING)
 #		undef WETNESS_EFFECTS
 #	endif
 
@@ -1137,10 +1137,20 @@ bool HasSpecular()
 
 bool IsEyeMaterial()
 {
-#	if defined(EYE)
+#	if defined(EYE) || defined(EYE_SHADING)
 	return true;
 #	else
 	return (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
+#	endif
+}
+
+// Lashes, brows and Argonian brow feathers share the eye's flag but take soft light and menu ambient like hair.
+bool IsEyeball()
+{
+#	if defined(HAIR)
+	return false;
+#	else
+	return IsEyeMaterial();
 #	endif
 }
 
@@ -1149,18 +1159,18 @@ bool HasSoftLighting()
 #	if defined(SSS) && defined(SKIN) && defined(DEFERRED)
 	return false;
 #	else
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::SoftLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::SoftLighting);
 #	endif
 }
 
 bool HasRimLighting()
 {
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::RimLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::RimLighting);
 }
 
 bool HasBackLighting()
 {
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::BackLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::BackLighting);
 }
 
 bool UseSkylightingShadowVisibility()
@@ -1170,7 +1180,7 @@ bool UseSkylightingShadowVisibility()
 	if (PBR::IsFoliageMaterial(PBRFlags) && (PBRFlags & PBR::Flags::Subsurface) != 0)
 		return true;
 #		endif
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
 #	else
 	return false;
 #	endif
@@ -2033,8 +2043,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	diffuseUv = uv;
 #	endif  // SPARKLE
 
-#	if defined(EYE_SHADING) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	diffuseUv = EyeShading::GetIrisUV(diffuseUv, viewDirection, tbnTr);
+#	if defined(EYE_SHADING) && !defined(MODELSPACENORMALS)
+	diffuseUv = EyeShading::GetIrisUV(diffuseUv, viewDirection, tbnTr, TexNormalSampler.Sample(SampNormalSampler, uv).w);
 #	endif
 
 	float4 baseColor = 0;
@@ -2951,12 +2961,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	material.backLightColor = ColorManagement::TextureToWorking(backLightColor.xyz);
 
 #		if defined(VANILLA_FRESNEL)
-	const bool enableVanillaFresnel = SharedData::vanillaFresnelSettings.Enable;
-	const bool isEyeMaterial = IsEyeMaterial();
-	const bool vanillaFresnelEye = enableVanillaFresnel && isEyeMaterial && SharedData::vanillaFresnelSettings.EnableEyeSpecialHandling;
+	// The conversion would turn the whole eye, lashes included, into a mirror.
+	const bool enableVanillaFresnel = SharedData::vanillaFresnelSettings.Enable && !IsEyeMaterial();
 	bool vanillaFresnelRoughness = false;
 	material.F0 = enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0;
-	if (hasSpecular && enableVanillaFresnel && !isEyeMaterial) {
+	if (hasSpecular && enableVanillaFresnel) {
 		material.F0 = saturate(glossiness * material.SpecularColor / Math::PI);
 		float roughnessFromSpecular = (1.0 - glossiness) * (1.0 - glossiness);
 		float roughnessFromShininess = ShininessToRoughness(material.Shininess);
@@ -2964,11 +2973,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		vanillaFresnelRoughness = true;
 	}
 	material.F0 = max((enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0), material.F0 * SharedData::vanillaFresnelSettings.BaseF0Multiplier);
-	if (vanillaFresnelEye) {
-		material.F0 = 0.027;
-		material.Roughness = 0.1;
-		vanillaFresnelRoughness = true;
-	}
 #			if defined(EM_LOD_TERRAIN)
 	// TruePBR pages keep their own F0 and roughness, as TruePBR land skips this conversion.
 	material.F0 = lerp(material.F0, lodPbrF0, lodPbrWeight);
@@ -3126,7 +3130,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					} else {
 #				endif
 						material.Roughness = lerp(originRoughness, material.Roughness, envMask);
-						if (!isEyeMaterial && !usingDynamicCubemap) {
+						if (!usingDynamicCubemap) {
 							material.F0 = saturate(material.F0 + envMask * Color::UndoEnbColorPow(material.BaseColor));
 							material.BaseColor = lerp(material.BaseColor, 0, envMask);
 						}
@@ -3163,20 +3167,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(CS_HAIR_SHADING)
 	vanillaFresnelRoughness = vanillaFresnelRoughness && !SharedData::hairSpecularSettings.Enabled;
 #		endif
-	if (vanillaFresnelRoughness) {
-		if (vanillaFresnelEye) {
-			material.F0 = 0.027;
-			material.Roughness = 0.1;
-		}
+	if (vanillaFresnelRoughness)
 		material.Roughness = clamp(material.Roughness * SharedData::vanillaFresnelSettings.RoughnessMultiplier, 0.04, 1.0);
-	}
 #	endif
 
 #	if defined(EYE_SHADING)
 	EyeShading::ApplyCornea(material);
-#		if defined(DYNAMIC_CUBEMAPS)
-	envColor = 0.0;
-#		endif
 #	endif
 
 	{
@@ -3195,6 +3191,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			material.Roughness = FilterSpecularRoughness(material.Roughness, specularAAKernel);
 #	if defined(TRUE_PBR)
 			material.CoatRoughness = FilterSpecularRoughness(material.CoatRoughness, specularAAKernel);
+#	elif defined(EYE_SHADING)
+			material.CorneaRoughness = FilterSpecularRoughness(material.CorneaRoughness, specularAAKernel);
 #	else
 			const float filteredShininess = FilterSpecularShininess(material.Shininess, specularAAKernel);
 			material.Glossiness *= (filteredShininess + 2.0) / (material.Shininess + 2.0);
@@ -3494,7 +3492,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 
 #		if defined(CS_SKIN) && !defined(SKIN) && !defined(EYE)
-	[branch] if (Skin::skinGearParams.w > 0.0)
+	[branch] if (Skin::skinGearParams.w > 0.0 && !IsEyeMaterial())
 	{
 		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz).y);
 		[branch] if (gearSoak > 0.0)
@@ -3508,13 +3506,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif
 
+#		if defined(ENVMAP) || defined(GLOWMAP)
+	if (IsEyeMaterial())  // no water film, as for the EYE technique
+		wetnessState = WetnessEffects::InitSurfaceWetnessState(worldNormal.xyz, 1.0);
+#		endif
+
 	float3 wetnessNormal = wetnessState.normal;
 	waterRoughnessSpecular = wetnessState.roughness;
 	float wetnessFilmRoughness = waterRoughnessSpecular;
 
 	float3 wetnessNormalDdx = ddx_coarse(wetnessNormal);
 	float3 wetnessNormalDdy = ddy_coarse(wetnessNormal);
-	float wetnessKernelRoughness2 = min(Math::INV_PI * (dot(wetnessNormalDdx, wetnessNormalDdx) + dot(wetnessNormalDdy, wetnessNormalDdy)), 0.18);
+	// Thin lash and brow cards bend so fast that a widened highlight would whiten them.
+	float wetnessKernelRoughness2 = IsEyeMaterial() ? 0.0 : min(Math::INV_PI * (dot(wetnessNormalDdx, wetnessNormalDdx) + dot(wetnessNormalDdy, wetnessNormalDdy)), 0.18);
 	float wetnessAlpha = waterRoughnessSpecular * waterRoughnessSpecular;
 	waterRoughnessSpecular = min(sqrt(sqrt(saturate(wetnessAlpha * wetnessAlpha + wetnessKernelRoughness2))), max(waterRoughnessSpecular, 0.99));
 
@@ -4304,7 +4308,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(IBL)
 	// Outside the world eyes keep the game's ambient: IBL there makes them glow or go dark against the skin.
-	if (SharedData::iblSettings.EnableIBL && IsEyeMaterial() && !inWorld)
+	if (SharedData::iblSettings.EnableIBL && IsEyeball() && !inWorld)
 		directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 #	endif
 
@@ -4387,14 +4391,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 wetnessReflectance = 0.0;
 #		endif
 #	endif
-#	if (defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)) && !defined(EYE_SHADING)
+#	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
 #		if defined(VANILLA_FRESNEL)
 	if (!enableVanillaFresnel)
 #		endif
 		indirectLobeWeights.specular *= envMask;
 #	endif
 
-#	if !defined(TRUE_PBR) && !defined(EYE_SHADING) && !defined(EM_LOD_TERRAIN)  // LOD land leaves MaterialData at the previous draw's
+#	if !defined(TRUE_PBR) && !defined(EM_LOD_TERRAIN)  // LOD land leaves MaterialData at the previous draw's
 	if (HasSpecular()) {
 		indirectLobeWeights.specular *= MaterialData.yyy;
 		specularColor *= MaterialData.yyy;
@@ -4620,9 +4624,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(DYNAMIC_CUBEMAPS) && defined(WETNESS_EFFECTS)
 	if (waterRoughnessSpecular < 1)
 #			if defined(SKYLIGHTING)
-		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut);
+		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut, IsEyeMaterial());
 #			else
-		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz);
+		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz, IsEyeMaterial());
 #			endif
 #		endif
 
@@ -4890,7 +4894,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
 #		endif
-	// Profile 4 marks eyes for the composite, which then lights them without IBL; no SSS profile reads it.
+	// Profile 4 marks eyes for the composite, which keeps its interior reflection floor off them; no SSS profile reads it.
 	if (IsEyeMaterial())
 		psout.Masks.xy = float2(0.0, 4.0);
 
@@ -4932,7 +4936,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	neuralRenderingCategory = NeuralRenderingCategories::Landscape;
 #	else
 	// Most eyes render through ENVMAP rather than EYE and are only identifiable at runtime;
-	// VanillaFresnel::IsEyePass resolves them into ExtraFlags::IsEye.
+	// State::UpdateLightingShaderPermutation resolves them into ExtraFlags::IsEye.
 	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) {
 		neuralRenderingCategory = NeuralRenderingCategories::Eyes;
 	} else if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHumanoidActor) {
