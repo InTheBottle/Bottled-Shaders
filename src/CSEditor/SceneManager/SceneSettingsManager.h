@@ -548,6 +548,8 @@ public:
 
 	/// Targets the user has taken on, for the editor's location list.
 	std::vector<LocationTarget> GetAuthoredLocationTargets() const;
+	/** @brief How many targets GetAuthoredLocationTargets would return, without building them. */
+	size_t GetAuthoredLocationCount() const;
 	/** @brief Targets only a preset's overwrites give settings, which the user has not taken on. */
 	std::vector<LocationTarget> GetPresetLocationTargets() const;
 	/** @brief How many targets GetPresetLocationTargets would return, without building them. */

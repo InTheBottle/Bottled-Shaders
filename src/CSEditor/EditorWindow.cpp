@@ -314,7 +314,7 @@ void EditorWindow::DrawBrowserSidebar(bool compact)
 			return std::to_string(widgets->size());
 		if (id == "Locations") {
 			if (auto* manager = SceneSettingsManager::GetSingleton())
-				return std::to_string(manager->GetAuthoredLocationTargets().size());
+				return std::to_string(manager->GetAuthoredLocationCount());
 		} else if (id == "Light Editor") {
 			if (const size_t lights = lightEditor.GetLightCount())
 				return std::to_string(lights);
@@ -423,7 +423,7 @@ void EditorWindow::DrawBrowserPage()
 		if (locations) {
 			if (auto* manager = SceneSettingsManager::GetSingleton())
 				subtitle = I18n::GetSingleton()->Format(TKEY("locations_count"),
-					{ { "count", std::to_string(manager->GetAuthoredLocationTargets().size()) } }, "{count} on your list");
+					{ { "count", std::to_string(manager->GetAuthoredLocationCount()) } }, "{count} on your list");
 		}
 		BrowserUI::PageHeader(category->icon, category->label, subtitle.c_str());
 		if (!locations) {
