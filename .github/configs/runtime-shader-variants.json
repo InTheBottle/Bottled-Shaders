@@ -488,6 +488,31 @@
             {
                 "defines": ["AURORA_EVALUATE", "TERRAIN_BLENDING"]
             }
+        ],
+        "RadianceCascades/PrepCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY"] }
+        ],
+        "RadianceCascades/FarUpdateCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY"] }
+        ],
+        "RadianceCascades/CascadeCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["CASCADE0"] },
+            { "entry": "main", "defines": ["CASCADE_TOP"] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY", "CASCADE0"] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY", "CASCADE_TOP"] }
+        ],
+        "RadianceCascades/InteriorVisibilityCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "sun", "defines": [] }
+        ],
+        "RadianceCascades/CORTAO/MainCS.hlsl": [
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=8"] },
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=12"] },
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=16"] },
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=24"] }
         ]
     }
 }

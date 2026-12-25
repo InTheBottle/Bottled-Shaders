@@ -295,7 +295,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			ambientVisibility = min(1.0, (replaceAmbient ? tracedVisibility : MultiBounceAO(linAlbedo, tracedVisibility)) * (tracedAmbient / tracedLuminance));
 		}
 		if (replaceAmbient)
-			ambientVisibility *= SharedData::radianceCascadesSettings.AmbientKept;
+			ambientVisibility *= SharedData::GetAmbientKept(positionWS.xyz);
 
 		// The ambient's share of the diffuse target is its luminance (Masks.z) over the target's, split off with the target's own colour so no chroma is left behind as direct light.
 		const float diffuseLuma = Color::RGBToYCoCg(diffuseColor).x;
@@ -442,7 +442,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #		endif
 #		if defined(INTERIOR)
 		// metals have no diffuse albedo: the gathered light reaches them through their reflectance, in place of the same share of the ambient
-		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::radianceCascadesSettings.AmbientKept + rc.rgb);
+		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::GetAmbientKept(positionWS.xyz) + rc.rgb);
 #		endif
 #	elif defined(CAPSULE_SHADOWS)
 		finalIrradiance *= capsuleVisibility.x;

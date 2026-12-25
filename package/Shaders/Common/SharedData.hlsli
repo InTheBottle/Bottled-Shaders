@@ -863,7 +863,8 @@ namespace SharedData
 	{
 		uint ReplaceAmbient;
 		float AmbientKept;
-		float2 pad;
+		float Cover;  // the ambient is replaced over saturate(Cover - distance * Fade) of a pixel
+		float Fade;
 	};
 
 	struct ProceduralSunSettings
@@ -993,6 +994,12 @@ namespace SharedData
 	{
 		float depth = GetDepth(uv);
 		return GetScreenDepth(depth);
+	}
+
+	// Share of the game's ambient Radiance Cascades leaves at a camera-relative position; whole again past the reach of an interior's voxel layer.
+	float GetAmbientKept(float3 positionMS)
+	{
+		return lerp(1.0, radianceCascadesSettings.AmbientKept, saturate(radianceCascadesSettings.Cover - length(positionMS) * radianceCascadesSettings.Fade));
 	}
 
 	static const float WaterBlendWidth = 0.25;
