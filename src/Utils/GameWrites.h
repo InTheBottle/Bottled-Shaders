@@ -86,6 +86,7 @@ enum class GameWrite : std::uint8_t
 	kAuroraWorldspaces,
 	kParticleHides,
 	kSkySyncWorldspaces,
+	kWorldNearPlane,
 	// The render graph.
 	kScreenSizeAfterResize,
 	// The menu's and the test runner's commands.
@@ -145,6 +146,7 @@ namespace GameThread
 		{ "Procedural Aurora's disabled worldspaces", kMainTick },
 		{ "Particle Simulation: cloud cards and fire smoke it replaces", kNowOrMainTick },
 		{ "Sky Sync's disabled worldspaces", kMainTick },
+		{ "Reverse Z: the world camera's near plane", kMainTick },
 		{ "the engine's screen size after a resize", kMainTick },
 		{ "Run test conditions", kMainTick },
 		{ "Run development conditions", kMainTick },

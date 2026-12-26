@@ -460,9 +460,16 @@ float4 DCLFDecalNudged(float4 a_position, uint a_object, float a_near)
 	const float largest = max(abs(placement.World[0].w), max(abs(placement.World[1].w), abs(placement.World[2].w)));
 	// The float step at that size: its exponent alone, less the 23 mantissa bits.
 	const float floatStep = asfloat(asuint(largest) & 0x7F800000u) / 8388608.0;
-	precise float offset = max(kDCLFDecalDepthNudge * a_position.w, a_near * kDCLFDecalFloatSteps * floatStep / max(a_position.w, a_near));
+	const float worldSteps = a_near * kDCLFDecalFloatSteps * floatStep / max(a_position.w, a_near);
 	precise float4 position = a_position;
+#if defined(REVERSE_Z)
+	// The nudge's distance grows with the distance squared, which showed far decals through what is in front of them: at most two units.
+	precise float offset = max(min(kDCLFDecalDepthNudge * a_position.w * min(a_near / 15.0, 1.0), 2.0 * a_near / max(a_position.w, a_near)), worldSteps);
+	position.z += offset;
+#else
+	precise float offset = max(kDCLFDecalDepthNudge * a_position.w, worldSteps);
 	position.z -= offset;
+#endif
 	return position;
 }
 

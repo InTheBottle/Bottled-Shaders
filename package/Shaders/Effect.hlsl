@@ -1478,6 +1478,13 @@ PS_OUTPUT main(PS_INPUT input)
 	// from the camera's planes (the same product and quotient).
 	depth = DCLFEffectSoftDepth.Load(int3(input.Position.xy, 0)).x;
 	nativeDepth = depth;
+	float surfaceDepth = input.Position.z;
+#			if defined(REVERSE_Z)
+	if (FrameBuffer::IsReverseProjection()) {
+		depth = 1 - depth;
+		surfaceDepth = 1 - surfaceDepth;
+	}
+#			endif
 	const float softInfluence = (DCLFEffectCamera.x * DCLFEffectCamera.y) / LightingInfluence.y;
 	softMul = saturate(-input.TexCoord0.w + softInfluence / ((1 - depth) * CameraDataEffect.z + CameraDataEffect.y));
 	// The first-person view draws into the front part of the depth range, with a near plane of its own, so the frame camera's planes
@@ -1485,7 +1492,7 @@ PS_OUTPUT main(PS_INPUT input)
 	// w * (range - z) / (range - depth), w and z being this pixel's. TexCoord0.w is w over the falloff depth.
 	const float viewDepthRange = FrameBuffer::CameraPosAdjust.w;  // 0 outside first person
 	if (depth < viewDepthRange)
-		softMul = saturate(input.TexCoord0.w * (depth - input.Position.z) / (viewDepthRange - depth));
+		softMul = saturate(input.TexCoord0.w * (depth - surfaceDepth) / (viewDepthRange - depth));
 #		else
 	depth = TexDepthSamplerEffect.Load(int3(input.Position.xy, 0)).x;
 	nativeDepth = depth;

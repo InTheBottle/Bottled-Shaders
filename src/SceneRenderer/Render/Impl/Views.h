@@ -6,7 +6,7 @@ namespace SceneRenderer
 {
 	struct ImplViews
 	{
-		// The reflection's faces use the cube's format with DCLF's D24S8 depth. First person uses kMAIN's format, motion vectors and kPOST_ZPREPASS_COPY.
+		// The reflection's faces use the cube's format with DCLF's own depth (ReversedDepth::SceneDepthFormat). First person uses kMAIN's format, motion vectors and kPOST_ZPREPASS_COPY.
 		std::array<ViewEpochState, kViews> viewStates;
 		ViewEpochState& View(ViewKind a_kind) { return viewStates[ViewIndex(a_kind)]; }
 		const ViewEpochState& View(ViewKind a_kind) const { return viewStates[ViewIndex(a_kind)]; }

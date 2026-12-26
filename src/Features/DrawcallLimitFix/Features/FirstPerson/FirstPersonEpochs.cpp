@@ -15,6 +15,7 @@
 #include "SceneRenderer/Scene/Model/SceneSet.h"
 #include "SceneRenderer/Settings/Toggles.h"
 #include "RenderGraph/Native/RenderScene.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "Snapshot/FrameCamera.h"
 #include "Snapshot/MotionTrace.h"
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
@@ -60,6 +61,8 @@ namespace DCLF::Features::FirstPerson
 				eyeWorld = { eye.x, eye.y, eye.z };
 			}
 			ShadowCameras::CameraMatrices(world, taken.frustum, taken.port, view);
+			f.viewProj = view.viewProj;
+			::RenderGraph::ReversedDepth::ReverseCamera(view.proj, view.viewProj);
 			const RE::NiPoint3 eye{ eyeWorld[0], eyeWorld[1], eyeWorld[2] };
 			// The rows were sampled before the first-person shift, so the eye must be the world eye too.
 			view.eye = { eye.x, eye.y, eye.z };
@@ -71,7 +74,6 @@ namespace DCLF::Features::FirstPerson
 			// view's frame rows, so its camera block is the only place for a value of its own.
 			const float depthRange = IndirectDraws::Get().ViewDepthRange(gView);
 			std::memcpy(f.perFrame.data() + kDepthRangeOffset, &depthRange, sizeof(depthRange));
-			f.viewProj = view.viewProj;
 			f.eye = eye;
 			f.previous = current;
 			f.havePrevious = true;

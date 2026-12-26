@@ -36,6 +36,7 @@
 #include "RenderGraph/RunGate.h"
 #include "RenderGraph/ShaderBindings.h"
 #include "RenderGraph/SharedConstants.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "ShaderCache.h"
 #include "Utils/Logging.h"
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
@@ -265,6 +266,7 @@ namespace DCLF::Features::MenuViews::Scenes::SceneDraws
 					const RasterProgram::Depth depth{ .view = &a_bindings.depth[draw.depthSlice],
 						.readOnly = false,
 						.load = clearDepth ? rhi::LoadOp::Clear : rhi::LoadOp::Load,
+						.clear = ::RenderGraph::ReversedDepth::ClearValue(static_cast<rhi::Format>(c.depthFormat)),
 						.clearStencil = clearDepth };
 					clearDepth = false;
 					const UtilityBlock block{ shared, ShaderBindings::LatchOf(*storage.latch, latchRun, draw.latchOffset), ShaderBindings::LatchOf(*storage.latch, latchRun, draw.bonesOffset),

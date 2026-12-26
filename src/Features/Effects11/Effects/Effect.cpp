@@ -1,5 +1,6 @@
 #include "Effect.h"
 #include "EffectReflection.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "Snapshot/FrameCamera.h"
 #include <d3dcompiler.h>
 #include <fstream>
@@ -816,6 +817,9 @@ void Effect::UpdateExternBindings()
 	auto invView = fb.GetCameraViewInverse();
 	auto wvp = fb.GetCameraViewProj();
 	auto invWvp = fb.GetCameraViewProjInverse();
+	// Presets project into and out of standard depth.
+	RenderGraph::ReversedDepth::ToStandardClip(std::span<float, 16>(&wvp.m[0][0], 16));
+	RenderGraph::ReversedDepth::ToStandardInverse(std::span<float, 16>(&invWvp.m[0][0], 16));
 
 	for (auto& eb : externBindings) {
 		const auto& vec = eb.variable;

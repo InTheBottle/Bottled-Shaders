@@ -36,7 +36,7 @@ struct LocalContactConstants
 #endif
 };
 
-#if defined(TERRAIN_BLENDING)
+#if defined(TERRAIN_BLENDING) || defined(REVERSE_Z)
 #	define SCENE_DEPTH_TYPE Texture2D<float>
 #else
 #	define SCENE_DEPTH_TYPE Texture2D<unorm float>

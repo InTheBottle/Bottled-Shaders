@@ -31,6 +31,7 @@
 #include "Utils/Switches.h"
 #include "Utils/Logging.h"
 #include "RenderGraph/DxgiFormats.h"
+#include "RenderGraph/ReversedDepth.h"
 
 #include <OpenRenderGraph/Host/GraphHostClass.h>
 #include <OpenRenderGraph/Host/HostOptions.h>
@@ -481,9 +482,9 @@ namespace RenderGraph::Engine::Skeleton
 					depth.depthStore = rhi::StoreOp::Store;
 					depth.stencilLoad = flags & D3D11_CLEAR_STENCIL ? rhi::LoadOp::Clear : rhi::LoadOp::Load;
 					depth.stencilStore = rhi::StoreOp::Store;
-					// The engine's only depth and stencil clear values.
+					// The engine's only depth and stencil clear values: the far plane, 0 in a reversed scene depth.
 					depth.clear.type = rhi::ClearValueType::DepthStencil;
-					depth.clear.depthStencil = { 1.0f, 0 };
+					depth.clear.depthStencil = { ReversedDepth::Converts(clear.target.index) ? 0.0f : 1.0f, 0 };
 					rhi::PassBeginInfo begin{};
 					begin.depth = &depth;
 					begin.width = a_frame.width;
@@ -842,6 +843,8 @@ namespace RenderGraph::Engine::Skeleton
 			}
 			desc.pixelEntry = L"PSDepth";
 			desc.depthFormat = format;
+			if (ReversedDepth::IsReversed(format))
+				desc.defines = { { L"REVERSED_DEPTH", L"" } };
 			const bool depth = (depthFlags & D3D11_CLEAR_DEPTH) != 0;
 			desc.depth = { .depthEnable = depth, .depthWrite = depth, .depthFunc = rhi::CompareOp::Always };
 			if (depthFlags & D3D11_CLEAR_STENCIL) {

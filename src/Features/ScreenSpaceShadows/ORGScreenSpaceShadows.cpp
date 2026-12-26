@@ -17,6 +17,7 @@
 #include "RenderGraph/GraphResources.h"
 #include "RenderGraph/PublishedResources.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/RunGate.h"
 #include "RenderGraph/ShaderBindings.h"
 #include "Utils/Game.h"
@@ -282,8 +283,11 @@ void ORGScreenSpaceShadows::Setup(const D3D11_TEXTURE2D_DESC& a_desc)
 		const auto& bend = globals::features::screenSpaceShadows.bendSettings;
 		const auto& terrainEnabled = globals::features::terrainBlending.settings.Enabled;
 		auto fixed = std::make_shared<Fixed>();
-		// Point, border white, since beyond the screen is far depth with no shadow.
-		fixed->sampler = ShaderBindings::Sampler(ShaderBindings::SamplerPreset::PointBorderWhite);
+		// Point, bordered by the far depth, since beyond the screen there is no shadow.
+		auto sampler = ShaderBindings::SamplerDescOf(ShaderBindings::SamplerPreset::PointBorderWhite);
+		if (RenderGraph::ReversedDepth::Active())
+			sampler.borderPreset = rhi::BorderPreset::OpaqueBlack;
+		fixed->sampler = ShaderBindings::CreateSampler(sampler);
 		// Published, so never aliased. Declared on the render size: readers Load it by pixel, and Bend's dispatches write only inside the render size. A new size is a new version, adopted with a frame
 		// revision, with no graph build.
 		fixed->output = DeclareTexture2D(std::string(kTextureName), RenderSized(a_desc),

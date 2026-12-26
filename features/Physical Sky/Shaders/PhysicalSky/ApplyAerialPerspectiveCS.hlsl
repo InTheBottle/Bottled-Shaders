@@ -58,7 +58,7 @@ APPLY_AP_RESOURCES(ORG_RESOURCE)
 	const float depth = SceneDepth[dispatchID.xy];
 
 	// The work sits inside the test, with no early return behind it (AMD RDNA2).
-	const bool apply = SharedData::physSkyData.enabled != 0u && depth < 1 - 1e-6;
+	const bool apply = SharedData::physSkyData.enabled != 0u && FrameBuffer::ToStandardDepth(depth) < 1 - 1e-6;
 	[branch] if (apply)
 	{
 		float4 positionWS = float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1);

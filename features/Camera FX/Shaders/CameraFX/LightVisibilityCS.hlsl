@@ -34,7 +34,7 @@ groupshared uint VisibleCount[3];
 		// margin past the edge.
 		float2 uv = clamp(source.xy + FlareOcclusion::GetSampleOffset(tap), 0.5 / ORG_CB(Parameters).DepthParams.xy, 1.0 - 0.5 / ORG_CB(Parameters).DepthParams.xy);
 		float depth = DepthTexture.Load(int3(uv * ORG_CB(Parameters).DepthParams.xy, 0));
-		bool sky = depth >= 0.999999;
+		bool sky = ORG_CB(Parameters).DepthParams.z > 0.5 ? depth <= 1e-6 : depth >= 0.999999;
 		if (sky)
 			InterlockedAdd(VisibleCount[light], 1u);
 	}

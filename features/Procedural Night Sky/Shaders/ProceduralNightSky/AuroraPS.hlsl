@@ -28,7 +28,11 @@ AURORA_RESOURCES(OVERLAY_OWN_RESOURCE)
 
 bool IsSkyDepth(float depth)
 {
+#if defined(REVERSE_Z)
+	return FrameBuffer::IsReverseProjection() ? depth <= 0.000003 : depth >= 0.999997;
+#else
 	return depth >= 0.999997;
+#endif
 }
 
 float3 GetViewDirection(float2 uv)

@@ -15,6 +15,7 @@
 #include "Globals.h"
 #include "RenderGraph/Native/Native.h"
 #include "RenderGraph/FrameAnchors.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/Frame/Variables.h"
 #include "Utils/CameraAngles.h"
 
@@ -505,11 +506,13 @@ namespace Snapshot::FrameCamera
 			// where the camera is drawn. Absolute records (DCLF's rows, lights, particles) are made relative to it per render.
 			const auto& eye = a_drawn.position;
 			const auto& view = a_drawn.view;
-			const auto& viewProj = a_drawn.viewProj;
+			auto proj = a_drawn.proj;
+			auto viewProj = a_drawn.viewProj;
+			RenderGraph::ReversedDepth::ReverseCamera(proj, viewProj);
 			auto* out = reinterpret_cast<float*>(&a_out.data);
 			// The first render has no previous camera: its own, so it starts without motion.
 			const Previous self{ viewProj, eye };
-			WriteCamera(view, a_drawn.proj, viewProj, eye, a_jitter, a_haveLast ? &a_last : &self, out);
+			WriteCamera(view, proj, viewProj, eye, a_jitter, a_haveLast ? &a_last : &self, out);
 			WriteRatios(RenderGraph::Frame::Vars::WorldAtRender() ? Ratios{} : a_ratios, Core().drClampOffset, out);
 			// FrameParams (c42): the inverse of fGamma in x, 1 in y for the world view (0 in first person), z and w zero.
 			a_out.data.FrameParams = float4{ Core().inverseGamma, 1.0f, 0.0f, 0.0f };

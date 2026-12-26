@@ -12,7 +12,6 @@ shader define. Its settings still load and save, and the menu says it isn't avai
 |---|---|
 | HiZ Occlusion | Drawcall Limit Fix culls every view on the GPU against its own depth pyramid |
 | Tree Instancing | Drawcall Limit Fix draws all scene objects with indirect draws |
-| Reverse Z | Nothing: the renderer uses standard depth. It would have to change in the graph's cameras, pipelines and shaders at once |
 
 These stay in the tree only so their settings survive. Remove them once upstream has merged the renderer.
 
@@ -20,6 +19,11 @@ These stay in the tree only so their settings survive. Remove them once upstream
 
 Light Bleed Fix (`LightBleedFix.dll`) draws depth cubes round the lights it marks on the D3D11 context, which draws no scene here. Community
 Shaders makes the cubes itself from the walls, floors and doors in a light's reach, for the sixteen marked lights nearest to the camera.
+
+Reverse Z belongs to the depth target. While it is on, every `D32_FLOAT_S8X24` target is reversed and every other depth (shadow maps, occlusion
+maps, terrain pages) is standard. `RenderGraph::ReversedDepth` mirrors the pipelines, clears, viewports and cameras of those targets, and culling
+stays in standard depth: the depth pyramids store `1 - depth`. A shader that reads the scene depth goes through `SharedData::GetScreenDepth` or
+`FrameBuffer::ToStandardDepth`, and compares with `FrameBuffer::FarPlaneDepth` to find the sky.
 
 ## Missing from ported features
 

@@ -9,6 +9,7 @@
 #include "SceneRenderer/Extensions/CategoryTarget.h"
 #include "SceneRenderer/Extensions/PassContext.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
+#include "RenderGraph/ReversedDepth.h"
 
 #include <ORGModuleServices/Passes/HzbPass.h>
 #include <Render/RenderGraph/RenderGraph.h>
@@ -358,7 +359,7 @@ namespace SceneRenderer
 						if (clearsDepth) {
 							depth.clear.type = rhi::ClearValueType::DepthStencil;
 							depth.clear.format = a_prepared.depthFormat;
-							depth.clear.depthStencil = { 1.0f, 0 };
+							depth.clear.depthStencil = { ::RenderGraph::ReversedDepth::ClearValue(a_prepared.depthFormat), 0 };
 						} else {
 							depth.stencilLoad = rhi::LoadOp::Load;
 							depth.stencilStore = rhi::StoreOp::Store;
@@ -366,8 +367,10 @@ namespace SceneRenderer
 						begin.depth = &depth;
 						begin.width = frame.width;
 						begin.height = frame.height;
-						begin.minDepth = 0.0f;
-						begin.maxDepth = frame.depthRange;
+						// The whole range is its own mirror, so this holds for the sets with a standard depth of their own too.
+						const auto range = ::RenderGraph::ReversedDepth::SceneRange(0.0f, frame.depthRange);
+						begin.minDepth = range[0];
+						begin.maxDepth = range[1];
 						begin.debugName = second ? (a_prepared.depthOnly ? "DCLF view depth face, second pass" : "DCLF view face, second pass") :
 							a_prepared.depthOnly ? "DCLF view depth face" : mode == DrawMode::Faces ? "DCLF view face" : mode == DrawMode::Colour ? "DCLF first person" : "DCLF first-person depth";
 						commands.BeginPass(begin);
@@ -496,7 +499,7 @@ namespace SceneRenderer
 					return nullptr;
 				const auto& pyramid = *view.pyramid;
 				org::services::HzbDesc desc{};
-				desc.program.kernel = resources->hzbProgram;
+				desc.program.kernel = ::RenderGraph::ReversedDepth::IsReversed(resources->depthFormat) ? resources->reversedHzbProgram : resources->hzbProgram;
 				desc.program.reduction = org::services::HzbReduction::Max;
 				desc.declareDepth = [depth](org::RenderPassBuilder& a_builder) { return a_builder.ShaderResource(depth, org::SrvView{ .variant = kSrvArray }).View(); };
 				desc.hzb = pyramid.texture;

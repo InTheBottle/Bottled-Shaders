@@ -105,6 +105,7 @@ namespace SceneRenderer::Family
 	{
 		std::array<std::uint32_t, 4> rect{};
 		std::array<float, 2> depthRange{ 0.0f, 1.0f };
+		bool reversed = false;  // of a scene view while its depth is reversed: near is the range's end
 	};
 
 	/**
@@ -129,8 +130,11 @@ namespace SceneRenderer::Family
 	 */
 	Viewport MenuViewport(std::int32_t a_colour, std::int32_t a_depth, std::uint32_t a_depthBias);
 
-	/** @brief What depth bias mode a_depthBias takes off a viewport's maximum depth (CreateDepthBiasViewportOffsets' table). */
-	float DepthBiasViewportOffset(std::uint32_t a_depthBias);
+	/** @brief Gives a viewport a scene view's depth range, from the standard one. */
+	void SetSceneDepthRange(Viewport& a_viewport, float a_min, float a_max);
+
+	/** @brief Moves a viewport's far depth toward the eye by depth bias mode a_depthBias's offset (CreateDepthBiasViewportOffsets' table). */
+	void ApplyDepthBiasOffset(Viewport& a_viewport, std::uint32_t a_depthBias);
 
 	/** @brief What a texture slot of a latched draw reads. */
 	enum class SlotResult : std::uint8_t

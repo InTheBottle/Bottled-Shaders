@@ -35,6 +35,12 @@ float3 GetPositionVS(float2 texcoord, float depth)
 RWStructuredBuffer<ClusterAABB> clusters : register(u0);
 #endif
 
+#if defined(REVERSE_Z)
+#	define FAR_PLANE_DEPTH 0.0f
+#else
+#	define FAR_PLANE_DEPTH 1.0f
+#endif
+
 //reference
 //https://github.com/Angelo1211/HybridRenderingEngine/
 
@@ -74,8 +80,8 @@ float3 IntersectionZPlane(float3 B, float z_dist)
 
 	float2 texcoordMax = (groupId.xy + 1) * clusterSize;
 	float2 texcoordMin = groupId.xy * clusterSize;
-	float3 maxPointVS = GetPositionVS(texcoordMax, 1.0f);
-	float3 minPointVS = GetPositionVS(texcoordMin, 1.0f);
+	float3 maxPointVS = GetPositionVS(texcoordMax, FAR_PLANE_DEPTH);
+	float3 minPointVS = GetPositionVS(texcoordMin, FAR_PLANE_DEPTH);
 
 	float clusterNear = LightsNear * pow(abs(LightsFar / LightsNear), groupId.z / float(ClusterSize.z));
 	float clusterFar = LightsNear * pow(abs(LightsFar / LightsNear), (groupId.z + 1) / float(ClusterSize.z));

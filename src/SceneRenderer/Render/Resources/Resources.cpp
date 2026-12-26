@@ -4,6 +4,7 @@
 #include "SceneRenderer/Render/Internal.h"
 #include "RenderGraph/Backend.h"
 #include "RenderGraph/BufferRefs.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "EnginePorts/Targets/EngineTargetSet.h"
 #include "RenderGraph/Frame/Variables.h"
 #include "RenderGraph/Relocation/Holders.h"
@@ -58,6 +59,10 @@ namespace SceneRenderer::Draws
 			return ComputeProgram::Desc{ .source = org::services::kHzbShader, .constantWords = org::services::kHzbConstantWords,
 				.defines = { { org::services::kHzbArrayDefine, L"1" } } };
 		} };
+		const SetupPrograms::Compute kReversedViewHzb{ "DCLF reversed view HZB", [] {
+			return ComputeProgram::Desc{ .source = "SceneRenderer/ReversedHzbCS.hlsl", .constantWords = org::services::kHzbConstantWords,
+				.defines = { { org::services::kHzbArrayDefine, L"1" } } };
+		}, &::RenderGraph::ReversedDepth::Active };
 		const SetupPrograms::Compute kShadowViews{ "DCLF shadow views", [] { return BuildDrawsDesc(L"ShadowViews"); } };
 		const SetupPrograms::Compute kForwardSort{ "DCLF forward sort",
 			[] { return ComputeProgram::Desc{ .source = kForwardSortShader, .constantWords = kForwardSortConstantWords, .defines = SequenceDefines() }; } };
@@ -1117,6 +1122,8 @@ namespace SceneRenderer
 				state->retestDispatch = CreateWords(4, true, name("retest-dispatch").c_str());
 				state->retestProgram = std::move(retestProgram);
 				state->hzbProgram = std::move(hzbProgram);
+				if (::RenderGraph::ReversedDepth::Active())
+					state->reversedHzbProgram = kReversedViewHzb.Get();
 				state->retestSignature = std::move(retestSignature);
 			} else {
 				logger::warn("[DCLF] the {} view's second pass could not be set up; it culls in one pass", traits.name);

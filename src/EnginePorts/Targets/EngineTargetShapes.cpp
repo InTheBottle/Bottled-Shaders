@@ -6,6 +6,7 @@
 #include <rhi_interop_vulkan.h>
 
 #include "EnginePorts/Targets/EngineTargetSetInternal.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "Utils/GameThread.h"
 
 namespace RenderGraph::Engine::Targets
@@ -14,9 +15,11 @@ namespace RenderGraph::Engine::Targets
 	{
 		// --- Formats and descriptions ---
 
-		/** @brief 32-bit float depth, 16-bit with use16BitsDepth, D24S8 with a stencil, which wins. */
-		DepthFormats FormatsOf(const DepthStencilTargetProperties& a_props)
+		/** @brief 32-bit float depth, 16-bit with use16BitsDepth, D24S8 with a stencil, which wins. The reversed scene depths are D32S8X24. */
+		DepthFormats FormatsOf(std::uint32_t a_index, const DepthStencilTargetProperties& a_props)
 		{
+			if (ReversedDepth::Converts(a_index))
+				return { DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS };
 			if (a_props.stencil)
 				return { DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R24_UNORM_X8_TYPELESS };
 			if (a_props.use16BitsDepth)
@@ -141,12 +144,12 @@ namespace RenderGraph::Engine::Targets
 			return shape;
 		}
 
-		Shape DepthShape(const DepthRecord& a_record)
+		Shape DepthShape(std::uint32_t a_index, const DepthRecord& a_record)
 		{
 			if (!a_record.known)
 				return {};
 			const auto& props = a_record.props;
-			return { props.width, props.height, props.arraySize, 1, FormatsOf(props).texture, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, false, false, false };
+			return { props.width, props.height, props.arraySize, 1, FormatsOf(a_index, props).texture, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, false, false, false };
 		}
 
 		Shape CubeShape(const CubeRecord& a_record)
@@ -169,7 +172,7 @@ namespace RenderGraph::Engine::Targets
 			for (std::uint32_t i = 0; i < kColourSlots; ++i)
 				table.colours[i] = ColourShape(i, state, a_display);
 			for (std::uint32_t i = 0; i < kDepthSlots; ++i)
-				table.depths[i] = DepthShape(state.depths[i]);
+				table.depths[i] = DepthShape(i, state.depths[i]);
 			for (std::uint32_t i = 0; i < kCubeSlots; ++i)
 				table.cubes[i] = CubeShape(state.cubes[i]);
 			for (std::uint32_t i = 0; i < kVolumeSlots; ++i)

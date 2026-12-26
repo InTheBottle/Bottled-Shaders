@@ -38,6 +38,7 @@
 #include "RenderGraph/RenderGraphRuntime.h"
 #include "RenderGraph/RunGate.h"
 #include "RenderGraph/ShaderBindings.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "ShaderCache.h"
 #include "Snapshot/EngineReads.h"
 #include "Snapshot/FrameCamera.h"
@@ -420,6 +421,7 @@ namespace RenderGraph::Engine::ImageSpace
 			if (depthFormat != rhi::Format::Unknown) {
 				desc.depthFormat = depthFormat;
 				DepthStateFor(depthIndex, desc.depth);
+				ReversedDepth::Convert(depthFormat, desc.depth, desc.raster);
 			}
 			return desc;
 		}

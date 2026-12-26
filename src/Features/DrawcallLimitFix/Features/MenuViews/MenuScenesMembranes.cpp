@@ -186,7 +186,7 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 			const auto& previous = block.CameraPreviousPosAdjust;
 			in.eye = { eye.x, eye.y, eye.z };
 			in.previousEye = { previous.x, previous.y, previous.z };
-			in.viewport.depthRange = { 0.0f, IndirectDraws::Get().ViewDepthRange(FirstPerson::gView) };
+			Family::SetSceneDepthRange(in.viewport, 0.0f, IndirectDraws::Get().ViewDepthRange(FirstPerson::gView));
 			return in;
 		}
 

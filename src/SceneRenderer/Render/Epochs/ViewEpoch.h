@@ -241,7 +241,7 @@ namespace SceneRenderer::Draws
 		// kViewRetestCapacity entries; its dispatch arguments are reset from the latch each frame.
 		std::shared_ptr<DepthPyramid> pyramid;
 		std::shared_ptr<org::Buffer> retests, retestDispatch;
-		std::shared_ptr<const ComputeProgram> retestProgram, hzbProgram;
+		std::shared_ptr<const ComputeProgram> retestProgram, hzbProgram, reversedHzbProgram;
 		rhi::CommandSignaturePtr retestSignature;
 	};
 

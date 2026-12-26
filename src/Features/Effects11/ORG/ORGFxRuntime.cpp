@@ -35,6 +35,7 @@
 #include "RenderGraph/ProgramService.h"
 #include "RenderGraph/RasterProgram.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/RunGate.h"
 #include "RenderGraph/ShaderBindings.h"
 #include "State.h"
@@ -168,6 +169,9 @@ namespace
 		{ "RenderPassInput", kRenderSize, DXGI_FORMAT_UNKNOWN, Lifetime::Transient },
 		{ "RenderGBuffer", kRenderSize, DXGI_FORMAT_R8G8B8A8_UNORM, Lifetime::Transient },
 		{ "SunSpriteMask", 1, DXGI_FORMAT_R16_FLOAT, Lifetime::Transient },
+		// The scene depth as presets expect it, near 0 and far 1, while the scene's own is reversed.
+		{ "StandardDepth", 0, DXGI_FORMAT_R32_FLOAT, Lifetime::Transient },
+		{ "RenderStandardDepth", kRenderSize, DXGI_FORMAT_R32_FLOAT, Lifetime::Transient },
 		{ "UnderwaterMask", 0, DXGI_FORMAT_R8_UNORM, Lifetime::Transient },
 		{ "RenderTargetRGBA32", 0, DXGI_FORMAT_R8G8B8A8_UNORM, Lifetime::History },
 		{ "RenderTargetRGBA64", 0, DXGI_FORMAT_R16G16B16A16_UNORM, Lifetime::History },
@@ -479,6 +483,12 @@ namespace
 		return desc;
 	}
 	RasterProgram::Desc CopyDesc(rhi::Format a_format) { return CsRasterDesc("Effects11/CopyPS.hlsl", kCopyWords, a_format); }
+	RasterProgram::Desc StandardDepthDesc()
+	{
+		auto desc = CopyDesc(rhi::Format::R32_Float);
+		desc.defines = AP::Defines({ { "STANDARD_DEPTH", "" } });
+		return desc;
+	}
 	std::string CopyKey(rhi::Format a_format) { return fmt::format("cs|copy|{}", static_cast<int>(a_format)); }
 
 	/** @brief Resolved at record time. */
@@ -1396,7 +1406,7 @@ namespace
 				const PlanImage mask = Tex("SunSpriteMask");
 				const auto key = std::string(shape.cloudShadows ? kSunSpriteCloudKey : kSunSpriteKey);
 				Request(key, [&] { return SunSpriteDesc(shape.cloudShadows); });
-				std::vector<PlanBind> binds{ { PlanBind::Kind::Srv, { PlanImage::Kind::Depth } } };
+				std::vector<PlanBind> binds{ { PlanBind::Kind::Srv, SceneDepth() } };
 				if (shape.cloudShadows) {
 					binds.push_back({ PlanBind::Kind::CloudShadows });
 					binds.push_back({ PlanBind::Kind::LinearSampler });
@@ -1546,6 +1556,24 @@ namespace
 			AddStep(std::move(a_step), PlanCopy{ a_source, a_target, a_size });
 		}
 
+		/** @brief The chain's scene depth, standard: a reversed one is converted once, before its first reader. */
+		PlanImage SceneDepth()
+		{
+			const bool before = chain == Before();
+			const PlanImage depth{ before ? PlanImage::Kind::WorldDepth : PlanImage::Kind::Depth };
+			if (!RenderGraph::ReversedDepth::Active())
+				return depth;
+			const PlanImage standard = Tex(before ? "RenderStandardDepth" : "StandardDepth");
+			if (!standardDepth[before]) {
+				standardDepth[before] = true;
+				const std::uint32_t region = Region(sizeof(DitherConstants));
+				chain->writes.push_back({ .kind = RegionWrite::Kind::Dither, .offset = region });
+				Request("cs|standard-depth", StandardDepthDesc);
+				chain->steps.push_back({ "standard-depth", PlanDraw{ "cs|standard-depth", standard, std::nullopt, { { PlanBind::Kind::Srv, depth }, { PlanBind::Kind::Latch, {}, region } } }, When::Always });
+			}
+			return standard;
+		}
+
 		PlanImage Resolve(Fx a_fx, std::size_t a_slot, const Names& a_names, const PlanImage& a_color, const PlanImage& a_target)
 		{
 			const auto& source = SourceOf(a_fx);
@@ -1556,7 +1584,7 @@ namespace
 			else if (slot.name == "TextureColor")
 				image = a_color;
 			else if (slot.name == "TextureDepth")
-				image = { chain == Before() ? PlanImage::Kind::WorldDepth : PlanImage::Kind::Depth };
+				image = SceneDepth();
 			else if (IsRenderTargetName(slot.name))
 				image = Tex(slot.name);
 			else
@@ -1838,6 +1866,7 @@ namespace
 		std::set<std::string, std::less<>> requested;
 		PassState state;     // what the passes so far left set for the next .fx pass
 		PlanImage aperture;  // none means black, when DoF wrote none
+		std::array<bool, 2> standardDepth{};  // whether the chain (after, before the upscale) has its standard depth yet
 		When when = When::Always;
 		PlanChain* chain = &plan.chains[static_cast<std::size_t>(Part::Tonemap)];
 	};

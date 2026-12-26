@@ -753,8 +753,15 @@ VS_OUTPUT main(VS_INPUT input
 	// Precise like viewPos: Drawcall Limit Fix's Z-prepass and colour pass compile this from two modules, and the colour pass tests
 	// EQUAL against the prepass's depth. Contracted differently in one of them (a fused multiply-add), the distant LOD land's depth
 	// moved by an ulp and its pixels went unshaded.
+#		if defined(REVERSE_Z)
+	const bool lodReversed = FrameBuffer::IsReverseProjection();
+	DCLF_PRECISE float lodStandardDepth = lodReversed ? viewPos.w - viewPos.z : viewPos.z;
+	DCLF_PRECISE float lodDepthOffset = min(1, 1e-4 * max(0, lodStandardDepth - 70000)) * 0.5;
+	DCLF_PRECISE float lodDepth = lodReversed ? viewPos.z - lodDepthOffset : viewPos.z + lodDepthOffset;
+#		else
 	DCLF_PRECISE float lodDepthOffset = min(1, 1e-4 * max(0, viewPos.z - 70000)) * 0.5;
 	DCLF_PRECISE float lodDepth = viewPos.z + lodDepthOffset;
+#		endif
 	vsout.Position.z = lodDepth;
 #	endif
 
@@ -851,8 +858,13 @@ VS_OUTPUT main(VS_INPUT input
 	vsout.Color = 1.0.xxxx;
 #	endif  // VC
 
+#	if defined(REVERSE_Z)
+	const float3 fogClipPosition = FrameBuffer::ToStandardClip(viewPos);
+#	else
+	const float3 fogClipPosition = viewPos.xyz;
+#	endif
 	float fogColorParam = min(FogParam.w,
-		exp2(FogParam.z * log2(saturate(length(viewPos.xyz) * FogParam.y - FogParam.x))));
+		exp2(FogParam.z * log2(saturate(length(fogClipPosition) * FogParam.y - FogParam.x))));
 
 	vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogColorParam);
 	vsout.FogParam.w = fogColorParam;

@@ -78,9 +78,6 @@ UTILITY_ORG_RESOURCES(ORG_RESOURCE)
 #include "Common/FrameBuffer.hlsli"
 #include "Common/LodLandscape.hlsli"
 #include "Common/Math.hlsli"
-#if defined(REVERSE_Z)
-#	include "Common/Permutation.hlsli"
-#endif
 #include "Common/Random.hlsli"
 #include "Common/DCLFObjects.hlsli"
 #include "Common/SharedData.hlsli"
@@ -478,9 +475,6 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.PositionCS.w = positionCS.w;
 #		else
 	vsout.PositionCS = positionCS;
-#			if defined(REVERSE_Z) && defined(RENDER_SHADOWMASK_ANY) && !defined(RENDER_DEPTH)
-	vsout.PositionCS = Permutation::OffsetDecalDepth(vsout.PositionCS);
-#			endif
 #		endif
 
 #		if defined(RENDER_NORMAL)

@@ -27,6 +27,7 @@
 #include "RenderGraph/RunGate.h"
 #include "RenderGraph/ShaderBindings.h"
 #include "RenderGraph/SharedConstants.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "Utils/Hash.h"
 #include "Utils/Logging.h"
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
@@ -290,7 +291,7 @@ namespace DCLF::Features::Sky::SkyDraws
 					}
 					const bool clears = std::exchange(clearFirst, false);
 					const RasterProgram::Depth depth{ .view = &a_bindings.depth, .readOnly = false, .load = clears ? rhi::LoadOp::Clear : rhi::LoadOp::Load,
-						.clear = 1.0f, .clearStencil = clears };
+						.clear = ::RenderGraph::ReversedDepth::SceneClear(), .clearStencil = clears };
 					std::array<RasterProgram::Colour, 3> colours{};
 					std::copy(a_colours.begin(), a_colours.end(), colours.begin());
 					if (clears && !colours.empty())

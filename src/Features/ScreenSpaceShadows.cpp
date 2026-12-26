@@ -10,6 +10,7 @@
 #include "Features/ScreenSpaceShadows/ORGScreenSpaceShadows.h"
 #include "I18n/I18n.h"
 #include "RenderGraph/Frame/Variables.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "State.h"
 #include "Utils/GpuBlock.h"
 
@@ -217,8 +218,8 @@ ScreenSpaceShadows::Dispatches ScreenSpaceShadows::BuildDispatches() const
 		data.WaveOffset[0] = dispatchData.WaveOffset_Shader[0];
 		data.WaveOffset[1] = dispatchData.WaveOffset_Shader[1];
 
-		data.FarDepthValue = 1.0f;
-		data.NearDepthValue = 0.0f;
+		data.FarDepthValue = RenderGraph::ReversedDepth::SceneClear();
+		data.NearDepthValue = 1.0f - data.FarDepthValue;
 
 		data.DynamicRes = dynamicRes;
 

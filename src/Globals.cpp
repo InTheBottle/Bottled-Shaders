@@ -376,9 +376,6 @@ namespace globals
 			frameBufferCached.data = *reinterpret_cast<FrameBuffer*>(source);
 		}
 
-		if (features::reverseZ.FixupMappedFrameBuffer(frameBufferCached.data))
-			*reinterpret_cast<FrameBuffer*>(source) = frameBufferCached.data;
-
 		mappedFrameBuffer = nullptr;
 	}
 

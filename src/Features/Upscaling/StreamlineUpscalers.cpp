@@ -10,6 +10,7 @@
 #include "../../Globals.h"
 #include "../../RenderGraph/Backend.h"
 #include "../../RenderGraph/Native/Native.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "../../State.h"
 #include "../../Utils/Game.h"
 #include "ORGUpscaling.h"
@@ -59,7 +60,7 @@ bool cs_BuildConstants(sl::Constants& a_consts, uint32_t a_outputWidth, uint32_t
 	const auto cameraPosAdjust = Snapshot::FrameCamera::Main().GetCameraPosAdjust();
 	a_consts.cameraPos = *reinterpret_cast<const sl::float3*>(&cameraPosAdjust);
 	a_consts.cameraViewToClip = *reinterpret_cast<const sl::float4x4*>(&cameraViewToClip);
-	a_consts.depthInverted = sl::Boolean::eFalse;
+	a_consts.depthInverted = RenderGraph::ReversedDepth::Active() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
 	sl::recalculateCameraMatrices(a_consts);
 

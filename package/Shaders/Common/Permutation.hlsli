@@ -152,9 +152,7 @@ namespace Permutation
 		float NSCB(Permutation, GrassCanopyHeight);  // Model-space height of the grass mesh being drawn
 
 		float NSCB(Permutation, MaterialEmissiveMultiplier);  // Interior Sun window glow scale for this lighting draw, 1 otherwise
-		float NSCB(Permutation, DecalDepthOffset);            // The game's depth offset for this decal, 0 for everything else
-		float NSCB(Permutation, DecalDepthLimit);             // Furthest world distance it may move the decal, times the near plane distance
-		float NSCB(Permutation, PerShaderPadding);
+		float3 NSCB(Permutation, PerShaderPadding);
 	};
 	ORG_SHARED_VIEW(Permutation)
 	ORG_SHARED_ALIAS(Permutation, Permutation, uint, VertexShaderDescriptor)
@@ -166,19 +164,7 @@ namespace Permutation
 	ORG_SHARED_ALIAS(Permutation, Permutation, uint, RenderToUI)
 	ORG_SHARED_ALIAS(Permutation, Permutation, float, GrassCanopyHeight)
 	ORG_SHARED_ALIAS(Permutation, Permutation, float, MaterialEmissiveMultiplier)
-	ORG_SHARED_ALIAS(Permutation, Permutation, float, DecalDepthOffset)
-	ORG_SHARED_ALIAS(Permutation, Permutation, float, DecalDepthLimit)
 #endif  // DCLF_PULLED_ROWS
-
-#if defined(REVERSE_Z)
-	/** @brief Moves a decal towards the camera by the game's depth offset. That offset grows with distance squared, so it is capped to a world distance: far decals would show through objects in front of them. Expects reversed clip space, leaves other draws untouched. */
-	float4 OffsetDecalDepth(float4 clipPosition)
-	{
-		float offset = min(DecalDepthOffset * (clipPosition.w - clipPosition.z), DecalDepthLimit / max(clipPosition.w, 1.0));
-		clipPosition.z = DecalDepthOffset > 0.0 ? clipPosition.z + offset : clipPosition.z;
-		return clipPosition;
-	}
-#endif
 }
 
 // Scene encoding depends on the draw permutation, so it lives here.

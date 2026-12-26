@@ -21,6 +21,7 @@ ORGTerrainBlending::~ORGTerrainBlending() = default;
 #include "RenderGraph/PublishedResources.h"
 #include "RenderGraph/RenderGraphRuntime.h"
 #include "RenderGraph/ShaderBindings.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "Utils/Logging.h"
 
 #include <OpenRenderGraph/Host/HostOptions.h>
@@ -105,7 +106,7 @@ namespace
 		org::DeclaredViewToken depth;
 	};
 
-	/** @brief Clears to 1 and keeps stencil. */
+	/** @brief Clears to the far plane and keeps stencil. */
 	class TerrainDepthClearPass final : public org::TypedRenderGraphPass<TerrainDepthClearPass, DepthClearFrame, DepthClearBindings>
 	{
 	public:
@@ -145,7 +146,7 @@ namespace
 			attachment.stencilStore = rhi::StoreOp::Store;
 			attachment.clear.type = rhi::ClearValueType::DepthStencil;
 			attachment.clear.format = a_frame.format;
-			attachment.clear.depthStencil = { 1.0f, 0 };
+			attachment.clear.depthStencil = { RenderGraph::ReversedDepth::ClearValue(a_frame.format), 0 };
 			rhi::PassBeginInfo begin{};
 			begin.depth = &attachment;
 			begin.width = a_frame.width;
@@ -321,7 +322,8 @@ void ORGTerrainBlending::Setup()
 				return OutputDesc(size.width, size.height, a_format); }, GraphResources::Options{ .lifetime = GraphResources::Lifetime::Persistent, .d3d11 = a_export });
 	};
 	next->blendedDepth = declare(kBlendedDepthId, DXGI_FORMAT_R32_FLOAT, GraphResources::Export::SRV);
-	next->blendedDepth16 = declare(kBlendedDepth16Id, DXGI_FORMAT_R16_UNORM, GraphResources::Export::SRV);
+	// A 16-bit reversed depth would lose the distance.
+	next->blendedDepth16 = declare(kBlendedDepth16Id, RenderGraph::ReversedDepth::Active() ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R16_UNORM, GraphResources::Export::SRV);
 	next->mask = declare(kMaskId, DXGI_FORMAT_R32_FLOAT, GraphResources::Export::None);
 	for (const auto& [id, texture] : next->Outputs()) {
 		if (!texture || !*texture || !texture->Versioned())

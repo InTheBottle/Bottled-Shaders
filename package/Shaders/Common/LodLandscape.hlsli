@@ -9,6 +9,10 @@
 #	define DXC_PRECISE
 #endif
 
+#if defined(REVERSE_Z)
+#	include "Common/FrameBuffer.hlsli"
+#endif
+
 namespace LodLandscape
 {
 	float4 AdjustLodLandscapeVertexPositionMS(float4 positionMS, row_major float4x4 world, float4 cellParams)
@@ -24,7 +28,13 @@ namespace LodLandscape
 
 	float4 AdjustLodLandscapeVertexPositionCS(float4 positionCS)
 	{
-#if defined(__hlsl_dx_compiler) && !defined(DCLF_ORG)
+#if defined(REVERSE_Z)
+		const bool reversed = FrameBuffer::IsReverseProjection();
+		DXC_PRECISE float standardDepth = reversed ? positionCS.w - positionCS.z : positionCS.z;
+		DXC_PRECISE float depthOffset = min(1, 1e-4 * max(0, standardDepth - 70000)) * 0.5;
+		DXC_PRECISE float depth = reversed ? positionCS.z - depthOffset : positionCS.z + depthOffset;
+		positionCS.z = depth;
+#elif defined(__hlsl_dx_compiler) && !defined(DCLF_ORG)
 		DXC_PRECISE float depthOffset = min(1, 1e-4 * max(0, positionCS.z - 70000)) * 0.5;
 		DXC_PRECISE float depth = positionCS.z + depthOffset;
 		positionCS.z = depth;

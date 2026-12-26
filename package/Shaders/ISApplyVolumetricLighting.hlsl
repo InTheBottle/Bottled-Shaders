@@ -77,7 +77,12 @@ PS_OUTPUT main(PS_INPUT input)
 	float nativeDepth = DepthTex.Sample(DepthSampler, screenPosition).x;
 	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
 
+#	if defined(REVERSE_Z)
+	// The game's depth tables are built for a near plane of 15, whatever the camera uses
+	float repartition = clamp(VL_REPARTITION(saturate(1 - (1 - depth) * max(15.0 / SharedData::CameraData.y, 1))), 0, 0.9999);
+#	else
 	float repartition = clamp(VL_REPARTITION(depth), 0, 0.9999);
+#	endif
 #	if defined(CS_ORG_BINDLESS)
 	[branch] if (PerGeometry.Repartition.y > 0)
 	{

@@ -12,6 +12,7 @@
 #include "SceneRenderer/Scene/FrameView/FrameView.h"
 #include "SceneRenderer/Settings/Toggles.h"
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
+#include "RenderGraph/ReversedDepth.h"
 
 namespace DCLF::Features::Reflection
 {
@@ -61,10 +62,10 @@ namespace DCLF::Features::Reflection
 		auto& reflection = FrameState();
 		if (a_face >= kFaces)
 			return;
-		// The colour target is the engine's cube face. The depth is DCLF's own, cleared each face, at the engine's D24S8 precision.
+		// The colour target is the engine's cube face. The depth is DCLF's own, cleared each face, in the scene depth's format.
 		auto* renderer = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer);
 		auto target = TargetOf(renderer ? REX::W32::AsReal(renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS].cubeSideRTV[a_face]) : nullptr);
-		const ForwardTargets targets{ target.format, DXGI_FORMAT_D24_UNORM_S8_UINT };
+		const ForwardTargets targets{ target.format, ::RenderGraph::ReversedDepth::SceneDepthFormat() };
 		if (targets.colour == DXGI_FORMAT_UNKNOWN || !target.texture)
 			return;
 		if (!(state->targets == targets) && state->targets.colour != DXGI_FORMAT_UNKNOWN)
@@ -81,6 +82,7 @@ namespace DCLF::Features::Reflection
 		face.perFrameBytes = ShadowCameras::kBlockBytes;
 		const auto* floats = reinterpret_cast<const float*>(face.perFrame.data());
 		std::memcpy(face.viewProj.data(), floats + 32, sizeof(float) * 16);
+		::RenderGraph::ReversedDepth::ToStandardClip(face.viewProj);
 		face.eye = { floats[160], floats[161], floats[162] };
 		face.captured = true;
 		reflection.lodRoots = ReflectionFaces::FaceLodRoots();
@@ -104,7 +106,7 @@ namespace DCLF::Features::Reflection
 				if (auto* face = REX::W32::AsReal(renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS].cubeSideRTV[0])) {
 					auto target = TargetOf(face);
 					if (state->targets.colour == DXGI_FORMAT_UNKNOWN) {
-						draws.SetViewTargets(gView, { target.format, DXGI_FORMAT_D24_UNORM_S8_UINT });
+						draws.SetViewTargets(gView, { target.format, ::RenderGraph::ReversedDepth::SceneDepthFormat() });
 						draws.PostViewInputs();
 					}
 					reflection.cube = std::move(target.texture);

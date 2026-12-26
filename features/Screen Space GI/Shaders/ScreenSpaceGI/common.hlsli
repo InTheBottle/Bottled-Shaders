@@ -177,7 +177,7 @@ float3 ScreenToViewPosition(const float2 screenPos, const float viewspaceDepth)
 
 float ScreenToViewDepth(const float screenDepth)
 {
-	return (SharedData::CameraData.w / (-screenDepth * SharedData::CameraData.z + SharedData::CameraData.x));
+	return SharedData::GetScreenDepth(screenDepth);
 }
 
 float3 ViewToWorldPosition(const float3 pos, const float4x4 invView)

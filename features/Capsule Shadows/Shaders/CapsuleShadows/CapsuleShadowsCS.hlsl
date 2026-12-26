@@ -96,7 +96,11 @@ float GetLightVisibility(float3 position, float3 toLight, float lightDistance, f
 	float2 occlusion = 0.0;
 
 	float depth = DepthTexture[pixel];
+#if defined(REVERSE_Z)
+	bool isSky = depth <= 1e-6;
+#else
 	bool isSky = depth >= 0.999999;
+#endif
 
 	if (!isSky && all(pixel < uint2(SharedData::BufferDim.xy))) {
 		float2 uv = (float2(pixel) + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;

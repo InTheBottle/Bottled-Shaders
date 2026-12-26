@@ -35,6 +35,16 @@ cbuffer PerTechnique : register(b0)
 
 groupshared uint g0[64][1];
 
+float StandardDepth(float depth)
+{
+#if defined(REVERSE_Z)
+	return 1 - depth;
+#else
+	return depth;
+#endif
+}
+
+
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID, uint3 groupThreadID : SV_GroupThreadID) {
 	uint4 r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0;
 	r0.xyzw = asuint((float4)(dispatchID.xyyy));
@@ -45,7 +55,7 @@ groupshared uint g0[64][1];
 	r1.zw = uint2(0x00000000u, 0x00000000u);
 	{
 		const float4 fetched = ORG_LOAD_OR_ZERO(DepthTex, int3(asint(r1.x), asint(r1.y), asint(r1.w)));
-		r1.z = asuint(fetched.x);
+		r1.z = asuint(StandardDepth(fetched.x));
 	}
 	r1.z = asuint(cb0[0].y * asfloat(r1.z) + cb0[0].z);
 	r1.z = asuint(cb0[0].x / asfloat(r1.z));
@@ -53,21 +63,21 @@ groupshared uint g0[64][1];
 	r4.zw = uint2(0x00000000u, 0x00000000u);
 	{
 		const float4 fetched = ORG_LOAD_OR_ZERO(DepthTex, int3(asint(r4.x), asint(r4.y), asint(r4.w)));
-		r1.w = asuint(fetched.x);
+		r1.w = asuint(StandardDepth(fetched.x));
 	}
 	r1.w = asuint(cb0[0].y * asfloat(r1.w) + cb0[0].z);
 	r1.w = asuint(cb0[0].x / asfloat(r1.w));
 	r2.zw = uint2(0x00000000u, 0x00000000u);
 	{
 		const float4 fetched = ORG_LOAD_OR_ZERO(DepthTex, int3(asint(r2.x), asint(r2.y), asint(r2.w)));
-		r2.z = asuint(fetched.x);
+		r2.z = asuint(StandardDepth(fetched.x));
 	}
 	r2.z = asuint(cb0[0].y * asfloat(r2.z) + cb0[0].z);
 	r2.z = asuint(cb0[0].x / asfloat(r2.z));
 	r3.zw = uint2(0x00000000u, 0x00000000u);
 	{
 		const float4 fetched = ORG_LOAD_OR_ZERO(DepthTex, int3(asint(r3.x), asint(r3.y), asint(r3.w)));
-		r2.w = asuint(fetched.x);
+		r2.w = asuint(StandardDepth(fetched.x));
 	}
 	r2.w = asuint(cb0[0].y * asfloat(r2.w) + cb0[0].z);
 	r2.w = asuint(cb0[0].x / asfloat(r2.w));

@@ -16,6 +16,7 @@
 #include "SceneRenderer/Render/Direct/ViewSites.h"
 #include "SceneRenderer/Render/Revision/Shapes.h"
 #include "RenderGraph/Validation/Memcheck.h"
+#include "RenderGraph/ReversedDepth.h"
 
 #include <Resources/ExternalTextureResource.h>
 #include <Resources/PixelBuffer.h>
@@ -200,7 +201,7 @@ namespace SceneRenderer::Direct::detail
 				rhi::ClearValue clear{};
 				clear.type = rhi::ClearValueType::DepthStencil;
 				clear.format = depthFormat;
-				clear.depthStencil = { 1.0f, 0 };
+				clear.depthStencil = { ::RenderGraph::ReversedDepth::ClearValue(depthFormat), 0 };
 				rhi::ResourceDesc desc{};
 				desc.contentLifetime = rhi::ContentLifetime::Transient;
 				desc.type = rhi::ResourceType::Texture2D;
@@ -346,7 +347,7 @@ namespace SceneRenderer::Direct::detail
 				depth.depthStore = rhi::StoreOp::Store;
 				depth.clear.type = rhi::ClearValueType::DepthStencil;
 				depth.clear.format = targets.depthFormat;
-				depth.clear.depthStencil = { 1.0f, 0 };
+				depth.clear.depthStencil = { ::RenderGraph::ReversedDepth::ClearValue(targets.depthFormat), 0 };
 				rhi::PassBeginInfo begin{};
 				begin.colors = { &colour, 1 };
 				begin.depth = &depth;
@@ -380,8 +381,9 @@ namespace SceneRenderer::Direct::detail
 			begin.depth = &depth;
 			begin.width = shape.width;
 			begin.height = shape.height;
-			begin.minDepth = 0.0f;
-			begin.maxDepth = shape.depthRange;
+			const auto range = ::RenderGraph::ReversedDepth::SceneRange(0.0f, shape.depthRange);
+			begin.minDepth = range[0];
+			begin.maxDepth = range[1];
 			begin.debugName = "DCLF direct first-person depth";
 			RecordViewPass(a_out, a_run, *face.site, begin, face.bindings);
 		}
@@ -486,8 +488,9 @@ namespace SceneRenderer::Direct::detail
 		begin.depth = &depth;
 		begin.width = shape.width;
 		begin.height = shape.height;
-		begin.minDepth = 0.0f;
-		begin.maxDepth = shape.depthRange;
+		const auto range = ::RenderGraph::ReversedDepth::SceneRange(0.0f, shape.depthRange);
+		begin.minDepth = range[0];
+		begin.maxDepth = range[1];
 		begin.debugName = forwardPart ? "DCLF direct first-person forward" : "DCLF direct first person";
 		Barrier(list, kAttachments);
 		list.BeginPass(begin);

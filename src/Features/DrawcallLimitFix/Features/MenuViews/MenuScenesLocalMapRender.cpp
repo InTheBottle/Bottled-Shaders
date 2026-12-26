@@ -18,6 +18,7 @@
 #include "EnginePorts/Skeleton/Skeleton.h"
 #include "Globals.h"
 #include "RenderGraph/Fatal.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/Frame/MemoryDemand.h"
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
 
@@ -213,6 +214,7 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 			out->in.sceneNode = nullptr;
 			out->Hold(out->in.technique.shadowMask);
 			ShadowCameras::CameraMatrices(camera, out->camera);
+			::RenderGraph::ReversedDepth::ReverseCamera(out->camera.proj, out->camera.viewProj);
 			static const REL::Relocation<const std::uint32_t*> width{ RELOCATION_ID(524976, 411457) }, height{ RELOCATION_ID(524977, 411458) };
 			out->form.texel = { 1.0f / static_cast<float>(*width.get()), 1.0f / static_cast<float>(*height.get()) };
 			out->form.fogOfWar = scene.fogOfWar;

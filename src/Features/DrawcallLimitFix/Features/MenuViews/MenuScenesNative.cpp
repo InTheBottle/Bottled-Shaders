@@ -62,6 +62,7 @@
 #include "RenderGraph/Native/Native.h"
 #include "RenderGraph/Native/WorldPass.h"
 #include "RenderGraph/PublishedResources.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "SceneRenderer/Render/Dropped.h"
 #include "SceneRenderer/Settings/Switches.h"
 #include "ShaderCache.h"
@@ -313,6 +314,7 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 		if (a_units == GeometryPort::Units::Engine)
 			Integrations::LinearLighting::DropWorkingSpace(in.material.contributors);
 		Snapshot::FrameCamera::Capture(a_camera, in.camera);
+		::RenderGraph::ReversedDepth::ReverseCamera(in.camera.proj, in.camera.viewProj);
 		// The previous camera is the menu scene's last one; the first render has none and takes its own, as the engine's first does not.
 		in.previous = a_previous.valid ? a_previous.camera : Snapshot::FrameCamera::Previous{ in.camera.viewProj, in.eye };
 		in.havePrevious = a_previous.valid;
@@ -2082,7 +2084,7 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 			}
 			if (DrawsInWorld(a_run.view)) {
 				draw.viewport = a_in.viewport;
-				draw.viewport.depthRange[1] -= Family::DepthBiasViewportOffset(a_state.depthBias);
+				Family::ApplyDepthBiasOffset(draw.viewport, a_state.depthBias);
 			} else
 				draw.viewport = MenuViewport(a_targets[0], a_state);
 			a_run.draws.push_back(std::move(draw));
@@ -2261,7 +2263,7 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 			draw.frameOffset = same ? previous->frameOffset : a_run.Append(frame);
 			draw.latchOffset = a_run.Append(std::as_bytes(std::span<const UtilitySceneConstants, 1>(&c, 1)));
 			draw.viewport = a_view.viewport;
-			draw.viewport.depthRange[1] -= Family::DepthBiasViewportOffset(r.state.depthBias);
+			Family::ApplyDepthBiasOffset(draw.viewport, r.state.depthBias);
 			a_run.draws.push_back(std::move(draw));
 			return nullptr;
 		}

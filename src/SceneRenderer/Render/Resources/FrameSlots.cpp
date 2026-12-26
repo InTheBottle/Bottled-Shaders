@@ -5,6 +5,7 @@
 #include "RenderGraph/Native/WorldPass.h"
 #include "EnginePorts/Tripwire/Tripwire.h"
 #include "RenderGraph/Fatal.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/Relocation/Holders.h"
 #include "Snapshot/EngineReads.h"
 #include "SceneRenderer/Extensions/Registry.h"
@@ -188,8 +189,9 @@ namespace SceneRenderer::Draws
 		// The size comes from the revision the recordings name (PostRevisionInputs). The main pass draws inside the pre-resolve's first
 		// depth shift window, and the Z-prepass takes the main pass's range so both rasterise alike.
 		const auto range = RenderGraph::Engine::Native::WorldPass::DepthRange(true);
-		capture.minDepth = range[0];
-		capture.maxDepth = range[1];
+		const auto target = ::RenderGraph::ReversedDepth::SceneRange(range[0], range[1]);
+		capture.minDepth = target[0];
+		capture.maxDepth = target[1];
 		return capture;
 	}
 

@@ -36,6 +36,7 @@
 #include "RenderGraph/RasterProgram.h"
 #include "RenderGraph/Relocation/Holders.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/RunGate.h"
 #include "RenderGraph/ShaderBindings.h"
 #include "RenderGraph/SharedConstants.h"
@@ -508,8 +509,11 @@ namespace
 			for (std::size_t r = 0; r < 4; ++r)
 				rows[a_row + r] = { a_m[r], a_m[4 + r], a_m[8 + r], a_m[12 + r] };
 		};
-		transpose(0, a_camera.viewProj);
-		transpose(4, Snapshot::FrameCamera::Inverse(a_camera.viewProj));
+		auto proj = a_camera.proj;
+		auto viewProj = a_camera.viewProj;
+		RenderGraph::ReversedDepth::ReverseCamera(proj, viewProj);
+		transpose(0, viewProj);
+		transpose(4, Snapshot::FrameCamera::Inverse(viewProj));
 		const float n = a_camera.frustum.fNear, f = a_camera.frustum.fFar;
 		const RE::NiPoint3& eye = a_camera.position;
 		// The sun's cascades from the frame's light set (the game half took them after the maps' bookkeeping): the count, the cascade

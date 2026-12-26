@@ -599,10 +599,7 @@ public:
 
 		// Interior Sun window glow scale for the current lighting draw; 1 leaves emittance unchanged.
 		float MaterialEmissiveMultiplier = 1.0f;
-		// The game's decal depth offset while the vertex shader applies it, 0 otherwise (ReverseZ::UpdateDecalOffset).
-		float DecalDepthOffset = 0.0f;
-		float DecalDepthLimit = 0.0f;
-		float PerShaderPadding{};
+		float3 PerShaderPadding{};
 
 		bool operator==(const PermutationCB& other) const
 		{
@@ -612,8 +609,7 @@ public:
 			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor &&
 			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
-			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier &&
-			       DecalDepthOffset == other.DecalDepthOffset && DecalDepthLimit == other.DecalDepthLimit;
+			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);

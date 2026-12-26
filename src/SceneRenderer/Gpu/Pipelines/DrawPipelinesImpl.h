@@ -37,6 +37,7 @@
 #include "SceneRenderer/Shading/VertexInput.h"
 #include "RenderGraph/Frame/FrameDriver.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "ShaderCache.h"
 
 #include <Tracy/Tracy.hpp>
@@ -1572,11 +1573,14 @@ namespace SceneRenderer
 			void Create(rhi::Device a_device, rhi::PipelinePtr& a_out, std::string_view a_what) const
 			{
 				const rhi::SubobjPrimitiveTopology list{ topology };
+				auto targetRaster = raster;
+				auto targetDepth = depth;
+				::RenderGraph::ReversedDepth::Convert(depthFormat.dsv, targetDepth.ds, targetRaster.rs);
 				const rhi::PipelineStreamItem items[] = {
 					rhi::Make(layout),
 					rhi::Make(vertex),
-					rhi::Make(raster),
-					rhi::Make(depth),
+					rhi::Make(targetRaster),
+					rhi::Make(targetDepth),
 					rhi::Make(blend),
 					rhi::Make(targets),
 					rhi::Make(depthFormat),
@@ -1613,7 +1617,7 @@ namespace SceneRenderer
 					note.depthEnable = depth.ds.depthEnable;
 					note.depthWrite = depth.ds.depthEnable && depth.ds.depthWrite;
 					note.stencilWrite = depth.ds.stencilEnable && depth.ds.stencilWriteMask != 0;
-					note.depthFunc = static_cast<std::uint32_t>(depth.ds.depthFunc);
+					note.depthFunc = static_cast<std::uint32_t>(targetDepth.ds.depthFunc);
 					note.alphaToCoverage = blend.bs.alphaToCoverage;
 					note.targets = targets.rt.count;
 					PipelineCensus::Census().NotePipeline(note);

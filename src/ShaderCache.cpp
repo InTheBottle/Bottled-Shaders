@@ -32,6 +32,7 @@
 #include "Features/ExtendedMaterials.h"
 #include "Features/FurShells.h"
 #include "Features/InteriorSun.h"
+#include "Features/ReverseZ.h"
 #include "Features/SnowDeformation.h"
 #include "Features/LightLimitFix.h"
 #include "Features/RenderDoc.h"
@@ -827,6 +828,10 @@ namespace SIE
 			// change Utility permutations); Tree Wind needs its define here so depth and shadows sway with Lighting.
 			if (globals::features::treeWind.loaded && globals::features::treeWind.HasShaderDefine(RE::BSShader::Type::Utility)) {
 				defines[lastIndex++] = { globals::features::treeWind.GetShaderDefineName().data(), nullptr };
+			}
+			// Its depth passes write the reversed scene depth.
+			if (globals::features::reverseZ.loaded && globals::features::reverseZ.HasShaderDefine(RE::BSShader::Type::Utility)) {
+				defines[lastIndex++] = { globals::features::reverseZ.GetShaderDefineName().data(), nullptr };
 			}
 			// LOD land's depth pass snaps to the LAND heights as its Lighting pass does.
 			if ((descriptor & static_cast<uint32_t>(LodLandscape)) && globals::features::extendedMaterials.loaded && globals::features::extendedMaterials.TerrainVTActive()) {

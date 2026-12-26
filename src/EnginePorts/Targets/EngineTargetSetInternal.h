@@ -275,7 +275,7 @@ namespace RenderGraph::Engine::Targets
 			DXGI_FORMAT texture, dsv, srv;
 		};
 
-		DepthFormats FormatsOf(const DepthStencilTargetProperties& a_props);
+		DepthFormats FormatsOf(std::uint32_t a_index, const DepthStencilTargetProperties& a_props);
 		DXGI_FORMAT SwapChainFormat();
 		D3D11_TEXTURE2D_DESC Desc2D(const Shape& a_shape);
 		D3D11_TEXTURE3D_DESC Desc3D(const Shape& a_shape);

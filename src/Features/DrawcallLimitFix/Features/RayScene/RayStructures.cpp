@@ -33,6 +33,7 @@
 #include "RenderGraph/Native/WorldPass.h"
 #include "RenderGraph/PublishedResources.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/ShaderBindings.h"
 #include "Snapshot/FrameCamera.h"
 #include "Snapshot/Holders.h"
@@ -959,6 +960,7 @@ namespace DCLF::Features::RayScene
 			if (!FirstPerson::DrawnCamera(clip, eye, a_check.depthRange))
 				return;
 			a_check.clipToEye = ::Snapshot::FrameCamera::Inverse(clip);
+			::RenderGraph::ReversedDepth::ToStandardInverse(a_check.clipToEye);
 			a_check.eye = { eye.x - a_run.anchor[0], eye.y - a_run.anchor[1], eye.z - a_run.anchor[2] };
 		}
 
@@ -969,6 +971,7 @@ namespace DCLF::Features::RayScene
 			std::array<float, 16> clip{};
 			std::memcpy(clip.data(), &block.GetCameraViewProj(), sizeof(clip));
 			a_check.clipToEye = ::Snapshot::FrameCamera::Inverse(clip);
+			::RenderGraph::ReversedDepth::ToStandardInverse(a_check.clipToEye);
 			const auto eye = ::Snapshot::FrameCamera::DrawnEye();
 			a_check.eye = { eye.x - a_run.anchor[0], eye.y - a_run.anchor[1], eye.z - a_run.anchor[2] };
 			const auto& ratio = block.GetDynamicResolutionParams1();

@@ -93,7 +93,17 @@ static const uint kSampleCount = 8;
 static const uint kSampleWords = 5;
 static const float kGrassBound = 24.0f;
 
-// a_depth: as the depth buffer has it, between 0 and DepthRange.
+// The depth buffer's value in standard depth, which ClipToEye takes: between 0 and DepthRange, 1 where nothing is drawn.
+float DrawnDepth(Texture2D<float> a_depths, int2 a_pixel)
+{
+#if defined(REVERSE_Z)
+	return 1.0f - a_depths[a_pixel];
+#else
+	return a_depths[a_pixel];
+#endif
+}
+
+// a_depth: as DrawnDepth gives it.
 float3 EyeRelative(float2 a_ndc, float a_depth)
 {
 	const float4 clip = float4(a_ndc, a_depth / DepthRange, 1.0f);
@@ -193,7 +203,7 @@ void FollowSurface(RaySceneFrame a_scene, float2 a_ndc, float a_depth, RayDesc a
 		return;
 	Texture2D<float> depths = ResourceDescriptorHeap[DepthIndex];
 	const RaySceneFrame scene = RayScene_Load(FrameIndex);
-	const float depth = depths[a_pixel];
+	const float depth = DrawnDepth(depths, a_pixel);
 	const float2 ndc = NdcOf(a_pixel);
 	// The raster clips at the near and the far plane.
 	const float3 start = EyeRelative(ndc, 0.0f);
@@ -301,7 +311,7 @@ void FollowSurface(RaySceneFrame a_scene, float2 a_ndc, float a_depth, RayDesc a
 		const int2 offset = int2(i % 3 - 1, i / 3 - 1);
 		const int2 neighbour = int2(a_pixel) + offset;
 		// A read outside the texture gives 0, and the test leaves it out.
-		const float other = depths[neighbour];
+		const float other = DrawnDepth(depths, neighbour);
 		if (any(offset != 0) && all(neighbour >= 0) && all(neighbour < int2(Size)) && other < 1.0f && abs(length(EyeRelative(NdcOf(neighbour), other)) - t) <= 1.0f + 0.02f * t) {
 			InterlockedAdd(results[kEdge], 1);
 			if (skin)

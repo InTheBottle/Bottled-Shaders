@@ -29,6 +29,7 @@
 #include "RenderGraph/FrameClock.h"
 #include "RenderGraph/PublishedResources.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "Snapshot/FrameCamera.h"
 #include "Utils/Logging.h"
 
@@ -188,8 +189,8 @@ namespace SceneRenderer::Family
 		}
 		Viewport viewport;
 		viewport.rect = { 0, 0, static_cast<std::uint32_t>(shape.width), static_cast<std::uint32_t>(shape.height) };
-		viewport.depthRange[0] = 0.0f;
-		viewport.depthRange[1] = 1.0f - DepthBiasViewportOffset(a_depthBias);
+		SetSceneDepthRange(viewport, 0.0f, 1.0f);
+		ApplyDepthBiasOffset(viewport, a_depthBias);
 		return viewport;
 	}
 
@@ -201,14 +202,24 @@ namespace SceneRenderer::Family
 		viewport.rect = { 0, 0, static_cast<std::uint32_t>(static_cast<float>(shape.width) * ratios[0]),
 			static_cast<std::uint32_t>(static_cast<float>(shape.height) * ratios[1]) };
 		const auto range = ::RenderGraph::Engine::Native::WorldPass::DepthRange(a_shifted);
-		viewport.depthRange[0] = range[0];
-		viewport.depthRange[1] = range[1] - kBiasViewportOffsets[(std::min)(a_depthBias, 11u)];
+		SetSceneDepthRange(viewport, range[0], range[1]);
+		ApplyDepthBiasOffset(viewport, a_depthBias);
 		return viewport;
 	}
 
-	float DepthBiasViewportOffset(std::uint32_t a_depthBias)
+	void SetSceneDepthRange(Viewport& a_viewport, float a_min, float a_max)
 	{
-		return kBiasViewportOffsets[(std::min)(a_depthBias, 11u)];
+		a_viewport.depthRange = ::RenderGraph::ReversedDepth::SceneRange(a_min, a_max);
+		a_viewport.reversed = ::RenderGraph::ReversedDepth::Active();
+	}
+
+	void ApplyDepthBiasOffset(Viewport& a_viewport, std::uint32_t a_depthBias)
+	{
+		const float offset = kBiasViewportOffsets[(std::min)(a_depthBias, 11u)];
+		if (a_viewport.reversed)
+			a_viewport.depthRange[0] += offset;
+		else
+			a_viewport.depthRange[1] -= offset;
 	}
 
 	Viewport LatchViewport(std::uint32_t a_depthBias)
@@ -221,8 +232,8 @@ namespace SceneRenderer::Family
 		Viewport viewport;
 		viewport.rect = { static_cast<std::uint32_t>(rss.viewPort.topLeftX), static_cast<std::uint32_t>(rss.viewPort.topLeftY),
 			static_cast<std::uint32_t>(rss.viewPort.width), static_cast<std::uint32_t>(rss.viewPort.height) };
-		viewport.depthRange[0] = cameraDepthRange.get()[0];
-		viewport.depthRange[1] = cameraDepthRange.get()[1] - kBiasViewportOffsets[(std::min)(a_depthBias, 11u)];
+		SetSceneDepthRange(viewport, cameraDepthRange.get()[0], cameraDepthRange.get()[1]);
+		ApplyDepthBiasOffset(viewport, a_depthBias);
 		return viewport;
 	}
 

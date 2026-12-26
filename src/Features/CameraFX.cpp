@@ -14,6 +14,7 @@
 #include "RenderGraph/Frame/Variables.h"
 #include "RenderGraph/GraphResources.h"
 #include "RenderGraph/ProgramService.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "RenderGraph/RunGate.h"
 #include "RenderGraph/ShaderBindings.h"
 #include "Snapshot/EngineReads.h"
@@ -417,7 +418,8 @@ void CameraFX::SetupResources()
 				frame.SunScreen.w = width / height;
 				frame.Blur = float4{ block->blurRadius > kMinBlurRadius ? block->blurRadius * kBlurPixelsPerUnit * height / kReferenceHeight : 0.0f, block->doubleVision * kDoubleVisionUVPerUnit, block->dofStrength,
 					static_cast<float>(kSceneMipLevels - 1) };
-				frame.DepthParams = float4{ width, height, 0.0f, 1.0f };
+				const float reversed = RenderGraph::ReversedDepth::Active() ? 1.0f : 0.0f;
+				frame.DepthParams = float4{ width, height, reversed, 1.0f };
 				frame.CameraData = Util::GetCameraData();
 				frame.Output = float4{ 0.0f, kContrastPivot, FinishedScene::Encoding(), 1.0f };
 				frame.LensLook.y = block->frost || !bakes->frost.Pending() ? 1.0f : 0.0f;
@@ -437,7 +439,7 @@ void CameraFX::SetupResources()
 						data.Lights[i] = block->lightsActive ? block->lights[i] : float4{};
 						data.Lights[i].w = 1.0f - std::exp(-kVisibilityRate * block->deltaTime);
 					}
-					data.DepthParams = float4{ width, height, 0.0f, 1.0f - std::exp(-kVisibilityFallRate * block->deltaTime) };
+					data.DepthParams = float4{ width, height, reversed, 1.0f - std::exp(-kVisibilityFallRate * block->deltaTime) };
 					latch->WriteValue(run, kVisibilityOffset, data);
 					gate->OpenDispatch(kVisibilityEntry, 1);
 					bakes->lit = block->lightsActive;

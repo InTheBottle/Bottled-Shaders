@@ -60,7 +60,7 @@ float PointSample(uint2 texel)
 		const uint2 size = LevelSize(level - 1);
 		texel = min((uint2)max(source * size, 0), size - 1);
 	}
-	const float depth = DepthTex.Load(int3(texel, 0)).x;
+	const float depth = FrameBuffer::ToStandardDepth(DepthTex.Load(int3(texel, 0)).x);
 	return clamp(ClipInfos.x / (ClipInfos.y * depth + ClipInfos.z), 0, ClipInfos.w);
 }
 

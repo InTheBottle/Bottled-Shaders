@@ -602,6 +602,13 @@ float4 DCLFSkirtDepth(float4 a_clip)
 	const float2 pixel = 2.0 / (SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
 	const float slope = c != 0 ? max(abs(a) * pixel.x, abs(b) * pixel.y) / abs(c) : 0;
 	const float bias = 12.0 / 16777216.0 + min(slope, 1.0);
+#			if defined(REVERSE_Z)
+	// The same depth mirrored: w minus the standard line below.
+	if (FrameBuffer::IsReverseProjection()) {
+		a_clip.z = max(a_clip.z * ExtendedHorizon::FoldedDepth - a_clip.w * (bias - ExtendedHorizon::FoldedDepthReversed), a_clip.w * ExtendedHorizon::FoldedDepthReversed);
+		return a_clip;
+	}
+#			endif
 	a_clip.z = min(a_clip.z * ExtendedHorizon::FoldedDepth + a_clip.w * bias, a_clip.w * ExtendedHorizon::FoldedDepth);
 	return a_clip;
 }
@@ -630,7 +637,8 @@ VS_OUTPUT main(VS_INPUT input)
 
 #		if defined(EXTENDED_HORIZON)
 	if (ExtendedHorizon::Enabled())
-		vsout.HPosition.z = min(vsout.HPosition.z, vsout.HPosition.w * ExtendedHorizon::FoldedDepth);
+		vsout.HPosition.z = reverseProjection ? max(vsout.HPosition.z, vsout.HPosition.w * ExtendedHorizon::FoldedDepthReversed) :
+		                                        min(vsout.HPosition.z, vsout.HPosition.w * ExtendedHorizon::FoldedDepth);
 #			if defined(DCLF_BINDLESS)
 	vsout.HPosition = DCLFSkirtDepth(vsout.HPosition);
 #			endif
@@ -2528,11 +2536,12 @@ PS_OUTPUT main(PS_INPUT input)
 
 	psout.MotionVector = MotionBlur::GetSSMotionVector(input.WorldPosition, input.PreviousWorldPosition);
 #			if defined(DCLF_BINDLESS)
-	psout.Depth = min(input.HPosition.z + DCLFMaskDepthPush, 1.0);
+	const bool reversedDepth = FrameBuffer::IsReverseProjection();
+	psout.Depth = reversedDepth ? max(input.HPosition.z - DCLFMaskDepthPush, 0.0) : min(input.HPosition.z + DCLFMaskDepthPush, 1.0);
 #				if defined(EXTENDED_HORIZON)
 	// Folded far water must not read as open sky to the passes between the mask and the surface.
 	if (ExtendedHorizon::Enabled())
-		psout.Depth = min(psout.Depth, ExtendedHorizon::SkyDepthThreshold - 1.0 / 16777216.0);
+		psout.Depth = reversedDepth ? max(psout.Depth, 5.0 / 16777216.0) : min(psout.Depth, ExtendedHorizon::SkyDepthThreshold - 1.0 / 16777216.0);
 #				endif
 #			endif
 #		endif

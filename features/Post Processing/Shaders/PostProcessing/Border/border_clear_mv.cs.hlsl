@@ -31,6 +31,9 @@ BORDER_CLEAR_RESOURCES(ORG_RESOURCE)
 	float depth = DepthTexture[DTid.xy];
 #endif
 	float depthThreshold = Border.BorderColor.w;
+#if defined(REVERSE_Z)
+	depth = 1.0 - depth;
+#endif
 	if (depth > depthThreshold || depthThreshold == 0.0f) {
 		if (uv.y < Border.Scale.x || uv.y > (1 - Border.Scale.y) || uv.x < Border.Scale.z || uv.x > (1 - Border.Scale.w)) {
 			MotionTexture[DTid.xy] = float4(0.0, 0.0, 0.0, 1.0);

@@ -499,7 +499,11 @@ PS_OUTPUT main(VS_OUTPUT input)
 	const float rawDepth = TexSceneDepth.Load(int3(input.Position.xy, 0));
 #		if defined(RAIN_ORG)
 	// The depth test. D3D11 attaches the depth
+#			if defined(REVERSE_Z)
+	if (input.Position.z <= rawDepth)
+#			else
 	if (input.Position.z >= rawDepth)
+#			endif
 		discard;
 #		endif
 	const float drawnDistance = length(input.CameraPosition.xy) * GAME_UNIT_TO_M;  // m, horizontal

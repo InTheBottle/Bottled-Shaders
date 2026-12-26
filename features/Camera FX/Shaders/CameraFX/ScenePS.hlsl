@@ -18,7 +18,7 @@ float GetViewDepth(float2 uv)
 {
 	float depth = DepthTexture.Load(int3(uv * ORG_CB(Frame).DepthParams.xy, 0));
 	float4 camera = ORG_CB(Frame).CameraData;
-	return camera.w / (camera.x - depth * camera.z);
+	return ORG_CB(Frame).DepthParams.z > 0.5 ? camera.w / (camera.y + depth * camera.z) : camera.w / (camera.x - depth * camera.z);
 }
 
 float GetCircleParam(float distance, float start, float ramp)

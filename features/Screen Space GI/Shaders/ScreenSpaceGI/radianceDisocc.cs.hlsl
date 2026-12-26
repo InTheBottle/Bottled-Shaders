@@ -87,7 +87,7 @@ half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
 {
 #if defined(HALF_RES) || defined(QUARTER_RES)
 	// texCoord sits on a full-res texel corner, so the gather footprint matches the bilinear one.
-	const float4 surfaceMask = srcNDCDepth.GatherRed(samplerPointClamp, texCoord) < 1.0;
+	const float4 surfaceMask = srcNDCDepth.GatherRed(samplerPointClamp, texCoord) != FrameBuffer::FarPlaneDepth();
 	const float surfaceCount = dot(surfaceMask, 1.0.xxxx);
 	half3 radiance;
 	[branch] if (surfaceCount == 4)
@@ -104,7 +104,7 @@ half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
 	}
 	return radiance;
 #else
-	return srcNDCDepth[pixCoord] < 1.0 ? srcDiffuse[pixCoord].rgb : 0;
+	return srcNDCDepth[pixCoord] != FrameBuffer::FarPlaneDepth() ? srcDiffuse[pixCoord].rgb : 0;
 #endif
 }
 

@@ -11,6 +11,7 @@
 #include "Features/DrawcallLimitFix/Features/Reflection/ReflectionView.h"
 #include "Features/DrawcallLimitFix/Features/Sky/Sky.h"
 #include "RenderGraph/Native/WaterEffects.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "Snapshot/EngineReads.h"
 
 #include "Deferred.h"
@@ -110,6 +111,7 @@ namespace DCLF::Features::Reflection::ReflectionFaces
 			view.world.scale = a_cube.scale;
 			view.frustum = a_cube.frustum;
 			ShadowCameras::CameraMatrices(view.world, view.frustum, a_cube.port, a_camera);
+			::RenderGraph::ReversedDepth::ReverseCamera(a_camera.proj, a_camera.viewProj);
 			view.view = a_camera.view;
 			view.proj = a_camera.proj;
 			view.viewProj = a_camera.viewProj;

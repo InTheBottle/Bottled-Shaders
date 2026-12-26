@@ -12,6 +12,7 @@
 #include "RenderGraph/ProgramService.h"
 #include "RenderGraph/RasterProgram.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/ReversedDepth.h"
 #include "ShaderCache.h"
 #include "Utils/Logging.h"
 #include "Utils/SharedShaderStore.h"
@@ -435,6 +436,7 @@ namespace SceneRenderer::Family
 				desc.depthFormat = static_cast<rhi::Format>(a_key.depthFormat);
 			}
 			desc.raster = Pipeline::RasterFromD3D11(DecodeRaster(a_key.raster));
+			::RenderGraph::ReversedDepth::Convert(desc.depthFormat, desc.depth, desc.raster);
 			ProgramsDetail::ResolveDefines(desc);
 			return desc;
 		}

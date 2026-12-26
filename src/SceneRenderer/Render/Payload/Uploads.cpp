@@ -29,6 +29,7 @@
 #include "RenderGraph/Frame/FrameDriver.h"
 #include "RenderGraph/PublishedResources.h"
 #include "RenderGraph/UndeclaredAccess.h"
+#include "RenderGraph/ReversedDepth.h"
 
 #include <array>
 #include <optional>
@@ -316,8 +317,9 @@ namespace SceneRenderer
 			for (std::uint32_t group = 0; group < kDecalGroups; ++group)
 				if (decalCount[group] > shape.sequenceDecals)
 					::RenderGraph::Fatal("Drawcall Limit Fix", fmt::format("{} decals past the sequence buffer's {} per group", decalCount[group], shape.sequenceDecals));
-			// The culling must use the draws' ViewProj: the frame camera's, unjittered.
+			// The culling must use the draws' ViewProj: the frame camera's, unjittered. It works in standard depth, as the pyramid does.
 			std::memcpy(a_cull.viewProj.data(), &Snapshot::FrameCamera::Main().data.CameraViewProjUnjittered, sizeof(float) * 16);
+			::RenderGraph::ReversedDepth::ToStandardClip(a_cull.viewProj);
 			// Both epochs must rasterise identically for the colour EQUAL test, so their viewport and ViewProj are logged.
 			DCLF::Diagnostics::Notify(DCLF::Diagnostics::MainCullingSetup{ shape, a_commit.capture, depthOnly, a_commit.frameNumber, a_commit.tables.liveObjects, a_cull.viewProj });
 			a_commit.stats.drawn = drawCount;

@@ -136,7 +136,7 @@ namespace RenderGraph::Engine::Targets
 		{
 			auto& record = Set().depths[a_index];
 			const auto name = DepthName(a_index);
-			const auto formats = FormatsOf(record.props);
+			const auto formats = FormatsOf(a_index, record.props);
 			TakeObject(record.texture, record.main->D3D11(), name);
 			TakeObject(record.depthSrv, record.main->SRV(), name + " SRV");
 			auto* texture = record.texture.object.get();
@@ -160,7 +160,7 @@ namespace RenderGraph::Engine::Targets
 			}
 			if (record.props.stencil) {
 				D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-				srv.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+				srv.Format = DxgiFormats::DepthFormatsOf(formats.texture).stencilSrv;
 				if (array) {
 					srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
 					srv.Texture2DArray.MipLevels = 1;

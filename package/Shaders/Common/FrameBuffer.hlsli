@@ -86,6 +86,9 @@ namespace FrameBuffer
 	bool IsReverseProjection(float4x4 projection)
 	{
 #ifdef REVERSE_Z
+		// An orthographic one has its offset near 1 (the local map); one with flipped z alone stays standard (the terrain pages).
+		if (projection[3][3] > 0.5)
+			return projection[2][2] < 0.0 && projection[2][3] > 0.75;
 		return projection[2][2] * projection[3][2] < 0.0;
 #else
 		return false;

@@ -48,6 +48,9 @@ float4 main(PS_INPUT input) : SV_TARGET
 #elif defined(NEUTRAL_LUMINANCE)
 	// The adapted luminance when the preset's adaptation does not run.
 	return 1.0.xxxx;
+#elif defined(STANDARD_DEPTH)
+	// A reversed scene depth as presets read it, near 0 and far 1.
+	return 1.0 - SourceTexture.Load(int3(input.pos.xy, 0)).xxxx;
 #else
 	float3 color = SourceTexture.Load(int3(input.pos.xy, 0)).rgb;
 	color += TriDither(input.pos.xy, Dither.FrameCount) * Dither.DitherAmplitude;
