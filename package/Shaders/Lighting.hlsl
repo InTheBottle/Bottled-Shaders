@@ -2474,7 +2474,7 @@ float BorrowedLayerHeight(uint layer, Texture2D<float4> colorTexture, float weig
 #		if !defined(TRUE_PBR)
 		[branch] if (!hasHeightMap)
 		{
-			height = ExtendedMaterials::TerrainParallaxTexSample(colorTexture, coords, BorrowedLayerMip(colorTexture, uvGradients), sharedOffset, layer).w - 0.5;
+			height = ExtendedMaterials::TerrainColorHeight(colorTexture, coords, BorrowedLayerMip(colorTexture, uvGradients), sharedOffset, layer) - 0.5;
 		}
 #		endif
 	}

@@ -10,6 +10,10 @@
 #define HEIGHT_POWER 2
 #define HEIGHT_MULT 8
 
+// Height of a layer without a height map, as the LOD palette stores it (C++: kNeutralHeight). Not exactly 0.5: a
+// layer at the zero height of unused layers would skip the sharpening (SharpenTerrainWeights), which LOD land never does.
+#define EM_TERRAIN_NEUTRAL_HEIGHT (128.0 / 255.0)
+
 // Scales each layer's vertex weight by world-space noise (up to 4x either way, renormalized), so height-sharpened
 // borders wander organically instead of tracing the linearly interpolated vertex grid in 128-unit stair steps.
 // ids: LandscapeSeamsFix::LayerId, two layers a component, so the noise matches across quad borders.
