@@ -37,6 +37,8 @@ cbuffer DeformJob : register(b0)
 	uint Flags;         // kDeform*, and the object's row in the results
 	uint ResultsIndex;  // RWStructuredBuffer<uint>: what is found instead of writing the pose. 0: it is written
 	float4 Lowered;  // the loaded cells' centre and half extents
+	uint OffsetsIndex;  // StructuredBuffer<OffsetRow>: the shapes a soft body plugin publishes. 0: none for this object
+	uint ShapesIndex;   // with it: StructuredBuffer<ShadingRow>, whose row names the shape's
 }
 
 static const uint kDeformLowers = 1u << 0;
@@ -53,6 +55,14 @@ struct ShadingRow
 	float4 WindTimers;
 	uint4 LandscapeSeams[2];
 };
+
+// Mirrors SoftBody.hlsli's Row and HasVertices.
+struct OffsetRow
+{
+	uint4 A;
+	uint4 B;
+};
+static const uint kHasVertices = 1u << 0;
 
 static StructuredBuffer<float4> DCLFPalettes = ResourceDescriptorHeap[PalettesIndex];
 
@@ -100,6 +110,23 @@ float SwayWeight(uint a_vertex)
 	return DCLFPullUnorm4(5, 0, first, second).w;
 }
 
+// How far a soft body plugin moves a vertex in the world. Mirrors SoftBody.hlsli's Load.
+float3 SoftBodyOffset(uint a_vertex)
+{
+	StructuredBuffer<ShadingRow> shading = ResourceDescriptorHeap[ShapesIndex];
+	StructuredBuffer<OffsetRow> rows = ResourceDescriptorHeap[OffsetsIndex];
+	const uint shapeRow = asuint(shading[Slot].Shading[3].w);
+	uint count, stride;
+	rows.GetDimensions(count, stride);
+	if (shapeRow == 0 || shapeRow >= count)
+		return 0.0f;
+	const uint4 shape = rows[shapeRow].A;  // vertices, flags, first vertex row
+	const uint vertexRow = shape.z + a_vertex;
+	if (a_vertex >= shape.x || (shape.y & kHasVertices) == 0 || vertexRow >= count)
+		return 0.0f;
+	return asfloat(rows[vertexRow].A.xyz);
+}
+
 float3 Deformed(uint a_vertex)
 {
 	DCLFDrawVertexLayout = Layout;
@@ -126,7 +153,9 @@ float3 Deformed(uint a_vertex)
 	precise int4 indices = 765.01.xxxx * DCLFPullUnorm4(6, 8, first, second);
 	// Around the eye, as the vertex stages do: the weights need not sum to one, so the blend depends on its origin.
 	const float3x4 bones = Skinned::GetBoneTransformMatrixBindless(BoneFirst, BoneRows, indices, Eye, weights);
-	const float3 blended = mul(bones, position);
+	float3 blended = mul(bones, position);
+	if (OffsetsIndex != 0)
+		blended += SoftBodyOffset(a_vertex);
 
 	StructuredBuffer<DCLFPlacement> placements = ResourceDescriptorHeap[PlacementsIndex];
 	const DCLFPlacement placement = placements[Slot];

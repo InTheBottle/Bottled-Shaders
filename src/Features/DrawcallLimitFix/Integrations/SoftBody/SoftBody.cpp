@@ -7,6 +7,7 @@
 #include "SceneRenderer/Extensions/FrameRowSets.h"
 #include "SceneRenderer/Extensions/IntegrationStatus.h"
 #include "SceneRenderer/Extensions/ShadingFields.h"
+#include "SceneRenderer/Extensions/VertexOffsets.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
 #include "SceneRenderer/Runtime/KeptState.h"
 #include "Utils/BufferRangeAllocator.h"
@@ -43,6 +44,7 @@ namespace DCLF::Integrations::SoftBody
 		{
 			std::uint32_t row = 0;
 			std::uint64_t capture = 0;
+			std::uint64_t serial = 0;
 			const void* skeleton = nullptr;
 		};
 
@@ -52,6 +54,7 @@ namespace DCLF::Integrations::SoftBody
 			const void* vertexBuffer = nullptr;
 			const void* skeleton = nullptr;
 			std::uint32_t row = 0;
+			std::uint64_t serial = 0;
 		};
 
 		struct RowInput
@@ -129,6 +132,7 @@ namespace DCLF::Integrations::SoftBody
 						owner.row = a_state.nextRow++;
 				}
 				owner.capture = a_state.captures;
+				owner.serial = shape.publication->serial;
 				owner.skeleton = nullptr;
 				if (owner.row)
 					input->shapes.push_back({ owner.row, shape });
@@ -179,6 +183,7 @@ namespace DCLF::Integrations::SoftBody
 				const void* vertexBuffer;
 				const void* skeleton;
 				std::uint32_t row;
+				std::uint64_t serial;
 			};
 			std::vector<Source> sources;
 			const auto ownerOf = [&](std::uint32_t a_slot) -> Owner* {
@@ -195,24 +200,28 @@ namespace DCLF::Integrations::SoftBody
 			for (const auto& shape : shapes) {
 				const auto& owner = state.owners.find(shape.shape->geometry)->second;
 				if (owner.row && owner.skeleton && shape.shape->vertexBuffer)
-					sources.push_back({ shape.shape->vertexBuffer, owner.skeleton, owner.row });
+					sources.push_back({ shape.shape->vertexBuffer, owner.skeleton, owner.row, owner.serial });
 			}
 
 			std::uint32_t layers = 0;
 			for (auto& [slot, skinned] : state.slots) {
 				std::uint32_t row = 0;
+				std::uint64_t serial = 0;
 				if (const auto* owner = ownerOf(slot)) {
 					row = owner->row;
+					serial = owner->serial;
 				} else if (skinned.vertexBuffer) {
 					const auto source = std::ranges::find_if(sources, [&](const Source& a_source) { return a_source.vertexBuffer == skinned.vertexBuffer && a_source.skeleton == skinned.skeleton; });
 					if (source != sources.end()) {
 						row = source->row;
+						serial = source->serial;
 						++layers;
 					}
 				}
 				if (row != skinned.row)
 					Put(a_capture, slot, row);
 				skinned.row = row;
+				skinned.serial = serial;
 			}
 			const auto drawn = std::ranges::count_if(state.owners, [](const auto& a_item) { return a_item.second.skeleton != nullptr; });
 			feature.NoteDrawn(static_cast<std::uint32_t>(drawn), layers);
@@ -387,8 +396,18 @@ namespace DCLF::Integrations::SoftBody
 				a_select.index = FrameValues::Get().RowSetIndex(rowSet);
 		}
 
+		Extensions::VertexOffsets Offsets(std::uint32_t a_slot)
+		{
+			const auto& state = State();
+			const auto slot = state.slots.find(a_slot);
+			if (slot == state.slots.end() || !slot->second.row)
+				return {};
+			return { FrameValues::Get().RowSetIndex(rowSet), slot->second.serial * kShapeRows + slot->second.row };
+		}
+
 		void Install(Api::InstallContext& a_context)
 		{
+			Extensions::SetVertexOffsetSource(&Offsets);
 			rowSet = a_context.RegisterFrameRowSet({ .name = "soft body", .stride = sizeof(Row), .kick = &Kick, .sample = &Sample, .send = &Send, .require = [](const Api::FrameRowSetRequirements& a_requirements) -> std::uint64_t { return a_requirements.posted; }, .postRows = [] { return rowCount.load(std::memory_order_acquire); } });
 			a_context.RegisterFrameBinding({ .name = "soft body SRV", .textureRegister = kRowsRegister, .select = &Select, .vertex = true });
 			a_context.RegisterShadingField({ .name = "soft body", .field = Api::ShadingRowField::SoftBody, .capture = &Capture, .rowsOf = rowSet });

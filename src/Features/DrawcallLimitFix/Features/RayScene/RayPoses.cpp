@@ -33,7 +33,7 @@ namespace DCLF::Features::RayScene
 
 		bool Same(const PoseKey& a_left, const PoseKey& a_right)
 		{
-			return a_left.stream == a_right.stream && a_left.wind == a_right.wind && a_left.listing == a_right.listing && a_left.flags == a_right.flags &&
+			return a_left.stream == a_right.stream && a_left.offsets == a_right.offsets && a_left.wind == a_right.wind && a_left.listing == a_right.listing && a_left.flags == a_right.flags &&
 			       a_left.lowered == a_right.lowered && (a_left.skin == a_right.skin || *a_left.skin == *a_right.skin);
 		}
 

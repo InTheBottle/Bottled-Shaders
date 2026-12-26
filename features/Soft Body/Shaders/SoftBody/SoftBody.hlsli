@@ -6,7 +6,8 @@
 
 // Per-vertex deformation from a provider (include/CSVertexDeformationAPI.h). SOFT_BODY is defined for every skinned build while the
 // Soft Body feature is loaded. An object whose shape no provider publishes names row 0, which leaves it as it is.
-#if defined(SKINNED) && defined(DCLF_BINDLESS)
+// DCLF's refraction draw is one build for every object, so it has no SKINNED.
+#if (defined(SKINNED) || (defined(DCLF_PULLED) && defined(RENDER_NORMAL))) && defined(DCLF_BINDLESS)
 #	define SOFT_BODY_SCENE
 #	if defined(VSHADER)
 #		define SOFT_BODY_VS
@@ -127,6 +128,6 @@ namespace SoftBody
 	}
 #	endif  // PSHADER
 }
-#endif  // SKINNED && DCLF_BINDLESS
+#endif  // DCLF_BINDLESS
 
 #endif  // __SOFT_BODY_HLSLI__

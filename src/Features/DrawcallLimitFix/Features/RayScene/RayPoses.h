@@ -33,6 +33,7 @@ namespace DCLF::Features::RayScene
 
 		std::shared_ptr<const Skin> skin;
 		std::uint64_t stream = 0;        // the generation of its rows in the second vertex stream
+		std::uint64_t offsets = 0;       // Extensions::VertexOffsets::shape
 		std::uint64_t wind = kRest;      // kUnknown: another one each time
 		std::uint32_t listing = 0;       // of its tree
 		std::uint32_t flags = 0;         // the jobs'

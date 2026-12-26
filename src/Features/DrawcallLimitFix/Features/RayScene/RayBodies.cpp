@@ -6,6 +6,7 @@
 #include "RenderGraph/BufferRefs.h"
 #include "RenderGraph/Fatal.h"
 #include "SceneRenderer/Extensions/Commits.h"
+#include "SceneRenderer/Extensions/VertexOffsets.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
 #include "SceneRenderer/Render/Payload/Uploads.h"
 #include "SceneRenderer/Render/Resources/SceneBuffers.h"
@@ -233,6 +234,13 @@ namespace DCLF::Features::RayScene
 		job.palettes = FrameValues::Get().PalettesIndex();
 		job.boneFirst = a_frame.latePalettes ? rows.previous : rows.current;
 		job.boneRows = skin.boneRows;
+		if (skin.boneRows) {
+			const auto offsets = Extensions::VertexOffsetsOf(skin.slot);
+			job.offsets = offsets.rows;
+			key.offsets = offsets.shape;
+			if (offsets.rows)
+				job.shapes = FrameValues::Get().ShadingIndex();
+		}
 		job.placements = a_run.placementsIndex;
 		std::copy_n(a_frame.eye.data(), 3, job.eye);
 		if (skin.sways)

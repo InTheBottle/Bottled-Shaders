@@ -137,7 +137,8 @@ it with the sizes. A batch counts only when its own stamp comes back. Nothing wa
 
 1. `ray-scene.deform` (`RayDeformCS.hlsl`) writes the object's positions into its range of the `RayScene::Deformed` pages. It uses the rows and the
    blend the vertex shaders use: this frame's palette, the bones taken around the drawing camera (bone weights don't always sum to one, so
-   the origin of the blend counts), or the uploaded positions of a face. The positions are in the space of the object's placement, so the
+   the origin of the blend counts), or the uploaded positions of a face. A soft body plugin's
+   offsets (`Extensions::VertexOffsets`) are added to the blend. The positions are in the space of the object's placement, so the
    instance is like any other, and an old pose still goes where the object goes.
 2. `ray-scene.refit` refits the structures in place, which are built for updates and never compacted. A refit keeps the tree of the
    pose it was built in, so each run also builds one of them anew, in turn, until none was refit since it was built.

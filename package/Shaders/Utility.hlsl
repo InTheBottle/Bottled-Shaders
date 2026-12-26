@@ -795,8 +795,14 @@ VS_OUTPUT DCLFRefractionVertex(uint index, uint a_instance)
 		// The rows are absolute: the pivot is the camera's posAdjust.
 		float3x4 worldMatrix = Skinned::GetBoneTransformMatrixBindless(boneOffset, DCLFObjects[object].DCLFBoneRows, boneIndices, FrameBuffer::CameraPosAdjust.xyz, boneWeights);
 		precise float4 positionWS = float4(mul(positionMS, transpose(worldMatrix)), 1);
+		float3x3 boneRSMatrix = Skinned::GetBoneRSMatrixBindless(boneOffset, DCLFObjects[object].DCLFBoneRows, boneIndices, boneWeights);
+#		if defined(SOFT_BODY_VS)
+		SoftBody::VertexIndex = index;
+		const SoftBody::Deformation softBody = SoftBody::Load(object);
+		positionWS.xyz += softBody.Offset;
+		boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
+#		endif
 		positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
-		const float3x3 boneRSMatrix = Skinned::GetBoneRSMatrixBindless(boneOffset, DCLFObjects[object].DCLFBoneRows, boneIndices, boneWeights);
 		normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 		normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 		if ((flags & kDCLFRefractionFalloff) != 0)

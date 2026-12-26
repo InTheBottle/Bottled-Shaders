@@ -116,8 +116,10 @@ namespace DCLF::Features::RayScene
 		std::uint32_t flags = 0;  // kDeform*
 		std::uint32_t results = 0;  // the pose check's results, or those of the weighing. 0: the job writes the positions.
 		float lowered[4] = {};  // LOD land: the loaded cells' centre and half extents
+		std::uint32_t offsets = 0;  // the vertex offsets' rows' descriptor (Extensions::VertexOffsets). 0: it has none.
+		std::uint32_t shapes = 0;   // with them: the shading rows' descriptor
 	};
-	static_assert(sizeof(DeformJob) == 112);
+	static_assert(sizeof(DeformJob) == 120);
 	inline constexpr std::uint32_t kDeformLowers = 1u << 0;
 	inline constexpr std::uint32_t kDeformOtherWind = 1u << 1;  // a test's: the wind of another moment
 	inline constexpr std::uint32_t kDeformClear = 1u << 2;      // with results: sets the rows [0, vertexCount) to 0
