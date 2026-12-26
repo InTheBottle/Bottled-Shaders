@@ -66,11 +66,18 @@ namespace
 	bool skipVanillaBloom = false;
 	std::optional<bool> savedVanillaLensFlare;
 
+	bool IsCameraUnderwater()
+	{
+		const auto* water = RE::TESWaterSystem::GetSingleton();
+		return water && (water->playerUnderwater || water->partiallyUnderwater);
+	}
+
 	struct VanillaDoF_IsActive
 	{
 		static bool thunk(RE::ImageSpaceEffectDepthOfField* effect)
 		{
-			return (!skipVanillaDoF || globals::state->permutationData.RenderToUI) && func(effect);
+			// The vanilla pass also draws the underwater fog
+			return (!skipVanillaDoF || globals::state->permutationData.RenderToUI || IsCameraUnderwater()) && func(effect);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
