@@ -1,9 +1,10 @@
-﻿#include "WaterCache.h"
+#include "WaterCache.h"
+#include "Snapshot/EngineReads.h"
 
-#include <BS_thread_pool.hpp>
 #include <cmath>
 
 #include "LoadWatchdog.h"
+#include "RenderGraph/Async/Lanes.h"
 #include "Utils/WinApi.h"
 
 namespace
@@ -286,18 +287,15 @@ bool WaterCache::GenerateCaches()
 		}
 	}
 
-	// Use P-core logical count on Intel hybrid CPUs; falls back to hardware_concurrency() on non-hybrid.
-	const unsigned hw = Util::GetPerformanceCoreCount();
-	const unsigned threads = std::max(1u, hw > 4 ? hw - 4 : (hw * 3) / 4);
-	async.pool = std::make_unique<BS::thread_pool<>>(threads);
-
 	async.failed.store(false);
 	buildProgress.Start(static_cast<uint32_t>(worldSpaces.size()));
 	async.running.store(true);
+	async.remaining.store(1, std::memory_order_relaxed);
 	// Published before the monitor starts so it cannot overwrite the monitor's own loading step
 	LoadWatchdog::SetStep("building worldspace caches", "the worldspace with a 'Building disk cache' line but no 'Cache generated' line is stuck; check the plugins that edit it");
 
-	logger::info("[Unified Water] [Cache] Starting async disk cache build for {} WorldSpaces on {} threads", buildProgress.total.load(), threads);
+	// Each world space is a job on the blocking lane: a build seeks and reads the plugin files.
+	logger::info("[Unified Water] [Cache] Starting async disk cache build for {} WorldSpaces on the blocking lane", buildProgress.total.load());
 
 	for (auto& worldSpace : worldSpaces) {
 		const char* editorID = worldSpace && worldSpace->editorID.c_str() ? worldSpace->editorID.c_str() : "";
@@ -307,7 +305,8 @@ bool WaterCache::GenerateCaches()
 			continue;
 		}
 
-		async.pool->detach_task([this, worldSpace, editorID] {
+		async.remaining.fetch_add(1, std::memory_order_relaxed);
+		const bool posted = RenderGraph::Frame::Detach(RenderGraph::Frame::Executor::Streaming, "water cache build", [this, worldSpace, editorID] {
 			DiskCache cache = {};
 			const auto name = std::format("{}_cache.wc", editorID);
 			bool success = false;
@@ -324,23 +323,28 @@ bool WaterCache::GenerateCaches()
 			}
 
 			buildProgress.Done(success);
+			FinishBuildJob();
 		});
-	}
-
-	async.monitor = std::jthread([this](const std::stop_token& st) {
-		using namespace std::chrono_literals;
-		while (!st.stop_requested()) {
-			const auto bp = this->GetBuildProgressSnapshot();
-			if (bp.done >= bp.total)
-				break;
-			std::this_thread::sleep_for(50ms);
+		if (!posted) {
+			logger::error("[Unified Water] [Cache] {} generation was refused by the scheduler", editorID);
+			async.failed.store(true, std::memory_order_relaxed);
+			buildProgress.Done(false);
+			FinishBuildJob();
 		}
+	}
+	// The dispatch's own count: the caches load once every job is done, here when none ran.
+	FinishBuildJob();
 
-		if (async.pool)
-			async.pool->wait();
+	return true;
+}
 
+void WaterCache::FinishBuildJob()
+{
+	if (async.remaining.fetch_sub(1, std::memory_order_acq_rel) != 1)
+		return;
+	// The last job, or the dispatch when every job ended first. Loading reads the files, so it stays on the blocking lane.
+	const bool posted = RenderGraph::Frame::Detach(RenderGraph::Frame::Executor::Streaming, "water cache load", [this] {
 		buildProgress.Stop();
-
 		logger::info("[Unified Water] [Cache] Disk caches generated in {} ms  ({} / {} complete - {} failed)", buildProgress.ElapsedMs(), buildProgress.completed.load(), buildProgress.total.load(), buildProgress.failed.load());
 		// The loader skips a worldspace whose file is missing or incomplete; the others still work.
 		try {
@@ -352,8 +356,10 @@ bool WaterCache::GenerateCaches()
 		}
 		async.running.store(false);
 	});
-
-	return true;
+	if (!posted) {
+		buildProgress.Stop();
+		async.running.store(false);
+	}
 }
 
 void WaterCache::BuildPreCache(RE::TESWorldSpace* worldSpace, PreCache& cache)
@@ -766,7 +772,7 @@ bool WaterCache::TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& 
 
 std::vector<RE::TESWorldSpace*> WaterCache::GetValidWorldSpaces()
 {
-	auto worldSpaces = RE::TESDataHandler::GetSingleton()->GetFormArray<RE::TESWorldSpace>();
+	auto worldSpaces = CS_ENGINE_READ(Data, RecordTime, RE::TESDataHandler::GetSingleton())->GetFormArray<RE::TESWorldSpace>();
 	auto validWorldSpaces = std::vector<RE::TESWorldSpace*>();
 
 	for (auto& worldSpace : worldSpaces) {

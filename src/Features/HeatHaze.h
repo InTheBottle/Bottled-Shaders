@@ -7,6 +7,7 @@ struct HeatHaze : Feature
 	virtual inline std::string GetName() override { return "Heat Haze"; }
 	virtual std::string GetDisplayName() override { return T("feature.heat_haze.name", "Heat Haze"); }
 	virtual inline std::string GetShortName() override { return "HeatHaze"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSkyAndWeather; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override

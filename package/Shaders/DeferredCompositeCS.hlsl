@@ -1,3 +1,44 @@
+// Dual-target (Common/OrgResources.hlsli). D3D11 binds the registers below. The ORG composite
+// (src/ORGDeferredComposite.cpp) passes heap handles in the push block, those of
+// the shared constant buffers too (ORG_SHARED_CONSTANTS).
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// 24/32-bit depth: TerrainBlending ON -> R32_FLOAT (no unorm),
+// OFF -> R24_UNORM_X8_TYPELESS game depth (unorm).
+#if defined(TERRAIN_BLENDING)
+#	define DEFERRED_COMPOSITE_DEPTH_TEXTURE Texture2D<float>
+#else
+#	define DEFERRED_COMPOSITE_DEPTH_TEXTURE Texture2D<unorm float>
+#endif
+
+// Every permutation's resources: a permutation leaves out what it does not read. The skylighting
+// probes (t8) and coverage (t21, t22) and the IBL SH (t14, t15) are declared by their headers.
+#define DEFERRED_COMPOSITE_RESOURCES(X)                         \
+	X(SHARED, ConstantBuffer, Shared, 0)                        \
+	X(SRV, Texture2D<float3>, SpecularTexture, 0)               \
+	X(SRV, Texture2D<unorm float3>, AlbedoTexture, 1)           \
+	X(SRV, Texture2D<unorm float3>, NormalRoughnessTexture, 2)  \
+	X(SRV, Texture2D<float3>, MasksTexture, 3)                  \
+	X(SRV, Texture2D<unorm float>, Masks2Texture, 9)            \
+	X(UAV, RWTexture2D<float4>, MainRW, 0)                      \
+	X(UAV, RWTexture2D<float4>, NormalTAAMaskSpecularMaskRW, 1) \
+	X(UAV, RWTexture2D<float2>, MotionVectorsRW, 2)             \
+	X(SRV, DEFERRED_COMPOSITE_DEPTH_TEXTURE, DepthTexture, 4)   \
+	X(SRV, Texture2D<float3>, ReflectanceTexture, 5)            \
+	X(SRV, TextureCube<float3>, EnvTexture, 6)                  \
+	X(SRV, TextureCube<float3>, EnvReflectionsTexture, 7)       \
+	X(SAMPLER, SamplerState, LinearSampler, 0)                  \
+	X(EXTERN, Texture3D<sh2>, SkylightingProbeArray, 8)         \
+	X(SRV, Texture2D<float4>, SsgiAoTexture, 10)                \
+	X(SRV, Texture2D<float4>, SsgiYTexture, 11)                 \
+	X(SRV, Texture2D<float4>, SsgiCoCgTexture, 12)              \
+	X(SRV, Texture2D<float4>, SsgiSpecularTexture, 13)          \
+	X(EXTERN, Texture2D<sh2>, EnvIBLTexture, 14)                \
+	X(EXTERN, Texture2D<sh2>, SkyIBLTexture, 15)                \
+	X(EXTERN, Texture3D<uint>, SkylightingProbeCoverage, 21)    \
+	X(EXTERN, Texture2D<float>, SkylightingZenithDepth, 22)
+ORG_PUSH_BLOCK(DEFERRED_COMPOSITE_RESOURCES(ORG_HANDLE))
 
 #include "Common/BRDF.hlsli"
 #include "Common/ColorManagement.hlsli"
@@ -7,37 +48,10 @@
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
-
-Texture2D<float3> SpecularTexture : register(t0);
-Texture2D<unorm float3> AlbedoTexture : register(t1);
-Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
-Texture2D<float3> MasksTexture : register(t3);
-Texture2D<unorm float> Masks2Texture : register(t14);  // 1 - vertex AO
-
-RWTexture2D<float4> MainRW : register(u0);
-RWTexture2D<float4> NormalTAAMaskSpecularMaskRW : register(u1);
-RWTexture2D<float2> MotionVectorsRW : register(u2);
-
-// 24/32-bit depth: TerrainBlending ON -> R32_FLOAT (no unorm),
-// OFF -> R24_UNORM_X8_TYPELESS game depth (unorm).
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> DepthTexture : register(t4);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
-#endif
-
-#if defined(DYNAMIC_CUBEMAPS) || defined(CAPSULE_SHADOWS)
-SamplerState LinearSampler : register(s0);
-#endif
-
-#if defined(DYNAMIC_CUBEMAPS)
-Texture2D<float3> ReflectanceTexture : register(t5);
-TextureCube<float3> EnvTexture : register(t6);
-TextureCube<float3> EnvReflectionsTexture : register(t7);
-#endif
+DEFERRED_COMPOSITE_RESOURCES(ORG_RESOURCE)
 
 #if defined(CAPSULE_SHADOWS)
-Texture2D<unorm float2> CapsuleOcclusionTexture : register(t16);
+Texture2D<unorm float2> CapsuleOcclusionTexture : register(t26);
 
 float2 UpsampleCapsuleOcclusion(uint2 pixel)
 {
@@ -67,30 +81,52 @@ float2 UpsampleCapsuleOcclusion(uint2 pixel)
 
 #if defined(SKYLIGHTING)
 #	define SKYLIGHTING_PROBE_REGISTER t8
-#	define SKYLIGHTING_COVERAGE_REGISTER t18
-#	define SKYLIGHTING_ZENITH_REGISTER t19
+#	define SKYLIGHTING_COVERAGE_REGISTER t21
+#	define SKYLIGHTING_ZENITH_REGISTER t22
 #	include "Skylighting/Skylighting.hlsli"
 #endif
 
-#if defined(DEBUG_VIEW)
-cbuffer DeferredDebugCB : register(b13)
+#if defined(SSGI)
+/** @brief Diffuse bounce luma (irradiance / PI) for a normal. */
+float GetSSGIDiffuseY(float4 ilYSh, float3 normalWS)
 {
-	uint DebugView;
-	float3 DebugPad;
-};
+	return max(0, SphericalHarmonics::FuncProductIntegral(ilYSh, SphericalHarmonics::EvaluateCosineLobe(normalWS)) / Math::PI);
+}
+
+/** @brief Bounce color from decoded luma; CoCg is stored at the scale of the diffuse luma. */
+float3 GetSSGIColor(uint2 pixCoord, float4 ilYSh, float3 normalWS, float ilY)
+{
+	// Every hit decodes to at least its band 0 share, which bounds the ratio when the normal differs from the GI pass.
+	const float minDiffuseY = max(GetSSGIDiffuseY(ilYSh, 0), EPSILON_DIVISION);
+	const float2 coCg = SsgiCoCgTexture[pixCoord].xy * (ilY / max(GetSSGIDiffuseY(ilYSh, normalWS), minDiffuseY));
+	return max(0, Color::YCoCgToRGB(float3(ilY, coCg)));
+}
+
+void SampleSSGI(uint2 pixCoord, float3 normalWS, out float ao, out float3 il)
+{
+	ao = 1 - SsgiAoTexture[pixCoord];
+	float4 ssgiIlYSh = SsgiYTexture[pixCoord];
+	// Linear decode: the GI pass cancels the cosine lobe per hit, which ZH3's nonlinear term would offset.
+	il = GetSSGIColor(pixCoord, ssgiIlYSh, normalWS, GetSSGIDiffuseY(ssgiIlYSh, normalWS));
+}
+
+void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il, in float3 normal, in float3 view, in float roughness)
+{
+	float NdotV = dot(normal, view);
+	float alpha = roughness * roughness;
+	ao = SpecularOcclusion(saturate(NdotV), alpha, ao);
+
+#	if defined(SSGI_SPECULAR)
+	float4 hq_spec = SsgiSpecularTexture[pixCoord];
+	ao *= 1 - hq_spec.a;
+	il = hq_spec.rgb;
+#	else
+	float4 ssgiIlYSh = SsgiYTexture[pixCoord];
+	float ssgiIlY = SphericalHarmonics::FuncProductIntegral(ssgiIlYSh, lobe);
+	il = GetSSGIColor(pixCoord, ssgiIlYSh, normal, ssgiIlY);
+#	endif
+}
 #endif
-
-float GetSpecularOcclusionFromAmbientOcclusion(float NdotV, float ao, float roughness)
-{
-	return saturate(pow(abs(NdotV + ao), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
-}
-
-// Raises or lowers the occlusion by how far the reflection leans toward the open side of the hemisphere; fades out as AO nears 1.
-float GetSpecularOcclusionFromBentNormal(float3 N, float3 V, float3 R, float3 bentNormal, float ao, float roughness)
-{
-	const float occlusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(N, V)), ao, roughness);
-	return saturate(occlusion + 2.0 * sqrt(saturate(1.0 - ao)) * dot(bentNormal - N, R));
-}
 
 #if defined(RADIANCE_REFLECTIONS)
 // Radiance Reflections at full resolution: rgb traced specular radiance already weighted by its
@@ -112,9 +148,21 @@ bool IsSkinMask(float2 mask)
 }
 
 #if defined(RADIANCE_CASCADES)
+float GetSpecularOcclusionFromAmbientOcclusion(float NdotV, float ao, float roughness)
+{
+	return saturate(pow(abs(NdotV + ao), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+}
+
+// Raises or lowers the occlusion by how far the reflection leans toward the open side of the hemisphere; fades out as AO nears 1.
+float GetSpecularOcclusionFromBentNormal(float3 N, float3 V, float3 R, float3 bentNormal, float ao, float roughness)
+{
+	const float occlusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(N, V)), ao, roughness);
+	return saturate(occlusion + 2.0 * sqrt(saturate(1.0 - ao)) * dot(bentNormal - N, R));
+}
+
 // Radiance Cascades GI at full resolution: rgb irradiance / pi (linear), AO in w. Bound only while
 // it lights the scene; an unbound slot reports zero size, which turns the whole path off.
-Texture2D<float4> RcTexture : register(t15);
+Texture2D<float4> RcTexture : register(t23);
 
 bool RcActive()
 {
@@ -124,7 +172,7 @@ bool RcActive()
 }
 
 // Visibility of the game's ambient traced by Radiance Cascades; bound only while it stands in for the AO there.
-Texture2D<unorm float3> RcAmbientTexture : register(t9);
+Texture2D<unorm float3> RcAmbientTexture : register(t24);
 
 bool RcAmbientActive()
 {
@@ -134,7 +182,7 @@ bool RcAmbientActive()
 }
 
 // Traced AO with its world-space bent normal in zw; bound only while bent normals occlude the reflections.
-Texture2D<float4> RcBentNormalTexture : register(t10);
+Texture2D<float4> RcBentNormalTexture : register(t25);
 
 bool RcBentNormalActive()
 {
@@ -179,9 +227,8 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #if defined(PHYSICAL_SKY)
 #	define PS_DEFERRED_RSRCS
 #	define PS_DEFERRED_SAMPLERS
+// t16 TexApLut, t17 TexApShadow, t18 TexVolTr, t19 TexVolLum, t20 TexShadowVolume, s1 SampSv
 #	include "PhysicalSky/Common.hlsli"
-// Texture3D<float4> TexApLut : register(t15);
-// SamplerState SampSv : register(s2);
 #endif
 
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
@@ -204,14 +251,12 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 	specularColor *= capsuleVisibility.y;
 #endif
 	float3 albedo = AlbedoTexture[dispatchID.xy];
+#if defined(SSGI) || defined(RADIANCE_CASCADES) || defined(DEBUG)
 	// Masks2 is 1 - vertex AO, or on SSS skin 1 - the skin AO Lighting kept out of the albedo (FaceGen has no vertex AO).
 	const bool subsurfaceSkin = IsSkinMask(MasksTexture[dispatchID.xy].xy);
-	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy];
+	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
 	if (subsurfaceSkin)
 		albedo *= masks2AO;
-
-#if defined(DEBUG_VIEW)
-	float3 inputDiffuseColor = diffuseColor;
 #endif
 
 	float depth = DepthTexture[dispatchID.xy];
@@ -239,38 +284,85 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #if defined(DYNAMIC_CUBEMAPS)
 	float3 reflectance = ReflectanceTexture[dispatchID.xy];
 	const bool hasReflectance = any(reflectance > 0.0);
-	bool needsCubemapSpecular = hasReflectance;
-#endif
-
-	const bool notSky = abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6;
 	// Eyes (mask profile 4) skip the interior reflection floor: it outshines the light on a face in the dark.
 	const bool eyePixel = MasksTexture[dispatchID.xy].y > 3.5;
+#endif
+
 #if defined(RADIANCE_CASCADES)
-	const bool rcActive = notSky && RcActive();
+	const bool rcActive = abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6 && RcActive();
 #endif
 
 #if defined(SKYLIGHTING)
 	float3 positionMS = positionWS.xyz;
-	bool needsSkylighting = false;
-#	if defined(DYNAMIC_CUBEMAPS)
-	needsSkylighting = needsCubemapSpecular;
-#	endif
-	sh2 skylightingSH = 0;
 	// Normal-biased, like forward Lighting.hlsl: a reflection-vector bias slides along grazing surfaces and shows the probe grid.
-	[branch] if (needsSkylighting)
+#	if defined(SSGI)
+	sh2 skylightingSH = Skylighting::Sample(positionMS, normalWS);
+#	elif defined(DYNAMIC_CUBEMAPS)
+	sh2 skylightingSH = 0;
+	[branch] if (hasReflectance)
 		skylightingSH = Skylighting::Sample(positionMS, normalWS);
+#	endif
 #endif
 
-	float ao = 1.0;
+#if defined(SSGI)
+
+	float ssgiAo;
+	float3 ssgiIl;
+	SampleSSGI(dispatchID.xy, normalWS, ssgiAo, ssgiIl);
+
+	// Masks2 is cleared to 0 for pixels with no vertex AO contribution, so vertexAO defaults to 1.
+	float vertexAO = subsurfaceSkin ? 1.0 : masks2AO;
+	ssgiAo = saturate(ssgiAo / max(vertexAO, EPSILON_DIVISION));
+
+	float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
+	float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
+
+	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
+
+#	if defined(IBL)
+	if (SharedData::iblSettings.EnableIBL) {
+#		if defined(SKYLIGHTING)
+		float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normalWS, skylightingDiffuse, positionWS.xyz);
+#		else
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normalWS, positionWS.xyz);
+#		endif
+	}
+#	endif
+
+	float3 ambientYCoCg = Color::RGBToYCoCg(directionalAmbientColor * albedo);
+	ambientYCoCg.x = MasksTexture[dispatchID.xy].z;
+	directionalAmbientColor = max(0, Color::YCoCgToRGB(ambientYCoCg));
+
+	{
+		float maxScale = 1.0;
+		if (directionalAmbientColor.x > 0.0)
+			maxScale = min(maxScale, diffuseColor.x / directionalAmbientColor.x);
+		if (directionalAmbientColor.y > 0.0)
+			maxScale = min(maxScale, diffuseColor.y / directionalAmbientColor.y);
+		if (directionalAmbientColor.z > 0.0)
+			maxScale = min(maxScale, diffuseColor.z / directionalAmbientColor.z);
+		directionalAmbientColor *= maxScale;
+
+		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
+		diffuseColor = ColorManagement::SceneColor::ScaleByLinear(diffuseColor, sqrt(multiBounceSSGIAo));
+
+		directionalAmbientColor = ColorManagement::SceneColor::ScaleByLinear(directionalAmbientColor, multiBounceSSGIAo);
+		diffuseColor += directionalAmbientColor;
+		linDiffuseColor = ColorManagement::SceneToLinear(diffuseColor);
+	}
+
+	linDiffuseColor += ssgiIl * linAlbedo;
+#endif
 
 #if defined(RADIANCE_CASCADES)
+	float ao = 1.0;
 	float4 rc = float4(0.0, 0.0, 0.0, 1.0);
 	if (rcActive) {
 		float3 tracedAmbient = RcAmbientTexture[dispatchID.xy];
 		[branch] if (IsSkinMask(MasksTexture[dispatchID.xy].xy))
 			rc = SampleRcSkin(dispatchID.xy, tracedAmbient);
-		else
-			rc = RcTexture[dispatchID.xy];
+		else rc = RcTexture[dispatchID.xy];
 		float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
 		float vertexAO = subsurfaceSkin ? 1.0 : masks2AO;
 		ao = saturate(rc.a / max(vertexAO, EPSILON_DIVISION));
@@ -323,10 +415,6 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 
 	float3 color = linDiffuseColor + specularColor;
 
-#if defined(DEBUG_VIEW)
-	float3 debugDiffuseLighting = linDiffuseColor / max(ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale), 0.02);
-#endif
-
 #if defined(DYNAMIC_CUBEMAPS)
 
 	if (hasReflectance) {
@@ -336,101 +424,111 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		float roughness = 1.0 - glossiness;
 		float level = roughness * 8.0;
 
+		sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normalWS, V, roughness);
+
 		float3 finalIrradiance = 0;
-		[branch] if (needsCubemapSpecular)
-		{
-			sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normalWS, V, roughness);
-			float directionalAmbientColorSpecular = Color::RGBToLuminance(Color::Ambient(max(0, SharedData::GetAmbient(R)))) * Color::ReflectionNormalisationScale;
+
+		float directionalAmbientColorSpecular = Color::RGBToLuminance(Color::Ambient(max(0, SharedData::GetAmbient(R)))) * Color::ReflectionNormalisationScale;
 
 #	if defined(SKYLIGHTING)
-			sh2 skylightingSpecularSH = Skylighting::SampleSpecular(skylightingSH, positionMS);
-			float skylightingFadeOut = Skylighting::GetHorizontalFadeOutFactor(positionMS);
-			float skylightingSpecular = Skylighting::EvaluateSpecular(skylightingSpecularSH, specularLobe, skylightingFadeOut);
-			float skylightingVisibility = Skylighting::EvaluateVisibility(skylightingSpecularSH, skylightingFadeOut);
+		sh2 skylightingSpecularSH = Skylighting::SampleSpecular(skylightingSH, positionMS);
+		float skylightingFadeOut = Skylighting::GetHorizontalFadeOutFactor(positionMS);
+		float skylightingSpecular = Skylighting::EvaluateSpecular(skylightingSpecularSH, specularLobe, skylightingFadeOut);
+		float skylightingVisibility = Skylighting::EvaluateVisibility(skylightingSpecularSH, skylightingFadeOut);
 #	endif
 
 #	if defined(IBL)
-			if (SharedData::iblSettings.EnableIBL) {
-				float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
-				float3 fullSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
-				float3 envSpecular, skySpecular;
+		if (SharedData::iblSettings.EnableIBL) {
+			float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
+			float3 fullSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
+			float3 envSpecular, skySpecular;
 
-				if (SharedData::iblSettings.DALCMode >= 2) {
-					float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
-					float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
-					if (SharedData::InInterior && !eyePixel)
-						envRadiance = max(envRadiance, envSample);
-					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
-					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
-				} else {
-					float3 ratio = ImageBasedLighting::GetCachedIBLRatio();
-					envSpecular = ColorManagement::SceneToLinear(envSample * ratio) * SharedData::iblSettings.EnvIBLScale;
-					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
-				}
-#		if defined(SKYLIGHTING)
-				envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
-				skySpecular *= skylightingSpecular;
-#		elif defined(INTERIOR)
-				skySpecular = 0;
-#		endif
-				if (SharedData::InInterior) {
-					skySpecular = 0;
-				}
-
-				float3 reflectionsSpecular = ColorManagement::SceneToLinear(fullSample) * SharedData::iblSettings.SkySpecularIBLScale;
-#		if defined(SKYLIGHTING)
-				reflectionsSpecular *= skylightingSpecular;
-#		endif
-				finalIrradiance = ImageBasedLighting::ApplyAmbientReflectionFallback(envSpecular, skySpecular, reflectionsSpecular, positionWS.xyz);
-			} else
-#	endif
-			{
-#	if defined(INTERIOR)
-				float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
-				float specularIrradianceLuminance = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
-				float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
-				if (!eyePixel)
-					specularIrradiance = max(specularIrradiance, envSample);
-				finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
-#	elif defined(SKYLIGHTING)
-				float3 specularIrradianceReflections = 0.0;
-				if (skylightingSpecular > 0.0) {
-					specularIrradianceReflections = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
-					float lum = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(LinearSampler, R, 15));
-					specularIrradianceReflections = (specularIrradianceReflections / max(lum, 0.001)) * directionalAmbientColorSpecular;
-					specularIrradianceReflections = ColorManagement::SceneToLinear(specularIrradianceReflections);
-				}
-				float3 specularIrradiance = 0.0;
-				if (skylightingSpecular < 1.0) {
-					specularIrradiance = EnvTexture.SampleLevel(LinearSampler, R, level);
-					float lum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
-					float dalcScaled = ColorManagement::SceneColor::ScaleByLinear(directionalAmbientColorSpecular, skylightingSpecular);
-					specularIrradiance = (specularIrradiance / max(lum, 0.001)) * dalcScaled;
-					specularIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
-				}
-				finalIrradiance = lerp(specularIrradiance, specularIrradianceReflections, skylightingSpecular);
-#	else
-				float3 envSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
-				float specularIrradianceLuminance = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(LinearSampler, R, 15));
-				float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+			if (SharedData::iblSettings.DALCMode >= 2) {
+				float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
+				float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
 				if (SharedData::InInterior && !eyePixel)
-					specularIrradiance = max(specularIrradiance, envSample);
-				finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
-#	endif
+					envRadiance = max(envRadiance, envSample);
+				envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
+				skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
+			} else {
+				float3 ratio = ImageBasedLighting::GetCachedIBLRatio();
+				envSpecular = ColorManagement::SceneToLinear(envSample * ratio) * SharedData::iblSettings.EnvIBLScale;
+				skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
+			}
+#		if defined(SKYLIGHTING)
+			envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
+			skySpecular *= skylightingSpecular;
+#		elif defined(INTERIOR)
+			skySpecular = 0;
+#		endif
+			if (SharedData::InInterior) {
+				skySpecular = 0;
 			}
 
-#	if defined(DEBUG_VIEW)
-			debugCubemapIrradiance = finalIrradiance;
+			float3 reflectionsSpecular = ColorManagement::SceneToLinear(fullSample) * SharedData::iblSettings.SkySpecularIBLScale;
+#		if defined(SKYLIGHTING)
+			reflectionsSpecular *= skylightingSpecular;
+#		endif
+			finalIrradiance = ImageBasedLighting::ApplyAmbientReflectionFallback(envSpecular, skySpecular, reflectionsSpecular, positionWS.xyz);
+		} else
+#	endif
+		{
+#	if defined(INTERIOR)
+			float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
+			float specularIrradianceLuminance = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
+			float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+			if (!eyePixel)
+				specularIrradiance = max(specularIrradiance, envSample);
+			finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
+#	elif defined(SKYLIGHTING)
+			float3 specularIrradianceReflections = 0.0;
+			if (skylightingSpecular > 0.0) {
+				specularIrradianceReflections = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
+				float lum = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(LinearSampler, R, 15));
+				specularIrradianceReflections = (specularIrradianceReflections / max(lum, 0.001)) * directionalAmbientColorSpecular;
+				specularIrradianceReflections = ColorManagement::SceneToLinear(specularIrradianceReflections);
+			}
+			float3 specularIrradiance = 0.0;
+			if (skylightingSpecular < 1.0) {
+				specularIrradiance = EnvTexture.SampleLevel(LinearSampler, R, level);
+				float lum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
+				float dalcScaled = ColorManagement::SceneColor::ScaleByLinear(directionalAmbientColorSpecular, skylightingSpecular);
+				specularIrradiance = (specularIrradiance / max(lum, 0.001)) * dalcScaled;
+				specularIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
+			}
+			finalIrradiance = lerp(specularIrradiance, specularIrradianceReflections, skylightingSpecular);
+#	else
+			float3 envSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
+			float specularIrradianceLuminance = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(LinearSampler, R, 15));
+			float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+			if (SharedData::InInterior && !eyePixel)
+				specularIrradiance = max(specularIrradiance, envSample);
+			finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #	endif
 		}
+
+#	if defined(SSGI)
+		float3 ssgiIlSpecular;
+		SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
+
+		finalIrradiance = (finalIrradiance * ssgiAo);
+
+		ssgiIlSpecular = Color::RGBToYCoCg(ssgiIlSpecular);
+		if (ssgiIlSpecular.x > 0.0) {
+			ssgiIlSpecular = max(0, Color::YCoCgToRGB(float3(ssgiIlSpecular.x, lerp(ssgiIlSpecular.yz, Color::RGBToYCoCg(finalIrradiance).yz, 0.5))));
+		} else {
+			ssgiIlSpecular = 0;
+		}
+
+		finalIrradiance += ssgiIlSpecular;
+#	endif
 
 #	if defined(RADIANCE_CASCADES)
 		if (rcActive) {
 			float specularOcclusion;
 			[branch] if (RcBentNormalActive())
 				specularOcclusion = GetSpecularOcclusionFromBentNormal(normalWS, V, R, GBuffer::DecodeNormal(RcBentNormalTexture[dispatchID.xy].zw), ao, roughness);
-			else
-				specularOcclusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(normalWS, V)), ao, roughness);
+			else specularOcclusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(normalWS, V)), ao, roughness);
 			finalIrradiance *= specularOcclusion;
 		}
 #		if defined(CAPSULE_SHADOWS)
@@ -476,56 +574,6 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		color = normalVS;
 	} else {
 		color = glossiness;
-	}
-
-#endif
-
-#if defined(DEBUG_VIEW)
-
-	if (DebugView != 0) {
-		float roughness = 1.0 - glossiness;
-
-		if (DebugView == 1) {
-			color = albedo;
-		} else if (DebugView == 2) {
-#	if defined(DYNAMIC_CUBEMAPS)
-			color = ReflectanceTexture[dispatchID.xy];
-#	else
-			color = 0;
-#	endif
-		} else if (DebugView == 3) {
-			color = normalVS;
-		} else if (DebugView == 4) {
-			color = roughness;
-		} else if (DebugView == 5) {
-			color = MasksTexture[dispatchID.xy];
-		} else if (DebugView == 6) {
-			color = inputDiffuseColor;
-		} else if (DebugView == 7) {
-			color = ColorManagement::LinearToScene(max(specularColor, 0));
-		} else if (DebugView == 8) {
-#	if defined(RADIANCE_CASCADES)
-			color = rcActive ? ColorManagement::LinearToScene(max(RcTexture[dispatchID.xy].rgb, 0)) : 0;
-#	else
-			color = 0;
-#	endif
-		} else if (DebugView == 9) {
-#	if defined(RADIANCE_REFLECTIONS)
-			color = RrActive() ? ColorManagement::LinearToScene(max(RrTexture[dispatchID.xy].rgb, 0)) : 0;
-#	else
-			color = 0;
-#	endif
-		} else if (DebugView == 10) {
-#	if defined(DYNAMIC_CUBEMAPS)
-			color = ColorManagement::LinearToScene(max(debugCubemapIrradiance, 0));
-#	else
-			color = 0;
-#	endif
-		} else if (DebugView == 11) {
-			color = ColorManagement::LinearToScene(max(debugDiffuseLighting, 0));
-		} else if (DebugView == 12) {
-			color = ao;
-		}
 	}
 
 #endif

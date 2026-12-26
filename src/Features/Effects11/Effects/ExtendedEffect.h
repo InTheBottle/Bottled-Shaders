@@ -11,6 +11,7 @@
 class ExtendedEffect : public Effect
 {
 public:
+	/** @brief Loads per-weather values and builds the blending caches; runs after every load. */
 	void LoadWeatherData();
 	void ApplyWeatherBlending(float blendFactor, uint32_t currentWeatherID, uint32_t lastWeatherID);
 	void SyncWeatherVarFromUI(size_t index, uint32_t weatherID);
@@ -41,52 +42,48 @@ private:
 	using WeatherValues = std::unordered_map<std::string, std::string>;
 	std::unordered_map<uint32_t, WeatherValues> weatherData;
 
-	// Per-frame blending reads these instead of re-parsing the weather-file strings.
-	// A weather-separated variable owns one slot; parsedWeatherData holds one entry per slot for
-	// every weather ID in weatherData.
+	/** @brief A weather-separated variable whose per-weather values are parsed once, not per frame. */
 	struct WeatherVarSlot
 	{
 		size_t index = 0;  ///< Index into uiVariables
 		std::string iniKey;
-		int components = 1;            ///< 1 for Float, 2-4 for vectors
+		int components = 1;
 		bool perComponent = false;     ///< Vector stored as KeyX/KeyY/... keys
-		bool exteriorWeather = false;  ///< separation == "ExteriorWeather"
+		bool exteriorWeather = false;  ///< Takes the base value indoors
 	};
+	/** @brief Parsed weather value; component c is used only when bit c of definedMask is set. */
 	struct ParsedWeatherValue
 	{
 		float values[4] = {};
-		uint8_t definedMask = 0;  ///< Bit c set when component c was present and parsed
+		uint8_t definedMask = 0;
 	};
 	std::vector<WeatherVarSlot> weatherVarSlots;
-	std::vector<int> weatherSlotOfVariable;  ///< uiVariables index -> slot, or -1
-	std::unordered_map<uint32_t, std::vector<ParsedWeatherValue>> parsedWeatherData;
-	ID3DX11Effect* weatherCacheEffect = nullptr;
-	size_t weatherCacheVariableCount = 0;
+	std::vector<int> weatherSlotOfVariable;                                           ///< uiVariables index -> slot, or -1
+	std::unordered_map<uint32_t, std::vector<ParsedWeatherValue>> parsedWeatherData;  ///< One entry per slot for each weatherData ID
 
-	void EnsureWeatherCaches();
+	/** @brief Collects the weather slots and parses every weather's values into them. */
 	void RebuildWeatherCaches();
-	void ParseWeatherValue(const WeatherValues& values, const WeatherVarSlot& slot, ParsedWeatherValue& out) const;
+	/** @brief Parses one slot's value from a weather file; unparsable components are left undefined. */
+	static void ParseWeatherValue(const WeatherValues& values, const WeatherVarSlot& slot, ParsedWeatherValue& out);
 
-	// Time-of-day variables grouped by base variable, built once per compiled effect
+	/** @brief Time-of-day variable in a group, with its index into the period weight table (-1 if unknown). */
 	struct TimeOfDayEntry
 	{
-		size_t index = 0;  ///< Index into uiVariables
-		int period = -1;   ///< Index into the period weight table, -1 for unknown periods
+		size_t index = 0;
+		int period = -1;
 	};
+	/** @brief Per-period variables that blend into one base effect variable. */
 	struct TimeOfDayGroup
 	{
-		ID3DX11EffectVariable* baseVariable = nullptr;
-		int components = 1;  ///< 1 for Float, 2-4 for vectors
+		org::services::fx::ValueRef baseVariable;
+		int components = 1;
 		bool exteriorWeather = false;
 		std::vector<TimeOfDayEntry> entries;
 	};
 	std::vector<TimeOfDayGroup> timeOfDayGroups;
-	ID3DX11Effect* timeOfDayCacheEffect = nullptr;
-	size_t timeOfDayCacheVariableCount = 0;
 
-	void EnsureTimeOfDayGroups();
+	/** @brief Groups the time-of-day variables by the base effect variable they blend into. */
 	void RebuildTimeOfDayGroups();
-	static int GetPeriodIndex(const std::string& period);
 
 	/** @brief Dirty ini keys per weather file, each mapped to the weather ID whose values it was edited under.
 		Several weatherlist sections may share one FileName, so the source weather is tracked per key. */
@@ -96,6 +93,8 @@ private:
 	std::unordered_map<std::string, int> bindingCache;
 
 	int ResolveTechniqueBinding(const std::string& variableName);
+	/** @brief Index of a time period name in the period weight table, or -1 if unknown. */
+	static int GetPeriodIndex(const std::string& period);
 };
 
 using EffectBase = ExtendedEffect;

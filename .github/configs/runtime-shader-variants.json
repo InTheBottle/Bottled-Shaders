@@ -1,134 +1,1123 @@
 {
-    "skip": {
-        "SnowDeformation/SnowDeformationDecalDS.hlsl": "SD_LAYOUT, SD_FIELDS and SD_WORLD are generated from each decal vertex shader's output signature at runtime"
-    },
     "variants": {
-        "RealRain/DropSkyLight.hlsl": [
-            { "profile": "vs_5_0", "entry": "main", "defines": [] },
-            { "profile": "ps_5_0", "entry": "main", "defines": [] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] }
-        ],
-        "RealRain/Layers.hlsl": [
-            { "profile": "vs_5_0", "entry": "main", "defines": [] },
-            { "profile": "ps_5_0", "entry": "main", "defines": [] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["SHELL_FIELDS"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["SHELL_FIELDS"] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] }
-        ],
-        "GrassOptimizations/GrassCullingCS.hlsl": [
-            { "entry": "CullGrassV3", "defines": [] },
-            { "entry": "CullGrassV3", "defines": ["GRASS_COLLISION"] },
+        "ScreenSpaceGI/prefilterDepths.cs.hlsl": [
             {
-                "entry": "CullGrassV3",
                 "defines": [
-                    "GRASS_COLLISION",
-                    "GRASS_LIGHTING",
-                    "SKYLIGHTING",
-                    "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG",
-                    "CLOUD_SHADOWS",
-                    "TERRAIN_SHADOWS"
+                    "LINEAR_FILTER"
                 ]
             },
             {
-                "entry": "CullGrassV3",
                 "defines": [
+                    "LINEAR_FILTER",
+                    "HALF_RES"
+                ]
+            },
+            {
+                "defines": [
+                    "LINEAR_FILTER",
+                    "QUARTER_RES"
+                ]
+            }
+        ],
+        "ScreenSpaceGI/radianceDisocc.cs.hlsl": [
+            {
+                "defines": [
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            }
+        ],
+        "ScreenSpaceGI/prefilterRadiance.cs.hlsl": [
+            {
+                "defines": [
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            }
+        ],
+        "ScreenSpaceGI/prefilterNormal.cs.hlsl": [
+            {
+                "defines": [
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            }
+        ],
+        "ScreenSpaceGI/gi.cs.hlsl": [
+            {
+                "defines": [
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            }
+        ],
+        "ScreenSpaceGI/blur.cs.hlsl": [
+            {
+                "defines": [
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            }
+        ],
+        "ScreenSpaceGI/upsample.cs.hlsl": [
+            {
+                "defines": [
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "HALF_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            },
+            {
+                "defines": [
+                    "SSGI_INTERNAL_SIZE",
+                    "QUARTER_RES",
+                    "TEMPORAL_DENOISER",
+                    "GI",
+                    "GI_SPECULAR"
+                ]
+            }
+        ],
+        "ScreenSpaceShadows/LocalContactCS.hlsl": [
+            {
+                "defines": []
+            },
+            {
+                "defines": [
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            {
+                "defines": [
+                    "BLUR"
+                ]
+            },
+            {
+                "defines": [
+                    "BLUR",
+                    "TERRAIN_BLENDING"
+                ]
+            }
+        ],
+        "ScreenSpaceShadows/RaymarchCS.hlsl": [
+            {
+                "defines": [
+                    "SAMPLE_COUNT=64"
+                ]
+            },
+            {
+                "defines": [
+                    "SAMPLE_COUNT=64",
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            {
+                "defines": [
+                    "SAMPLE_COUNT=184"
+                ]
+            },
+            {
+                "defines": [
+                    "SAMPLE_COUNT=184",
+                    "TERRAIN_BLENDING"
+                ]
+            }
+        ],
+        "DeferredCompositeCS.hlsl": [
+            {
+                "defines": []
+            },
+            {
+                "defines": [
+                    "DYNAMIC_CUBEMAPS",
                     "SKYLIGHTING",
+                    "SSGI",
+                    "IBL",
+                    "PHYSICAL_SKY",
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            {
+                "defines": [
+                    "DYNAMIC_CUBEMAPS",
+                    "SKYLIGHTING",
+                    "SSGI",
+                    "SSGI_SPECULAR",
+                    "IBL",
+                    "PHYSICAL_SKY",
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            {
+                "defines": [
+                    "INTERIOR"
+                ]
+            },
+            {
+                "defines": [
+                    "INTERIOR",
+                    "DYNAMIC_CUBEMAPS",
+                    "SSGI",
+                    "SSGI_SPECULAR",
+                    "IBL",
+                    "TERRAIN_BLENDING"
+                ]
+            }
+        ],
+        "PostProcessing/ColorGrading/colorgrading.hlsl": [
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=Reinhard"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=ReinhardExt"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=HejlBurgessDawsonFilmic"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=AldridgeFilmic"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=LottesFilmic"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=DayFilmic"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=UchimuraFilmic"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=AgxMinimal"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=MelonTonemap"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=KajiyaTonemap"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=GT7ToneMapping"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=PsychoVTonemap"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=NeutwoTonemap"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=ACESTonemap"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=FrostbiteTonemap"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=HermiteSplineTonemap"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=OpenDRTTransform"
+                ]
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "VSColorGrading",
+                "defines": [
+                    "TONEMAP_FUNC=Reinhard"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "PSColorGrading",
+                "defines": [
+                    "TONEMAP_FUNC=Reinhard"
+                ]
+            }
+        ],
+        "VolumetricShadows/DownsampleShadowCS.hlsl": [
+            {
+                "defines": [
+                    "DOWNSAMPLE_SHADOW_MIP0"
+                ]
+            },
+            {
+                "defines": [
+                    "DOWNSAMPLE_SHADOW_MIP1"
+                ]
+            }
+        ],
+        "VolumetricShadows/BlurShadowCS.hlsl": [
+            {
+                "defines": [
+                    "BLUR_HORIZONTAL"
+                ]
+            },
+            {
+                "defines": [
+                    "BLUR_VERTICAL"
+                ]
+            }
+        ],
+        "Effects11/SunRaysPS.hlsl": [
+            {
+                "defines": [
+                    "MASK"
+                ]
+            },
+            {
+                "defines": [
+                    "MASK",
+                    "CLOUD_SHADOWS"
+                ]
+            },
+            {
+                "defines": [
+                    "BLUR"
+                ]
+            },
+            {
+                "defines": [
+                    "COMPOSITE"
+                ]
+            }
+        ],
+        "ViewAtmosphere/LightScattering.cs.hlsl": [
+            {
+                "defines": [
+                    "PHYSICAL_SKY"
+                ]
+            },
+            {
+                "defines": [
                     "PHYSICAL_SKY",
                     "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
+            }
+        ],
+        "ViewAtmosphere/Reflection.cs.hlsl": [
+            {
+                "defines": [
+                    "PHYSICAL_SKY"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "TERRAIN_SHADOWS",
                     "CLOUD_SHADOWS",
-                    "TERRAIN_SHADOWS"
+                    "REFLECTION_SKY_SH"
+                ]
+            }
+        ],
+        "Menu/BackgroundBlurHorizontal.hlsl": [
+            {
+                "profile": "vs_5_0",
+                "entry": "VS_Main",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "PS_Main",
+                "defines": []
+            }
+        ],
+        "Menu/BackgroundBlurVertical.hlsl": [
+            {
+                "profile": "ps_5_0",
+                "entry": "PS_Main",
+                "defines": []
+            }
+        ],
+        "Menu/BackgroundBlurComposite.hlsl": [
+            {
+                "profile": "ps_5_0",
+                "entry": "PS_Main",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "PS_Clear",
+                "defines": []
+            }
+        ],
+        "PhysicalSky/CloudBoundary.hlsl": [
+            {
+                "profile": "vs_5_0",
+                "entry": "vertexMain",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "pixelMain",
+                "defines": []
+            }
+        ],
+        "ViewAtmosphere/Composite.cs.hlsl": [
+            {
+                "defines": [
+                    "PHYSICAL_SKY"
+                ]
+            },
+            {
+                "defines": [
+                    "EXP_HEIGHT_FOG"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "IBL",
+                    "DYNAMIC_CUBEMAPS",
+                    "EXTENDED_HORIZON"
+                ]
+            }
+        ],
+        "PostProcessing/DoF/dof.cs.hlsl": [
+            {
+                "entry": "CS_FarGather",
+                "defines": [
+                    "GATHER_RING_COUNT=4"
+                ]
+            },
+            {
+                "entry": "CS_FarGather",
+                "defines": [
+                    "GATHER_RING_COUNT=5"
+                ]
+            },
+            {
+                "entry": "CS_NearGather",
+                "defines": [
+                    "GATHER_RING_COUNT=4"
+                ]
+            },
+            {
+                "entry": "CS_NearGather",
+                "defines": [
+                    "GATHER_RING_COUNT=5"
+                ]
+            }
+        ],
+        "RealRain/DropSkyLight.hlsl": [
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
+            }
+        ],
+        "RealRain/Layers.hlsl": [
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "SHELL_FIELDS"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "SHELL_FIELDS"
+                ]
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "SHELL_FIELDS"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "SHELL_FIELDS"
                 ]
             }
         ],
         "RealRain/Curtains.hlsl": [
-            { "profile": "vs_5_0", "entry": "main", "defines": [] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["CURTAINS_TRACE"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["CURTAINS_COMPOSITE"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "CURTAINS_TRACE"] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "CURTAINS_COMPOSITE"] }
-        ],
-        "ParticleSim/ParticleVS.hlsl": [
-            { "profile": "vs_5_0", "entry": "main", "defines": [] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD"] }
-        ],
-        "ParticleSim/ParticlePS.hlsl": [
-            { "profile": "ps_5_0", "entry": "main", "defines": [] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD"] },
             {
-                "profile": "ps_5_0",
+                "profile": "vs_5_0",
                 "entry": "main",
-                "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS"]
+                "defines": []
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
             },
             {
                 "profile": "ps_5_0",
                 "entry": "main",
-                "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "MOUNTAIN_CLOUD"]
+                "defines": [
+                    "CURTAINS_TRACE"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "CURTAINS_COMPOSITE"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CURTAINS_TRACE"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CURTAINS_COMPOSITE"
+                ]
+            }
+        ],
+        "ParticleSim/ParticleVS.hlsl": [
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "MOUNTAIN_CLOUD"
+                ]
+            }
+        ],
+        "ParticleSim/ParticlePS.hlsl": [
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "MOUNTAIN_CLOUD"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "SKYLIGHTING",
+                    "TERRAIN_BLENDING",
+                    "EFFECTS11",
+                    "IBL",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "PHYSICAL_SKY",
+                    "VOLUMETRIC_SHADOWS"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "SKYLIGHTING",
+                    "TERRAIN_BLENDING",
+                    "EFFECTS11",
+                    "IBL",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "PHYSICAL_SKY",
+                    "VOLUMETRIC_SHADOWS",
+                    "MOUNTAIN_CLOUD"
+                ]
             }
         ],
         "CameraFX/LensPS.hlsl": [
-            { "profile": "ps_5_0", "entry": "main", "defines": [] },
-            { "profile": "ps_5_0", "entry": "main", "defines": ["COMBAT_PASS"] }
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "COMBAT_PASS"
+                ]
+            }
         ],
         "CameraFX/LensBakeCS.hlsl": [
-            { "profile": "cs_5_0", "entry": "main", "defines": ["BAKE_DIRT"] },
-            { "profile": "cs_5_0", "entry": "main", "defines": ["BAKE_FROST"] }
+            {
+                "profile": "cs_5_0",
+                "entry": "main",
+                "defines": [
+                    "BAKE_DIRT"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "main",
+                "defines": [
+                    "BAKE_FROST"
+                ]
+            }
         ],
         "ParticleSim/WBOITComposite.hlsl": [
-            { "profile": "vs_5_0", "entry": "VSMain", "defines": [] },
-            { "profile": "ps_5_0", "entry": "PSMain", "defines": [] }
-        ],
-        "InteriorSun/PhysicalOpenings.hlsl": [
-            { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
-            { "profile": "cs_5_0", "entry": "FindRims", "defines": [] },
-            { "profile": "cs_5_0", "entry": "RefineRims", "defines": [] },
-            { "profile": "cs_5_0", "entry": "SeedRegions", "defines": ["OPENING_REGIONS"] },
-            { "profile": "cs_5_0", "entry": "JoinRegions", "defines": ["OPENING_REGIONS"] },
-            { "profile": "cs_5_0", "entry": "MeasureRims", "defines": ["OPENING_REGIONS"] },
-            { "profile": "cs_5_0", "entry": "ClassifyOpenings", "defines": [] },
-            { "profile": "cs_5_0", "entry": "FindWideCenters", "defines": [] },
-            { "profile": "cs_5_0", "entry": "ExtendOpeningRims", "defines": [] },
-            { "profile": "cs_5_0", "entry": "OpeningEntries", "defines": ["OPENING_CELLS"] },
-            { "profile": "vs_5_0", "entry": "ProjectOpening", "defines": ["OPENING_COMPOSITE"] },
-            { "profile": "ps_5_0", "entry": "MergeEntries", "defines": ["OPENING_COMPOSITE"] },
-            { "profile": "ps_5_0", "entry": "CloseShadowDepth", "defines": ["OPENING_COMPOSITE"] },
-            { "profile": "ps_5_0", "entry": "PreviewShadowMap", "defines": ["OPENING_COMPOSITE"] }
-        ],
-        "InteriorSun/OpeningShell.hlsl": [
-            { "profile": "vs_5_0", "entry": "ShellVS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "ShellDepth", "defines": [] },
-            { "profile": "ps_5_0", "entry": "ShellCutoutDepth", "defines": [] }
-        ],
-        "InteriorSun/WindowShadow.hlsl": [
-            { "profile": "vs_5_0", "entry": "PaneVS", "defines": [] },
-            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "InitializeDepthPS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "OpaqueCasterPS", "defines": [] }
-        ],
-        "ExtendedMaterials/HeightPyramid.cs.hlsl": [
-            { "defines": ["PASS=0"] },
-            { "defines": ["PASS=1"] },
-            { "defines": ["PASS=2"] }
+            {
+                "profile": "vs_5_0",
+                "entry": "VSMain",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "PSMain",
+                "defines": []
+            }
         ],
         "ExtendedMaterials/TerrainVTLodBake.ps.hlsl": [
-            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": ["TERRAIN_VARIATION"] }
+            {
+                "profile": "vs_5_0",
+                "entry": "FullscreenVS",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "TerrainVTLodBakePS",
+                "defines": []
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "TerrainVTLodBakePS",
+                "defines": [
+                    "TERRAIN_VARIATION"
+                ]
+            }
         ],
         "Lighting.hlsl": [
-            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY"] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "LOD_LAND_BLEND"] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR"] },
-            { "profile": "vs_5_0", "entry": "main", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR", "LOD_LAND_BLEND"] },
-            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY"] },
-            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "LOD_LAND_BLEND"] },
-            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR"] },
-            { "profile": "ps_5_0", "entry": "TerrainVTBakePS", "defines": ["MULTI_TEXTURE", "LANDSCAPE", "EM_VT_BAKE", "EXTENDED_MATERIALS", "TERRAIN_VARIATION", "TERRAIN_BLENDING", "SNOW_COVER", "WETNESS_EFFECTS", "LIGHT_LIMIT_FIX", "SCREEN_SPACE_SHADOWS", "SKYLIGHTING", "PHYSICAL_SKY", "TRUE_PBR", "LOD_LAND_BLEND"] }
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY"
+                ]
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "LOD_LAND_BLEND"
+                ]
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "TRUE_PBR"
+                ]
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "main",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "TRUE_PBR",
+                    "LOD_LAND_BLEND"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "TerrainVTBakePS",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "TerrainVTBakePS",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "LOD_LAND_BLEND"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "TerrainVTBakePS",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "TRUE_PBR"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "TerrainVTBakePS",
+                "defines": [
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EM_VT_BAKE",
+                    "EXTENDED_MATERIALS",
+                    "TERRAIN_VARIATION",
+                    "TERRAIN_BLENDING",
+                    "SNOW_COVER",
+                    "WETNESS_EFFECTS",
+                    "LIGHT_LIMIT_FIX",
+                    "SCREEN_SPACE_SHADOWS",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "TRUE_PBR",
+                    "LOD_LAND_BLEND"
+                ]
+            }
         ],
         "Utility.hlsl": [
             {
@@ -157,7 +1146,11 @@
             {
                 "profile": "ps_5_0",
                 "entry": "ClipWindowCaster",
-                "defines": ["INTERIOR_WINDOW_CASTER", "RENDER_SHADOWMAP", "SHADOWSPLITCOUNT=3"]
+                "defines": [
+                    "INTERIOR_WINDOW_CASTER",
+                    "RENDER_SHADOWMAP",
+                    "SHADOWSPLITCOUNT=3"
+                ]
             },
             {
                 "profile": "ps_5_0",
@@ -171,311 +1164,103 @@
             }
         ],
         "NightEye/NightEye.hlsl": [
-            { "profile": "vs_5_0", "entry": "mainVS", "defines": ["VSHADER"] },
-            { "profile": "ps_5_0", "entry": "mainPS", "defines": ["PSHADER"] }
-        ],
-        "ScreenSpaceShadows/LocalContactCS.hlsl": [
-            { "defines": [] },
-            { "defines": ["TERRAIN_BLENDING"] },
-            { "defines": ["BLUR"] },
-            { "defines": ["BLUR", "TERRAIN_BLENDING"] }
-        ],
-        "ScreenSpaceShadows/RaymarchCS.hlsl": [
             {
-                "defines": ["SAMPLE_COUNT=8", "TERRAIN_BLENDING"]
+                "profile": "vs_5_0",
+                "entry": "mainVS",
+                "defines": [
+                    "VSHADER"
+                ]
             },
             {
-                "defines": ["SAMPLE_COUNT=8"]
-            },
-            {
-                "defines": ["SAMPLE_COUNT=64"]
-            },
-            {
-                "defines": ["SAMPLE_COUNT=64", "TERRAIN_BLENDING"]
-            },
-            {
-                "defines": ["SAMPLE_COUNT=184"]
-            },
-            {
-                "defines": ["SAMPLE_COUNT=184", "TERRAIN_BLENDING"]
+                "profile": "ps_5_0",
+                "entry": "mainPS",
+                "defines": [
+                    "PSHADER"
+                ]
             }
         ],
-        "DeferredCompositeCS.hlsl": [
+        "ExponentialHeightFog/VolumetricFogMaterialCS.hlsl": [
             {
                 "defines": []
             },
             {
                 "defines": [
-                    "DYNAMIC_CUBEMAPS",
-                    "SKYLIGHTING",
-                    "RADIANCE_CASCADES",
-                    "RADIANCE_REFLECTIONS",
-                    "CAPSULE_SHADOWS",
-                    "IBL",
-                    "PHYSICAL_SKY",
-                    "TERRAIN_BLENDING"
-                ]
-            },
-            {
-                "defines": ["INTERIOR"]
-            },
-            {
-                "defines": [
-                    "INTERIOR",
-                    "DYNAMIC_CUBEMAPS",
-                    "RADIANCE_CASCADES",
-                    "RADIANCE_REFLECTIONS",
-                    "CAPSULE_SHADOWS",
-                    "IBL",
-                    "TERRAIN_BLENDING"
-                ]
-            }
-        ],
-        "PostProcessing/ColorGrading/colorgrading.hlsl": [
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=Reinhard"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=ReinhardExt"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=HejlBurgessDawsonFilmic"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=AldridgeFilmic"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=LottesFilmic"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=DayFilmic"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=UchimuraFilmic"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=AgxMinimal"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=MelonTonemap"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=KajiyaTonemap"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=GT7ToneMapping"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=PsychoVTonemap"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=NeutwoTonemap"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=ACESTonemap"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=FrostbiteTonemap"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=HermiteSplineTonemap"]
-            },
-            {
-                "profile": "cs_5_0",
-                "entry": "CSLUTGen",
-                "defines": ["TONEMAP_FUNC=OpenDRTTransform"]
-            },
-            {
-                "profile": "vs_5_0",
-                "entry": "VSColorGrading",
-                "defines": ["TONEMAP_FUNC=Reinhard"]
-            },
-            {
-                "profile": "ps_5_0",
-                "entry": "PSColorGrading",
-                "defines": ["TONEMAP_FUNC=Reinhard"]
-            }
-        ],
-        "VolumetricShadows/DownsampleShadowCS.hlsl": [
-            {
-                "defines": ["DOWNSAMPLE_SHADOW_MIP0"]
-            },
-            {
-                "defines": ["DOWNSAMPLE_SHADOW_MIP1"]
-            }
-        ],
-        "VolumetricShadows/BlurShadowCS.hlsl": [
-            {
-                "defines": ["BLUR_HORIZONTAL"]
-            },
-            {
-                "defines": ["BLUR_VERTICAL"]
-            }
-        ],
-        "Effects11/SunRaysPS.hlsl": [
-            {
-                "defines": ["MASK"]
-            },
-            {
-                "defines": ["MASK", "CLOUD_SHADOWS"]
-            },
-            {
-                "defines": ["BLUR"]
-            },
-            {
-                "defines": ["COMPOSITE"]
-            }
-        ],
-        "ViewAtmosphere/LightScattering.cs.hlsl": [
-            { "defines": ["PHYSICAL_SKY"] },
-            {
-                "defines": [
-                    "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG",
-                    "LIGHT_LIMIT_FIX",
-                    "TERRAIN_SHADOWS",
-                    "CLOUD_SHADOWS"
+                    "VALLEY_MIST"
                 ]
             },
             {
                 "defines": [
-                    "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG",
-                    "LIGHT_LIMIT_FIX",
-                    "TERRAIN_SHADOWS",
-                    "VALLEY_MIST",
-                    "CLOUD_SHADOWS"
+                    "VOLUMETRIC_FOG_FAR_GRID"
+                ]
+            },
+            {
+                "defines": [
+                    "VOLUMETRIC_FOG_FAR_GRID",
+                    "VALLEY_MIST"
                 ]
             }
-        ],
-        "ExponentialHeightFog/VolumetricFogMaterialCS.hlsl": [
-            { "defines": [] },
-            { "defines": ["VALLEY_MIST"] },
-            { "defines": ["VOLUMETRIC_FOG_FAR_GRID"] },
-            { "defines": ["VOLUMETRIC_FOG_FAR_GRID", "VALLEY_MIST"] }
         ],
         "ProceduralLightning/FlashPS.hlsl": [
-            { "profile": "ps_5_0", "defines": [] },
-            { "profile": "ps_5_0", "defines": ["TERRAIN_BLENDING"] }
-        ],
-        "Rainbows/RainbowsPS.hlsl": [
-            { "profile": "ps_5_0", "defines": [] },
             {
                 "profile": "ps_5_0",
-                "defines": ["TERRAIN_BLENDING", "PHYSICAL_SKY", "EXP_HEIGHT_FOG"]
-            }
-        ],
-        "ViewAtmosphere/Integrate.cs.hlsl": [{ "defines": ["PHYSICAL_SKY"] }],
-        "ViewAtmosphere/Reflection.cs.hlsl": [
-            { "defines": ["PHYSICAL_SKY"] },
-            { "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"] },
+                "defines": []
+            },
             {
+                "profile": "ps_5_0",
                 "defines": [
-                    "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG",
-                    "TERRAIN_SHADOWS",
-                    "CLOUD_SHADOWS",
-                    "REFLECTION_SKY_SH"
+                    "TERRAIN_BLENDING"
                 ]
             }
         ],
-        "Menu/BackgroundBlurHorizontal.hlsl": [
-            { "profile": "vs_5_0", "entry": "VS_Main", "defines": [] },
-            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] }
-        ],
-        "Menu/BackgroundBlurVertical.hlsl": [
-            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] }
-        ],
-        "Menu/BackgroundBlurComposite.hlsl": [
-            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] },
-            { "profile": "ps_5_0", "entry": "PS_Clear", "defines": [] }
-        ],
-        "PhysicalSky/CloudBoundary.hlsl": [
-            { "profile": "vs_5_0", "entry": "vertexMain", "defines": [] },
-            { "profile": "ps_5_0", "entry": "pixelMain", "defines": [] }
-        ],
-        "ViewAtmosphere/Composite.cs.hlsl": [
+        "Rainbows/RainbowsPS.hlsl": [
             {
-                "defines": ["PHYSICAL_SKY"]
+                "profile": "ps_5_0",
+                "defines": []
             },
             {
-                "defines": ["EXP_HEIGHT_FOG"]
-            },
-            {
+                "profile": "ps_5_0",
                 "defines": [
+                    "TERRAIN_BLENDING",
                     "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG",
-                    "IBL",
-                    "DYNAMIC_CUBEMAPS",
-                    "EXTENDED_HORIZON"
+                    "EXP_HEIGHT_FOG"
                 ]
             }
         ],
-        "PostProcessing/DoF/dof.cs.hlsl": [
+        "ViewAtmosphere/Integrate.cs.hlsl": [
             {
-                "entry": "CS_FarGather",
-                "defines": ["GATHER_RING_COUNT=4"]
-            },
-            {
-                "entry": "CS_FarGather",
-                "defines": ["GATHER_RING_COUNT=5"]
-            },
-            {
-                "entry": "CS_NearGather",
-                "defines": ["GATHER_RING_COUNT=4"]
-            },
-            {
-                "entry": "CS_NearGather",
-                "defines": ["GATHER_RING_COUNT=5"]
+                "defines": [
+                    "PHYSICAL_SKY"
+                ]
             }
         ],
         "VolumetricLighting/SunRaysPS.hlsl": [
             {
-                "defines": ["MASK"]
+                "defines": [
+                    "MASK"
+                ]
             },
             {
-                "defines": ["MASK", "CLOUD_SHADOWS", "PHYSICAL_SKY"]
+                "defines": [
+                    "MASK",
+                    "CLOUD_SHADOWS",
+                    "PHYSICAL_SKY"
+                ]
             },
             {
-                "defines": ["BLUR"]
+                "defines": [
+                    "BLUR"
+                ]
             },
             {
-                "defines": ["COMPOSITE"]
+                "defines": [
+                    "COMPOSITE"
+                ]
             },
             {
-                "defines": ["COMPOSITE", "PHYSICAL_SKY"]
+                "defines": [
+                    "COMPOSITE",
+                    "PHYSICAL_SKY"
+                ]
             }
         ],
         "ProceduralNightSky/AuroraPS.hlsl": [
@@ -483,62 +1268,199 @@
                 "defines": []
             },
             {
-                "defines": ["TERRAIN_BLENDING"]
+                "defines": [
+                    "TERRAIN_BLENDING"
+                ]
             },
             {
-                "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"]
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
             },
             {
-                "defines": ["TERRAIN_BLENDING", "PHYSICAL_SKY", "EXP_HEIGHT_FOG"]
+                "defines": [
+                    "TERRAIN_BLENDING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
             },
             {
-                "defines": ["AURORA_EVALUATE"]
+                "defines": [
+                    "AURORA_EVALUATE"
+                ]
             },
             {
-                "defines": ["AURORA_EVALUATE", "TERRAIN_BLENDING"]
+                "defines": [
+                    "AURORA_EVALUATE",
+                    "TERRAIN_BLENDING"
+                ]
             }
         ],
         "RadianceCascades/PrepCS.hlsl": [
-            { "entry": "main", "defines": [] },
-            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY"] }
+            {
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "SKYLIGHTING",
+                    "IBL",
+                    "PHYSICAL_SKY"
+                ]
+            }
         ],
         "RadianceCascades/FarUpdateCS.hlsl": [
-            { "entry": "main", "defines": [] },
-            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY"] }
+            {
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "SKYLIGHTING",
+                    "IBL",
+                    "PHYSICAL_SKY"
+                ]
+            }
         ],
         "RadianceCascades/CascadeCS.hlsl": [
-            { "entry": "main", "defines": [] },
-            { "entry": "main", "defines": ["CASCADE0"] },
-            { "entry": "main", "defines": ["CASCADE_TOP"] },
-            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY", "CASCADE0"] },
-            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY", "CASCADE_TOP"] }
+            {
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "CASCADE0"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "CASCADE_TOP"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "SKYLIGHTING",
+                    "IBL",
+                    "PHYSICAL_SKY",
+                    "CASCADE0"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "SKYLIGHTING",
+                    "IBL",
+                    "PHYSICAL_SKY",
+                    "CASCADE_TOP"
+                ]
+            }
         ],
         "RadianceCascades/InteriorVisibilityCS.hlsl": [
-            { "entry": "main", "defines": [] },
-            { "entry": "sun", "defines": [] }
+            {
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "entry": "sun",
+                "defines": []
+            }
         ],
         "RadianceCascades/CORTAO/MainCS.hlsl": [
-            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=8"] },
-            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=12"] },
-            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=16"] },
-            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=24"] }
+            {
+                "entry": "main",
+                "defines": [
+                    "CORTAO_SAMPLE_COUNT=8"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "CORTAO_SAMPLE_COUNT=12"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "CORTAO_SAMPLE_COUNT=16"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "CORTAO_SAMPLE_COUNT=24"
+                ]
+            }
         ],
-        "IceCover/IceCoverProbeCS.hlsl": [{ "entry": "main", "defines": ["SNOW_COVER"] }],
+        "IceCover/IceCoverProbeCS.hlsl": [
+            {
+                "entry": "main",
+                "defines": [
+                    "SNOW_COVER"
+                ]
+            }
+        ],
         "SnowDeformation/SnowDeformationUpdateCS.hlsl": [
-            { "entry": "main", "defines": ["SNOW_COVER"] },
-            { "entry": "main", "defines": ["SNOW_COVER", "SKYLIGHTING"] }
+            {
+                "entry": "main",
+                "defines": [
+                    "SNOW_COVER"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "SNOW_COVER",
+                    "SKYLIGHTING"
+                ]
+            }
         ],
         "SnowDeformation/SnowDeformationBlanketCS.hlsl": [
-            { "entry": "main", "defines": ["SNOW_COVER"] },
-            { "entry": "main", "defines": ["SNOW_COVER", "SKYLIGHTING"] }
+            {
+                "entry": "main",
+                "defines": [
+                    "SNOW_COVER"
+                ]
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "SNOW_COVER",
+                    "SKYLIGHTING"
+                ]
+            }
         ],
         "SnowDeformation/SnowDeformationHS.hlsl": [
-            { "entry": "main", "defines": [] },
-            { "entry": "main", "defines": ["DEPTH_ONLY"] }
+            {
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "DEPTH_ONLY"
+                ]
+            }
         ],
         "SnowDeformation/SnowDeformationDS.hlsl": [
-            { "entry": "main", "defines": [] },
-            { "entry": "main", "defines": ["DEPTH_ONLY"] }
+            {
+                "entry": "main",
+                "defines": []
+            },
+            {
+                "entry": "main",
+                "defines": [
+                    "DEPTH_ONLY"
+                ]
+            }
         ]
+    },
+    "skip": {
+        "SnowDeformation/SnowDeformationDecalDS.hlsl": "SD_LAYOUT, SD_FIELDS and SD_WORLD are generated from each decal vertex shader's output signature at runtime"
     }
 }

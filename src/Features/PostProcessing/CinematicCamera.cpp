@@ -1,4 +1,6 @@
 #include "CinematicCamera.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameCamera.h"
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "I18n/I18n.h"
@@ -68,37 +70,8 @@ namespace CinematicCamera
 
 	bool FocusResolver::GetInDialogue()
 	{
-		return RE::MenuTopicManager::GetSingleton()->speaker || RE::MenuTopicManager::GetSingleton()->lastSpeaker;
-	}
-
-	// Thanks Ershin!
-	RE::NiPoint3 FocusResolver::GetCameraPos()
-	{
-		auto player = RE::PlayerCharacter::GetSingleton();
-		auto playerCamera = RE::PlayerCamera::GetSingleton();
-		RE::NiPoint3 ret;
-
-		if (playerCamera->currentState == playerCamera->GetRuntimeData().cameraStates[RE::CameraStates::kFirstPerson] ||
-			playerCamera->currentState == playerCamera->GetRuntimeData().cameraStates[RE::CameraStates::kThirdPerson] ||
-			playerCamera->currentState == playerCamera->GetRuntimeData().cameraStates[RE::CameraStates::kMount]) {
-			RE::NiNode* root = playerCamera->cameraRoot.get();
-			if (root) {
-				ret.x = root->world.translate.x;
-				ret.y = root->world.translate.y;
-				ret.z = root->world.translate.z;
-			}
-		} else if (playerCamera->IsInFreeCameraMode()) {
-			auto freeCameraState = static_cast<RE::FreeCameraState*>(playerCamera->currentState.get());
-			ret = freeCameraState->translation;
-		} else {
-			RE::NiPoint3 playerPos = player->GetLookingAtLocation();
-
-			ret.z = playerPos.z;
-			ret.x = player->GetPositionX();
-			ret.y = player->GetPositionY();
-		}
-
-		return ret;
+		const auto* topicManager = CS_ENGINE_READ(UI, CapturePoint, RE::MenuTopicManager::GetSingleton());
+		return topicManager->speaker || topicManager->lastSpeaker;
 	}
 
 	RE::NiPoint3 FocusResolver::GetReferenceFocusPosition(RE::TESObjectREFR* a_ref)
@@ -112,31 +85,28 @@ namespace CinematicCamera
 		return targetPosition;
 	}
 
-	float FocusResolver::GetDistanceToReference(RE::TESObjectREFR* a_ref)
+	bool FocusResolver::DrawnFocus(const RE::NiPoint3& a_point, bool& a_projected, float2& a_coord, float& a_distance)
 	{
-		auto* camera = RE::Main::WorldRootCamera();
-		RE::NiPoint3 cameraPosition = camera ? camera->world.translate : GetCameraPos();
-		return cameraPosition.GetDistance(GetReferenceFocusPosition(a_ref));
+		const auto& view = Snapshot::FrameCamera::View();
+		if (!view.valid)
+			return false;
+		a_distance = view.position.GetDistance(a_point);
+		RE::NiPoint3 screen;
+		a_projected = Snapshot::FrameCamera::WorldToScreen(view, a_point, screen, 1e-5f) && std::isfinite(screen.x) && std::isfinite(screen.y) && screen.z > 0.0f &&
+		              screen.x >= 0.0f && screen.x <= 1.0f && screen.y >= 0.0f && screen.y <= 1.0f;
+		// The port's origin is bottom-left; texture UVs' is top-left.
+		if (a_projected)
+			a_coord = float2(screen.x, 1.0f - screen.y);
+		return true;
 	}
 
-	bool FocusResolver::GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
+	FocusResolver::TargetFocusResult FocusResolver::TargetFocusResult::Drawn() const
 	{
-		auto* camera = RE::Main::WorldRootCamera();
-		if (!camera)
-			return false;
-
-		float screenX = 0.0f;
-		float screenY = 0.0f;
-		float screenZ = 0.0f;
-		if (!camera->WorldPtToScreenPt3(GetReferenceFocusPosition(a_ref), screenX, screenY, screenZ, 1e-5f) ||
-			!std::isfinite(screenX) || !std::isfinite(screenY) || screenZ <= 0.0f ||
-			screenX < 0.0f || screenX > 1.0f || screenY < 0.0f || screenY > 1.0f) {
-			return false;
-		}
-
-		// WorldPtToScreenPt3 uses a bottom-left origin; texture UVs use a top-left origin.
-		a_focusCoord = float2(screenX, 1.0f - screenY);
-		return true;
+		TargetFocusResult drawn = *this;
+		float distance = 0.0f;
+		if (hasPoint && DrawnFocus(point, drawn.projected, drawn.focusCoord, distance))
+			drawn.distanceM = Util::Units::GameUnitsToMeters(distance);
+		return drawn;
 	}
 
 	RE::TESObjectREFR* FocusResolver::FindTarget(bool a_allowConsoleSelection, uint& a_currentRef)
@@ -157,10 +127,10 @@ namespace CinematicCamera
 		}
 
 		if (GetInDialogue()) {
-			if (RE::MenuTopicManager::GetSingleton()->speaker) {
-				target = RE::MenuTopicManager::GetSingleton()->speaker.get().get();
+			if (CS_ENGINE_READ(UI, CapturePoint, RE::MenuTopicManager::GetSingleton())->speaker) {
+				target = CS_ENGINE_READ(UI, CapturePoint, RE::MenuTopicManager::GetSingleton())->speaker.get().get();
 			} else {
-				target = RE::MenuTopicManager::GetSingleton()->lastSpeaker.get().get();
+				target = CS_ENGINE_READ(UI, CapturePoint, RE::MenuTopicManager::GetSingleton())->lastSpeaker.get().get();
 			}
 		}
 
@@ -173,31 +143,37 @@ namespace CinematicCamera
 
 		RE::TESObjectREFR* target = FindTarget(a_allowConsoleSelection, a_currentRef);
 		if (!target) {
-			// Target lost: hold the last valid input.
+			// Target lost: hold the last valid point.
 			if (hasValidHistory) {
 				result.hasTarget = true;
-				result.projected = historyProjected;
-				result.focusCoord = historyCoord;
-				result.distanceM = historyDistanceM;
+				result.hasPoint = true;
+				result.point = historyPoint;
 			}
 			return result;
 		}
 
-		const float distanceGameUnits = GetDistanceToReference(target);
+		// Only the point: the render side measures it from the drawn camera (Drawn).
 		result.hasTarget = true;
-		result.distanceM = Util::Units::GameUnitsToMeters(distanceGameUnits);
-		result.projected = GetReferenceFocusCoord(target, result.focusCoord);
+		result.hasPoint = true;
+		result.point = GetReferenceFocusPosition(target);
 
 		hasValidHistory = true;
-		historyProjected = result.projected;
-		historyCoord = result.focusCoord;
-		historyDistanceM = result.distanceM;
+		historyPoint = result.point;
 		return result;
 	}
 
 	/////////////////////////////////////////////////////////////////////////////////
 	// Controller: serialization
 	/////////////////////////////////////////////////////////////////////////////////
+
+	Controller::Controller()
+	{
+		settings.Enabled.Bind(CS::SettingRegistry::Declare("PostProcessing.CinematicCamera.Enabled"));
+		settings.Filmback.Bind(CS::SettingRegistry::Declare("PostProcessing.CinematicCamera.Filmback"));
+		settings.Lens.Bind(CS::SettingRegistry::Declare("PostProcessing.CinematicCamera.Lens"));
+		settings.Focus.Bind(CS::SettingRegistry::Declare("PostProcessing.CinematicCamera.Focus"));
+		settings.Exposure.Bind(CS::SettingRegistry::Declare("PostProcessing.CinematicCamera.Exposure"));
+	}
 
 	void Controller::LoadSettings(json& o_json)
 	{
@@ -216,9 +192,17 @@ namespace CinematicCamera
 		ValidateSettings();
 	}
 
+	void Controller::RaiseEdits()
+	{
+		CS::SettingRegistry::RaiseAt(settings.Filmback.Raw());
+		CS::SettingRegistry::RaiseAt(settings.Lens.Raw());
+		CS::SettingRegistry::RaiseAt(settings.Focus.Raw());
+		CS::SettingRegistry::RaiseAt(settings.Exposure.Raw());
+	}
+
 	void Controller::ValidateSettings()
 	{
-		auto& fb = settings.Filmback;
+		auto fb = settings.Filmback.Get();
 		fb.Preset = std::clamp(fb.Preset, (int)FilmbackPreset::FullFrame, (int)FilmbackPreset::Custom);
 		fb.GateFit = std::clamp(fb.GateFit, (int)GateFit::Horizontal, (int)GateFit::Vertical);
 		// Non-custom presets own the sensor dimensions.
@@ -241,22 +225,25 @@ namespace CinematicCamera
 			fb.SensorHeightMM = 24.0f;
 			break;
 		}
+		settings.Filmback = fb;
 
-		auto& lens = settings.Lens;
+		auto lens = settings.Lens.Get();
 		lens.FocalLengthMM = std::clamp(lens.FocalLengthMM, 1.0f, 300.0f);
 		lens.FNumber = std::clamp(lens.FNumber, 0.7f, 32.0f);
 		lens.ApertureBladeCount = std::clamp(lens.ApertureBladeCount, 4, 10);
 		lens.ApertureBladeRotationDeg = std::clamp(lens.ApertureBladeRotationDeg, 0.0f, 360.0f);
 		lens.ApertureRoundness = std::clamp(lens.ApertureRoundness, 0.0f, 1.0f);
+		settings.Lens = lens;
 
-		auto& focus = settings.Focus;
+		auto focus = settings.Focus.Get();
 		focus.Mode = std::clamp(focus.Mode, (int)FocusMode::Manual, (int)FocusMode::Target);
 		focus.ManualDistanceM = std::clamp(focus.ManualDistanceM, 0.01f, 10000.0f);
 		focus.ScreenPointUV.x = std::clamp(focus.ScreenPointUV.x, 0.0f, 1.0f);
 		focus.ScreenPointUV.y = std::clamp(focus.ScreenPointUV.y, 0.0f, 1.0f);
 		focus.TransitionSpeed = std::clamp(focus.TransitionSpeed, 0.1f, 1.0f);
+		settings.Focus = focus;
 
-		auto& exp = settings.Exposure;
+		auto exp = settings.Exposure.Get();
 		exp.Mode = std::clamp(exp.Mode, (int)ExposureMode::AutoISO, (int)ExposureMode::Manual);
 		exp.ISO = std::clamp(exp.ISO, 25.0f, 12800.0f);
 		exp.MinISO = std::clamp(exp.MinISO, 25.0f, 12800.0f);
@@ -264,6 +251,7 @@ namespace CinematicCamera
 		exp.FrameRate = std::clamp(exp.FrameRate, 1.0f, 240.0f);
 		exp.ShutterAngleDeg = std::clamp(exp.ShutterAngleDeg, 1.0f, 360.0f);
 		exp.ExposureCompensationEV = std::clamp(exp.ExposureCompensationEV, -5.0f, 5.0f);
+		settings.Exposure = exp;
 	}
 
 	/////////////////////////////////////////////////////////////////////////////////
@@ -274,10 +262,10 @@ namespace CinematicCamera
 	{
 		PhysicalCameraState s{};
 
-		const auto& fb = settings.Filmback;
-		const auto& lens = settings.Lens;
-		const auto& focus = settings.Focus;
-		const auto& exp = settings.Exposure;
+		const auto fb = settings.Filmback.Adopted();
+		const auto lens = settings.Lens.Adopted();
+		const auto focus = settings.Focus.Adopted();
+		const auto exp = settings.Exposure.Adopted();
 
 		s.SensorWidthMM = fb.SensorWidthMM;
 		s.SensorHeightMM = fb.SensorHeightMM;
@@ -324,17 +312,18 @@ namespace CinematicCamera
 
 	void Controller::Update(bool runnable, float viewportAspect)
 	{
-		if (!settings.Enabled || !runnable) {
+		const bool enabled = settings.Enabled.Adopted();
+		if (!enabled || !runnable) {
 			// Conditional restore: only when nothing else has taken the value
 			// since our last write.
 			if (fovState == FovState::Applied || fovState == FovState::ExternallyModified) {
-				if (auto playerCamera = RE::PlayerCamera::GetSingleton()) {
+				if (auto playerCamera = CS_ENGINE_READ(Camera, CapturePoint, RE::PlayerCamera::GetSingleton())) {
 					float& worldFOV = playerCamera->GetRuntimeData2().worldFOV;
 					if (std::abs(worldFOV - lastAppliedFOV) < kFovEpsilon)
 						worldFOV = restoreFOV;
 				}
 			}
-			fovState = settings.Enabled ? FovState::Suspended : FovState::Inactive;
+			fovState = enabled ? FovState::Suspended : FovState::Inactive;
 			stateValid = false;
 			return;
 		}
@@ -360,7 +349,7 @@ namespace CinematicCamera
 
 	void Controller::ApplyFOV(float viewportAspect)
 	{
-		auto playerCamera = RE::PlayerCamera::GetSingleton();
+		auto playerCamera = CS_ENGINE_READ(Camera, CapturePoint, RE::PlayerCamera::GetSingleton());
 		if (!playerCamera) {
 			fovState = FovState::Unavailable;
 			fovWritePending = true;
@@ -402,7 +391,7 @@ namespace CinematicCamera
 
 	const char* Controller::GetFilmbackPresetName() const
 	{
-		switch ((FilmbackPreset)settings.Filmback.Preset) {
+		switch ((FilmbackPreset)settings.Filmback.Get().Preset) {
 		case FilmbackPreset::Super35:
 			return T("feature.post_processing.cinematic_camera.preset_super_35", "Super 35");
 		case FilmbackPreset::APSC:
@@ -439,10 +428,12 @@ namespace CinematicCamera
 		if (!settings.Enabled)
 			return;
 
-		auto& fb = settings.Filmback;
-		auto& lens = settings.Lens;
-		auto& focus = settings.Focus;
-		auto& exp = settings.Exposure;
+		// The widgets edit the bound values in place (scene authoring binds their addresses); the edits are raised when the page ends.
+		const SKSE::stl::scope_exit raiseEdits([this]() noexcept { RaiseEdits(); });
+		auto& fb = *settings.Filmback.Raw();
+		auto& lens = *settings.Lens.Raw();
+		auto& focus = *settings.Focus.Raw();
+		auto& exp = *settings.Exposure.Raw();
 
 		constexpr auto logSliderFlags = ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic;
 		Util::SettingHint(T("feature.post_processing.cinematic_camera.slider_input_hint", "Ctrl+click a slider to enter an exact value."), false);

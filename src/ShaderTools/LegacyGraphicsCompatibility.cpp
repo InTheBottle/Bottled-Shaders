@@ -1,4 +1,7 @@
 #include "LegacyGraphicsCompatibility.h"
+#include "Features/Upscaling/LegacyRenderScale.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameCamera.h"
 
 #include "Globals.h"
 #include "Utils/Logging.h"
@@ -62,9 +65,9 @@ namespace LegacyGraphicsCompatibility
 				std::int32_t a_right,
 				std::int32_t a_bottom)
 			{
-				auto& runtimeData = globals::game::graphicsState->GetRuntimeData();
-				const float widthRatio = runtimeData.dynamicResolutionLock ? 1.0f : runtimeData.dynamicResolutionWidthRatio;
-				const float heightRatio = runtimeData.dynamicResolutionLock ? 1.0f : runtimeData.dynamicResolutionHeightRatio;
+				const auto resolution = LegacyRenderScale::Addressing();
+				const float widthRatio = resolution.Width();
+				const float heightRatio = resolution.Height();
 
 				// Truncate each edge independently, matching the per-edge CVTTSS2SI the engine emits.
 				a_left = static_cast<std::int32_t>(static_cast<float>(a_left) * widthRatio);
@@ -400,21 +403,30 @@ namespace LegacyGraphicsCompatibility
 			bool written{};
 		};
 
+		/** @brief a_expected is the function the slot should hold, as an address (for ids AE 1.7 renumbered: VersionedRelocation::ResolveID). */
+		template <std::size_t Index, class Hook>
+		[[nodiscard]] VerifiedVFuncPatch MakeVFuncPatch(
+			REL::VariantID a_vtable,
+			std::uintptr_t a_expected,
+			const char* a_name)
+		{
+			REL::Relocation<std::uintptr_t> vtable{ a_vtable };
+			return {
+				vtable.address() + Index * sizeof(void*),
+				a_expected,
+				stl::unrestricted_cast<std::uintptr_t>(Hook::thunk),
+				a_name,
+				false,
+			};
+		}
+
 		template <std::size_t Index, class Hook>
 		[[nodiscard]] VerifiedVFuncPatch MakeVFuncPatch(
 			REL::VariantID a_vtable,
 			REL::RelocationID a_expected,
 			const char* a_name)
 		{
-			REL::Relocation<std::uintptr_t> vtable{ a_vtable };
-			REL::Relocation<std::uintptr_t> expected{ a_expected };
-			return {
-				vtable.address() + Index * sizeof(void*),
-				expected.address(),
-				stl::unrestricted_cast<std::uintptr_t>(Hook::thunk),
-				a_name,
-				false,
-			};
+			return MakeVFuncPatch<Index, Hook>(a_vtable, a_expected.address(), a_name);
 		}
 
 		[[nodiscard]] bool VerifyVFuncPatch(const VerifiedVFuncPatch& a_patch) noexcept
@@ -494,7 +506,7 @@ namespace LegacyGraphicsCompatibility
 		{
 			const auto updateJitter = REL::RelocationID(75709, 77518).address();
 			// `UpdateJitter` starts with a RIP-relative load that a Detours trampoline may be too far to reach, so hook its only call instead
-			const auto updateJitterCallSite = REL::RelocationID(75460, 77245).address() + REL::Relocate(0xE5, 0xE2);
+			const auto updateJitterCallSite = Util::VersionedRelocation::RendererBeginJitterCall();
 			const auto setCameraData = REL::RelocationID(75694, 77503).address();
 			const bool updateJitterVerified = REL::Module::IsSE() ?
 			                                      REL::verify_code(
@@ -537,9 +549,13 @@ namespace LegacyGraphicsCompatibility
 				"48 89 2C 06 FF C7 83 FF 0A 7C AF">();
 			constexpr auto destructorContext = REL::make_pattern<
 				"4C 89 34 06 FF C7 83 FF 0A 7C AF">();
+			// On SE the destructor calls Shutdown for its loop; on AE it holds its own copy of the loop.
+			const bool sharedLoop = REL::Module::IsSE();
+			const bool destructorVerified = sharedLoop ? Util::VersionedRelocation::IsCallTo(destructorAddress + 0xF, shutdownAddress) :
+			                                             REL::verify_code(destructorAddress + 0x86, destructorContext);
 			if (!REL::verify_code(setupAddress + 0x24, setupContext) ||
 				!REL::verify_code(shutdownAddress + 0x86, shutdownContext) ||
-				!REL::verify_code(destructorAddress + 0x86, destructorContext)) {
+				!destructorVerified) {
 				logger::error("Legacy FullScreenBlur stage-count opcode contexts do not match the verified 1.5.97/1.6.1170 sequences; no blur adapters installed");
 				return false;
 			}
@@ -551,7 +567,7 @@ namespace LegacyGraphicsCompatibility
 					"FullScreenBlur::Setup"),
 				MakeVFuncPatch<0x1, FullScreenBlur_Render>(
 					RE::VTABLE_ImageSpaceEffectFullScreenBlur[0],
-					REL::RelocationID(101565, 108563),
+					Util::VersionedRelocation::ResolveID(101565, 108563, 527788),
 					"FullScreenBlur::Render"),
 				MakeVFuncPatch<0x7, FullScreenBlur_UpdateParams>(
 					RE::VTABLE_ImageSpaceEffectFullScreenBlur[0],
@@ -576,10 +592,11 @@ namespace LegacyGraphicsCompatibility
 				shutdownAddress + 0x8E,
 				destructorAddress + 0x8E,
 			};
+			const std::size_t countSites = sharedLoop ? 2 : countAddresses.size();
 			std::array<bool, countAddresses.size()> countWritten{};
 			const auto restoreCounts = [&]() noexcept {
 				bool restored = true;
-				for (std::size_t i = countAddresses.size(); i-- > 0;) {
+				for (std::size_t i = countSites; i-- > 0;) {
 					if (!countWritten[i]) {
 						continue;
 					}
@@ -590,7 +607,7 @@ namespace LegacyGraphicsCompatibility
 				}
 				return restored;
 			};
-			for (std::size_t i = 0; i < countAddresses.size(); ++i) {
+			for (std::size_t i = 0; i < countSites; ++i) {
 				if (REL::safe_write(countAddresses[i], latestCount, std::array{ legacyCount })) {
 					countWritten[i] = true;
 					continue;

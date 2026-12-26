@@ -10,10 +10,12 @@ struct ExtendedHorizon;
 struct ExtendedMaterials;
 struct GrassCollision;
 struct GrassLighting;
+struct DrawcallLimitFix;
 struct GrassOptimizations;
 struct TreeInstancing;
 struct HairSpecular;
 struct HiZOcclusion;
+struct CameraLatencyFix;
 struct IBL;
 struct LightBleedFix;
 struct LightLimitFix;
@@ -22,6 +24,7 @@ struct LODBlending;
 struct InteriorSun;
 struct PhysicalSky;
 struct RealRain;
+struct ScreenSpaceGI;
 struct RadianceCascades;
 struct RadianceReflections;
 struct ScreenSpaceShadows;
@@ -37,6 +40,8 @@ struct UnifiedWater;
 struct VanillaFresnel;
 struct VolumetricLighting;
 class ViewAtmosphere;
+struct VRAMBudget;
+struct TextureStreamingFeature;
 struct WaterEffects;
 struct PerformanceOverlay;
 struct WetnessEffects;
@@ -70,18 +75,19 @@ struct NightEye;
 struct FurShells;
 struct SnowDeformation;
 struct SceneManager;
+struct ProceduralAurora;
 struct AtmosphericOptics;
 
 class State;
 class Deferred;
 struct TruePBR;
 struct DeveloperTools;
+struct GraphicsAPI;
 class RenderDoc;
 class RemoteControl;
 class Menu;
 class SceneSettingsManager;
 class TerrainHeightMap;
-class HiZPyramid;
 
 namespace SIE
 {
@@ -132,10 +138,12 @@ namespace globals
 		extern ExtendedMaterials extendedMaterials;
 		extern GrassCollision grassCollision;
 		extern GrassLighting grassLighting;
+		extern DrawcallLimitFix drawcallLimitFix;
 		extern GrassOptimizations grassOptimizations;
 		extern TreeInstancing treeInstancing;
 		extern HairSpecular hairSpecular;
 		extern HiZOcclusion hiZOcclusion;
+		extern CameraLatencyFix cameraLatencyFix;
 		extern IBL ibl;
 		extern LightBleedFix lightBleedFix;
 		extern LightLimitFix lightLimitFix;
@@ -144,6 +152,7 @@ namespace globals
 		extern InteriorSun interiorSun;
 		extern PhysicalSky physicalSky;
 		extern RealRain realRain;
+		extern ScreenSpaceGI screenSpaceGI;
 		extern RadianceCascades radianceCascades;
 		extern RadianceReflections radianceReflections;
 		extern ScreenSpaceShadows screenSpaceShadows;
@@ -161,6 +170,8 @@ namespace globals
 		extern ViewAtmosphere viewAtmosphere;
 		extern WaterCustomization waterCustomization;
 		extern EyeShading eyeShading;
+		extern VRAMBudget vramBudget;
+		extern TextureStreamingFeature textureStreaming;
 		extern WaterEffects waterEffects;
 		extern PerformanceOverlay performanceOverlay;
 		extern WetnessEffects wetnessEffects;
@@ -171,6 +182,7 @@ namespace globals
 		extern HDRDisplay hdrDisplay;
 		extern Effects11 effects11;
 		extern DeveloperTools developerTools;
+		extern GraphicsAPI graphicsAPI;
 		// Developer Tools components, not features: driven by developerTools.
 		extern RenderDoc renderDoc;
 		extern RemoteControl remoteControl;
@@ -179,6 +191,7 @@ namespace globals
 		extern ExponentialHeightFog exponentialHeightFog;
 		extern TruePBR truePBR;
 		extern PostProcessing postProcessing;
+		extern ProceduralAurora proceduralAurora;
 		extern Skin skin;
 		extern SnowCover snowCover;
 		extern SoftBody softBody;
@@ -208,8 +221,8 @@ namespace globals
 		Matrix CameraViewProj;
 		Matrix CameraViewProjUnjittered;
 		Matrix CameraPreviousViewProjUnjittered;
+		Matrix CameraProjUnjitteredInverse;  // the engine writes the inverse first
 		Matrix CameraProjUnjittered;
-		Matrix CameraProjUnjitteredInverse;
 		Matrix CameraViewInverse;
 		Matrix CameraViewProjInverse;
 		Matrix CameraProjInverse;
@@ -278,7 +291,6 @@ namespace globals
 		extern RE::UI* ui;
 		extern RE::Calendar* calendar;
 		extern RE::ImageSpaceManager* imageSpaceManager;
-		extern bool* bEnableVolumetricLighting;
 		extern std::atomic<bool> quitGame;
 
 		extern RE::BSGraphics::PixelShader** currentPixelShader;
@@ -293,13 +305,6 @@ namespace globals
 
 		extern D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer;
 		extern FrameBufferCache frameBufferCached;
-		/** @brief PerFrame as the world batches left it; frameBufferCached also sees screen-space and menu cameras. */
-		extern FrameBufferCache worldFrameBufferCached;
-		/** @brief State::frameCount when worldFrameBufferCached was captured. */
-		extern uint32_t worldFrameBufferFrame;
-
-		/** @brief This frame's world PerFrame, or frameBufferCached when no world was rendered this frame. */
-		const FrameBufferCache& GetWorldFrameBuffer();
 	}
 
 	namespace rtti
@@ -322,7 +327,6 @@ namespace globals
 	extern SIE::ShaderCache* shaderCache;
 	extern Profiler* profiler;
 	extern TerrainHeightMap* terrainHeightMap;
-	extern HiZPyramid* hiZPyramid;
 	extern SceneSettingsManager* sceneSettingsManager;
 
 	/** @brief Initializes core singletons (ShaderCache, State, Menu, Deferred). Called once at plugin load. */
@@ -338,4 +342,11 @@ namespace globals
 	 * @param a_context The D3D11 device context to hook.
 	 */
 	void InstallD3DHooks(ID3D11DeviceContext* a_context);
+	/**
+	 * @brief What the Map hook does after a successful Map (a_mapped: the caller's output): the per-frame buffer's pointer, Drawcall Limit
+	 * Fix's constant mirror and the engine-constants capture. Also called for a Map the flush latch answers itself (Engine/Flush).
+	 */
+	void OnContextMap(ID3D11Resource* a_resource, D3D11_MAP a_type, D3D11_MAPPED_SUBRESOURCE* a_mapped);
+	/** @brief What the Unmap hook does before the Unmap: the per-frame cache, the mirror and the capture. As OnContextMap. */
+	void OnContextUnmap(ID3D11Resource* a_resource);
 }

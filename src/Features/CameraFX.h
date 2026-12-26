@@ -11,6 +11,7 @@ struct CameraFX : Feature
 	virtual inline std::string GetName() override { return "Camera FX"; }
 	virtual std::string GetDisplayName() override { return T("feature.camera_fx.name", "Camera FX"); }
 	virtual inline std::string GetShortName() override { return "CameraFX"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kPostProcessing; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override

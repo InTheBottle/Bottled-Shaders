@@ -106,13 +106,6 @@ void RadianceReflections::DrawDebugSection()
 
 	ImGui::Text(T(TKEY("output_size"), "Trace resolution: %u x %u"), outputSize[0], outputSize[1]);
 	ImGui::Text("%s", ShadersReady() ? T(TKEY("shader_ok"), "Shaders: compiled") : T(TKEY("shader_missing"), "Shaders: failed to compile"));
-
-	static float debugRescale = .3f;
-	ImGui::SliderFloat(T(TKEY("view_resize"), "View Resize"), &debugRescale, 0.f, 1.f);
-	BUFFER_VIEWER_NODE(texReflection, debugRescale)
-	BUFFER_VIEWER_NODE(texHistory[current ^ 1], debugRescale)
-	BUFFER_VIEWER_NODE(texPacked, debugRescale)
-	BUFFER_VIEWER_NODE(texRadiance, debugRescale)
 }
 
 void RadianceReflections::SetupResources()
@@ -321,8 +314,8 @@ void RadianceReflections::Draw()
 
 	// Dynamic resolution: the engine draws into the top-left of its targets.
 	const float2 fullSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
-	const float2 fullDyn = Util::ConvertToDynamic(fullSize, true);
-	const float2 halfDyn = Util::ConvertToDynamic(float2{ (float)outputSize[0], (float)outputSize[1] }, true);
+	const float2 fullDyn = Util::RenderSize();
+	const float2 halfDyn = float2{ (float)outputSize[0], (float)outputSize[1] } * (fullDyn / fullSize);
 	const uint workW = std::max(1u, (uint)halfDyn.x);
 	const uint workH = std::max(1u, (uint)halfDyn.y);
 

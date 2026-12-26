@@ -32,11 +32,20 @@ namespace WaterEffects
 		float2 causticsUV = (worldPosition.xy + FrameBuffer::CameraPosAdjust.xy) * (0.005 * SharedData::waterCustomizationSettings.CausticsTiling);
 		float dispersionAmount = 0.025 * shoreFactorCaustics * saturate(causticsDistToWater / 256.0) * SharedData::waterCustomizationSettings.CausticsDispersion;
 		float2 dispersionOffset = float2(0.6, 0.8) * dispersionAmount;
+#if defined(CAUSTICS_POSITION_DDX)
+		// A stage without implicit derivatives defines CAUSTICS_POSITION_DDX and _DDY: the world position's xy derivatives, scaled by the mip bias.
+		const float causticsDensity = 0.005 * SharedData::waterCustomizationSettings.CausticsTiling;
+		float2 causticsUVDdx = CAUSTICS_POSITION_DDX * causticsDensity;
+		float2 causticsUVDdy = CAUSTICS_POSITION_DDY * causticsDensity;
+		float2 dispersionDdx = 0.0.xx;
+		float2 dispersionDdy = 0.0.xx;
+#else
 		const float mipBiasScale = exp2(SharedData::MipBias);
 		float2 causticsUVDdx = ddx(causticsUV) * mipBiasScale;
 		float2 causticsUVDdy = ddy(causticsUV) * mipBiasScale;
 		float2 dispersionDdx = float2(0.6, 0.8) * ddx(dispersionAmount) * mipBiasScale;
 		float2 dispersionDdy = float2(0.6, 0.8) * ddy(dispersionAmount) * mipBiasScale;
+#endif
 
 		if (shoreFactorCaustics > 0.0 && SharedData::waterCustomizationSettings.CausticsStrength > 0.0) {
 			float causticsFade = 1.0 - saturate(causticsDistToWater / 1024.0);
@@ -46,11 +55,10 @@ namespace WaterEffects
 			float2 causticsUV2 = PanCausticsUV(causticsUV, 1.0 * 0.2, -0.5);
 
 			const float3 causticsHigh =
-				(causticsFade > 0.0)
-					? (min(SampleCausticsDispersion(causticsUV1, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy),
-						   SampleCausticsDispersion(causticsUV2, dispersionOffset, causticsUVDdx * -0.5, causticsUVDdy * -0.5, dispersionDdx, dispersionDdy)) *
-						  4.0)
-					: 1.0.xxx;
+				(causticsFade > 0.0) ? (min(SampleCausticsDispersion(causticsUV1, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy),
+											SampleCausticsDispersion(causticsUV2, dispersionOffset, causticsUVDdx * -0.5, causticsUVDdy * -0.5, dispersionDdx, dispersionDdy)) *
+										   4.0) :
+									   1.0.xxx;
 
 			causticsUV *= 0.5;
 			dispersionOffset *= 0.5;
@@ -63,11 +71,10 @@ namespace WaterEffects
 			causticsUV2 = PanCausticsUV(causticsUV, 1.0 * 0.1, -0.5);
 
 			const float3 causticsLow =
-				(causticsFade < 1.0)
-					? (min(SampleCausticsDispersion(causticsUV1, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy),
-						   SampleCausticsDispersion(causticsUV2, dispersionOffset, causticsUVDdx * -0.5, causticsUVDdy * -0.5, dispersionDdx, dispersionDdy)) *
-						  4.0)
-					: 1.0.xxx;
+				(causticsFade < 1.0) ? (min(SampleCausticsDispersion(causticsUV1, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy),
+											SampleCausticsDispersion(causticsUV2, dispersionOffset, causticsUVDdx * -0.5, causticsUVDdy * -0.5, dispersionDdx, dispersionDdy)) *
+										   4.0) :
+									   1.0.xxx;
 
 			const float3 caustics = lerp(causticsLow, causticsHigh, causticsFade);
 			result = max(0.0, lerp(1.0.xxx, caustics, shoreFactorCaustics * SharedData::waterCustomizationSettings.CausticsStrength));

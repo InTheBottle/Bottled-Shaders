@@ -3,8 +3,22 @@
 #include <DirectXTex.h>
 #include <pystring/pystring.h>
 
+#include "Features/TerrainShadows.h"
+#include "Features/TerrainShadows/ORGTerrainShadows.h"
 #include "Globals.h"
+#include "Snapshot/Publication.h"
 #include "Util.h"
+
+namespace
+{
+	/** @brief The frame's land worldspace editor ID, empty for none. Valid while the adopted snapshot is. */
+	const std::string& FrameLandWorldspace()
+	{
+		static const std::string none;
+		const auto* frame = Snapshot::CurrentBlock<TerrainShadows::Block>();
+		return frame ? frame->landWorldspace : none;
+	}
+}
 
 void TerrainHeightMap::ParseHeightmapPath(std::filesystem::path p, bool xlodgen_style)
 {
@@ -99,32 +113,18 @@ void TerrainHeightMap::Discover()
 
 bool TerrainHeightMap::IsReady() const
 {
-	if (auto tes = RE::TES::GetSingleton())
-		if (auto worldspace = Util::GetLandDataWorldspace(tes->GetRuntimeData2().worldSpace))
-			return cachedHeightmap && cachedHeightmap->worldspace == worldspace->GetFormEditorID();
-	return false;
+	const auto& worldspace = FrameLandWorldspace();
+	return !worldspace.empty() && cachedHeightmap && cachedHeightmap->worldspace == worldspace;
 }
 
 void TerrainHeightMap::LoadForCurrentWorldspace()
 {
-	auto tes = globals::game::tes;
-	if (!tes)
-		return;
-
-	auto worldspace = Util::GetLandDataWorldspace(tes->GetRuntimeData2().worldSpace);
-
-	if (!worldspace) {
+	const std::string& worldspace_name = FrameLandWorldspace();
+	if (worldspace_name.empty()) {
 		lastWorldspace.clear();
-		if (texHeightMap && ++framesWithoutWorld >= kReleaseFrames) {
-			texHeightMap = nullptr;
-			cachedHeightmap = nullptr;
-			++loadGeneration;
-		}
 		return;
 	}
-	framesWithoutWorld = 0;
 
-	std::string worldspace_name = worldspace->GetFormEditorID();
 	const bool enteredWorldspace = worldspace_name != lastWorldspace;
 	lastWorldspace = worldspace_name;
 
@@ -134,8 +134,6 @@ void TerrainHeightMap::LoadForCurrentWorldspace()
 
 	if (cachedHeightmap && cachedHeightmap->worldspace == worldspace_name)
 		return;
-
-	auto device = globals::d3d::device;
 
 	logger::debug("Loading height map...");
 	{
@@ -159,37 +157,16 @@ void TerrainHeightMap::LoadForCurrentWorldspace()
 			return;
 		}
 
-		try {
-			const auto& metadata = image.GetMetadata();
-			UINT formatSupport = 0;
-			DX::ThrowIfFailed(device->CheckFormatSupport(metadata.format, &formatSupport));
-			constexpr UINT requiredSupport = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
-			if (metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1 ||
-				(formatSupport & requiredSupport) != requiredSupport) {
-				logger::error("Unsupported height map {}: expected a sampleable single-slice 2D texture", target_heightmap.filename);
-				return;
-			}
-
-			winrt::com_ptr<ID3D11Resource> resource;
-			DX::ThrowIfFailed(CreateTexture(device, image.GetImages(), image.GetImageCount(), metadata, resource.put()));
-			auto texture = std::make_unique<Texture2D>(resource.as<ID3D11Texture2D>().detach(), "TerrainHeightMap::HeightMap");
-
-			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-				.Format = texture->desc.Format,
-				.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-				.Texture2D = {
-					.MostDetailedMip = 0,
-					.MipLevels = 1 }
-			};
-			texture->CreateSRV(srvDesc);
-
-			texHeightMap = std::move(texture);
-			cachedHeightmap = &target_heightmap;
-			target_heightmap.loadFailed = false;
-		} catch (const DX::com_exception& e) {
-			logger::error("{}", e.what());
+		const auto& metadata = image.GetMetadata();
+		const auto* mip0 = image.GetImage(0, 0, 0);
+		if (!mip0 || !ORGTerrainShadows::Get().SetHeightmap(*mip0)) {
+			logger::error("Height map {} could not be taken", target_heightmap.filename);
 			return;
 		}
+		width = static_cast<uint32_t>(metadata.width);
+		height = static_cast<uint32_t>(metadata.height);
+		cachedHeightmap = &target_heightmap;
+		target_heightmap.loadFailed = false;
 	}
 
 	++loadGeneration;
@@ -211,7 +188,7 @@ float2 TerrainHeightMap::GetOffset() const
 
 	// Texel centres lie on terrain vertices anchored at the south-west corner.
 	const auto scale = GetScale();
-	const float2 halfTexel = texHeightMap ? float2{ 0.5f / texHeightMap->desc.Width, -0.5f / texHeightMap->desc.Height } : float2{};
+	const float2 halfTexel = width && height ? float2{ 0.5f / width, -0.5f / height } : float2{};
 	return float2{ -cachedHeightmap->pos0.x * scale.x, -cachedHeightmap->pos0.y * scale.y } + halfTexel;
 }
 

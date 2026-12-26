@@ -1,3 +1,7 @@
+// Dual-target (Common/OrgResources.hlsli). The flare shaders share one push block: these lists, and planning.cs.hlsl's.
+#include "PostProcessing/PhysicalLensFlare/resources.hlsli"
+ORG_PUSH_BLOCK(PHYSICAL_LENS_OPTICS_RESOURCES(ORG_HANDLE) PHYSICAL_LENS_EXPOSURE_RESOURCES(ORG_HANDLE) PHYSICAL_LENS_FLARE_RESOURCES(ORG_HANDLE)
+		PHYSICAL_LENS_FLARE_PUPIL_RESOURCES(ORG_HANDLE) PHYSICAL_LENS_PLANNING_RESOURCES(ORG_HANDLE))
 #include "PostProcessing/PhysicalLensFlare/optics.hlsli"
 #ifdef PHYSICAL_LENS_AREA_LAYERS
 #	include "PostProcessing/PhysicalLensFlare/area.hlsli"
@@ -7,23 +11,9 @@
 // Tile-local moments and a weighted central-moment merge avoid catastrophic
 // cancellation for tiny emitters near the edge of a 4K frame.
 #include "PostProcessing/PhysicalLensFlare/exposure.hlsli"
-Texture2D<float4> Scene : register(t0);
-StructuredBuffer<Source> Sources : register(t1);
-RWStructuredBuffer<Source> Candidates : register(u0);
-RWStructuredBuffer<Source> Selected : register(u1);
-// Before selection: lit count, regional mean, two component roots.
+// RegionData, before selection: lit count, regional mean, two component roots.
 // After selection: threshold, regional mean, selected base/excess source + 1.
-RWStructuredBuffer<float4> RegionData : register(u4);
-RWStructuredBuffer<float4> OutRays : register(u1);
-RWStructuredBuffer<Bundle> OutBundles : register(u4);
-RWStructuredBuffer<Job> OutJobs : register(u2);
-RWByteAddressBuffer Arguments : register(u3);
-StructuredBuffer<Job> Jobs : register(t3);
-#ifdef PHYSICAL_LENS_COMPACT_BEAMS
-RWStructuredBuffer<uint> OutRasterQuads : register(u5);
-RWByteAddressBuffer RasterArguments : register(u3);
-groupshared uint RasterFirst, RasterCount, RasterQuadStart;
-#endif
+PHYSICAL_LENS_FLARE_RESOURCES(ORG_RESOURCE)
 groupshared float PathScores[1024];
 groupshared uint PathOrder[1024];
 groupshared uint JobBase;
@@ -34,9 +24,7 @@ groupshared float PilotWeights[49];
 groupshared float4 PilotGeometry[49];
 groupshared float4 BeamStatistics[64];
 groupshared float2 PupilPDF[8];
-StructuredBuffer<float2> PupilCoordinates : register(t4);
-RWStructuredBuffer<float2> OutPupilCoordinates : register(u4);
-StructuredBuffer<float4> TracedRays : register(t0);
+PHYSICAL_LENS_FLARE_PUPIL_RESOURCES(ORG_RESOURCE)
 float2 PupilQuantile(float2 q);
 groupshared float3 Colors[64];
 groupshared float3 Moments[64];
@@ -782,18 +770,5 @@ float2 PupilQuantile(float2 q)
 		float areaWeight = smoothstep(.25, 1, (sourceCovariance.x + sourceCovariance.y) / max(opticalVariance, .25));
 		bundle.Covariance = float4(covariance, max(areaWeight, saturate((5 - sqrt(max(covariance.x, covariance.y))) * .5)));
 		OutBundles[group.y * 3 + group.z] = bundle;
-#ifdef PHYSICAL_LENS_COMPACT_BEAMS
-		bool visible = job.Weight > 0 && bundle.CenterFlux.z > 0 && bundle.CenterFlux.w > 0;
-		bool hasPoint = bundle.Covariance.w > 0;
-		RasterQuadStart = hasPoint ? 0 : 1;
-		RasterCount = visible ? uint(hasPoint) + (bundle.Covariance.w < 1 ? 2 * (grid - 1) * (grid - 1) : 0) : 0;
-		RasterArguments.InterlockedAdd(group.z * 20 + 4, RasterCount, RasterFirst);
-#endif
 	}
-#ifdef PHYSICAL_LENS_COMPACT_BEAMS
-	GroupMemoryBarrierWithGroupSync();
-	uint bandStart = group.z * (1 + 2 * (Grid - 1) * (Grid - 1)) * PathsPerSource;
-	for (uint q = lane; q < RasterCount; q += 64)
-		OutRasterQuads[bandStart + RasterFirst + q] = (group.y << 14) | (RasterQuadStart + q);
-#endif
 }

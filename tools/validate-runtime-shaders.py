@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Compile every shader the plugin builds at runtime through Util::CompileShader or the standalone queue.
+"""Compile every shader the plugin builds at runtime through Util::CompileShader.
 
 A runtime compile failure only disables its feature and logs an error, so this runs the same compiles offline:
-each shader with no global defines, with REVERSE_Z, and with REVERSE_Z plus Linear Lighting (and ACEScg), the
+each shader with no global defines, with Linear Lighting, and with Linear Lighting plus ACEScg, the
 global defines Util::CompileShader can add (LinearLighting::GetCommonShaderDefines).
 Variants whose defines C++ builds dynamically come from .github/configs/runtime-shader-variants.json.
 A shader that C++ names but no job compiles (a path built from a constant, a lazy wrapper) is reported
@@ -29,9 +29,8 @@ VARIANTS_FILE = ROOT / ".github/configs/runtime-shader-variants.json"
 STAGE_DEFINES = {"ps": "PSHADER", "vs": "VSHADER", "hs": "HULLSHADER", "ds": "DOMAINSHADER", "cs": "COMPUTESHADER"}
 GLOBAL_VARIANTS = {
     "base": [],
-    "reverse-z": ["REVERSE_Z"],
-    "reverse-z+ll": ["REVERSE_Z", "ENABLE_LL", "CS_GAME_GAMMA=1.6"],
-    "reverse-z+ll+acescg": ["REVERSE_Z", "ENABLE_LL", "CS_GAME_GAMMA=1.6", "ENABLE_ACESCG"],
+    "ll": ["ENABLE_LL", "CS_GAME_GAMMA=1.6"],
+    "ll+acescg": ["ENABLE_LL", "CS_GAME_GAMMA=1.6", "ENABLE_ACESCG"],
 }
 SUFFIX_PROFILES = [
     (".cs.hlsl", "cs_5_0"), ("CS.hlsl", "cs_5_0"),
@@ -44,18 +43,6 @@ CALL_RE = re.compile(
     r'CompileShader\(\s*L"Data\\\\Shaders\\\\([^"]+)"\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|[A-Za-z_][\w.()]*)\s*,\s*"(\w+)"(?:\s*,\s*"(\w+)")?'
 )
 PAIR_RE = re.compile(r'\{\s*(?:"(\w+)"|[^{},]*\?\s*"(\w+)"\s*:\s*"(\w+)")\s*,\s*(?:nullptr|"([^"]*)")\s*\}')
-# PostProcessFeature::Compile{Compute,Raster}ShadersAsync descriptor lists (std::vector or std::array): each
-# `{ &program, "file.hlsl", { defines }, "Entry" }` entry is one job, its stage taken from the list's element
-# type or the entry's own `XShaderCompileInfo{...}` type, and its directory from the queue call.
-QUEUE_LIST_RE = re.compile(
-    r"std::(?:vector<(Compute|Vertex|Pixel)ShaderCompileInfo>|array(?:<[^>]*>)?)\s+(\w+)\s*=?\s*\{(.*?)\}\s*;", re.S
-)
-QUEUE_ENTRY_RE = re.compile(
-    r'(?:(Compute|Vertex|Pixel)ShaderCompileInfo\s*)?'
-    r'\{\s*&[^,{}]+,\s*"([^"]+\.hlsl)"\s*(?:,\s*(\{(?:\s*\{[^{}]*\}(?:\s*,)?)*\s*\}))?\s*(?:,\s*"(\w+)")?\s*\}'
-)
-QUEUE_CALL_RE = re.compile(r'Compile(Compute|Raster)ShadersAsync\(\s*L"Data\\\\Shaders\\\\([^"]+)"\s*,([^;]*)\);')
-QUEUE_PROFILES = {"Compute": "cs_5_0", "Vertex": "vs_5_0", "Pixel": "ps_5_0"}
 CS_ENTRY_RE = re.compile(r'\[numthreads[^\]]*\]\s*(?:\[[^\]]*\]\s*)*void\s+(\w+)\s*\(')
 PS_ENTRY_RE = re.compile(r'^\s*[\w:]+\s+(\w+)\s*\([^)]*\)\s*:\s*SV_TARGET', re.I | re.M)
 
@@ -93,28 +80,6 @@ def parse_literal_defines(text):
     return sets
 
 
-def collect_queued(text, calls):
-    """Adds the jobs of every PostProcessFeature queue call whose descriptor lists have literal initializers.
-
-    Lists filled at runtime (push_back loops) have no initializer; build_jobs still suffix-scans queued
-    files so their entries are compiled too.
-    """
-    lists = {name: (kind, body) for kind, name, body in QUEUE_LIST_RE.findall(text)}
-    for _, directory, args in QUEUE_CALL_RE.findall(text):
-        directory = directory.replace("\\\\", "/")
-        for arg in (a.strip() for a in args.split(",")):
-            if arg not in lists:
-                continue
-            list_kind, body = lists[arg]
-            for entry_kind, filename, defines, entry in QUEUE_ENTRY_RE.findall(body):
-                kind = entry_kind or list_kind
-                if not kind:
-                    continue
-                literal = parse_literal_defines(defines) if defines else [[]]
-                for d in literal:
-                    calls.setdefault((f"{directory}/{filename}", QUEUE_PROFILES[kind], entry or "main"), set()).add(tuple(d))
-
-
 def source_texts():
     """Yields the text of every C++ source and header under src/."""
     for path in (ROOT / "src").rglob("*"):
@@ -123,16 +88,15 @@ def source_texts():
 
 
 def collect_calls():
-    """Returns (direct, queued): Util::CompileShader jobs and PostProcessFeature queue jobs."""
-    calls, queued = {}, {}
+    """Returns the Util::CompileShader jobs: define sets by (shader, profile, entry)."""
+    calls = {}
     for text in source_texts():
         for m in CALL_RE.finditer(text):
             shader, defines, profile, entry = m.group(1).replace("\\\\", "/"), m.group(2), m.group(3), m.group(4) or "main"
             literal = parse_literal_defines(defines) if defines.startswith("{") else [[]]
             for d in literal:
                 calls.setdefault((shader, profile, entry), set()).add(tuple(d))
-        collect_queued(text, queued)
-    return calls, queued
+    return calls
 
 
 def discover_entries(source, profile):
@@ -147,14 +111,9 @@ def discover_entries(source, profile):
 
 def build_jobs(shader_dir, config):
     variants, skip = config.get("variants", {}), config.get("skip", {})
-    jobs = {}
-    direct, queued = collect_calls()
-    for found in (direct, queued):
-        for key, define_sets in found.items():
-            jobs.setdefault(key, set()).update(define_sets)
-    # A direct call names every entry the file is compiled with. A queued file can also be compiled from
-    # runtime-filled lists the parser cannot read, so it is still suffix-scanned for further entries.
-    covered = {shader.lower() for shader, _, _ in direct}
+    jobs = collect_calls()
+    # A call names every entry the file is compiled with, so only the other files are scanned for entries.
+    covered = {shader.lower() for shader, _, _ in jobs}
     scanned = set()
     for path in shader_dir.rglob("*.hlsl"):
         rel = path.relative_to(shader_dir).as_posix()

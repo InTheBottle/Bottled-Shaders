@@ -9,6 +9,7 @@ struct CapsuleShadows : Feature
 	virtual inline std::string GetName() override { return "Capsule Shadows"; }
 	virtual std::string GetDisplayName() override { return T("feature.capsule_shadows.name", "Capsule Shadows"); }
 	virtual inline std::string GetShortName() override { return "CapsuleShadows"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kShadows; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override

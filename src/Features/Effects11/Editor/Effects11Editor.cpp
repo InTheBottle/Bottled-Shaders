@@ -11,6 +11,7 @@
 #include "Features/CSEditor.h"
 #include "Features/Effects11.h"
 #include "Features/Effects11/EffectManager.h"
+#include "Features/Effects11/ORG/ORGFxRuntime.h"
 #include "Features/Effects11/Overlays/PresetOverlays.h"
 #include "Features/Effects11/PresetManager.h"
 #include "Features/Effects11/SettingManager.h"
@@ -269,7 +270,7 @@ namespace
 	{
 		return globals::state->GetTonemapOwner() == State::TonemapOwner::kEffects11 &&
 		       globals::features::postProcessing.loaded &&
-		       globals::features::postProcessing.WantsTonemapOwnership();
+		       globals::features::postProcessing.WantsTonemapOwnership(false);
 	}
 
 	/** Shader file whose "Enable..." switch lives in the EFFECT section, if any. */
@@ -288,12 +289,6 @@ namespace
 			return &effectManager.enbDepthOfField;
 		if (a_setting.key == "EnablePostPassShader")
 			return &effectManager.enbEffectPostPass;
-		if (a_setting.key == "EnablePrepass")
-			return &effectManager.enbEffectPrePass;
-		if (a_setting.key == "EnableSunGlare")
-			return &effectManager.enbSunSprite;
-		if (a_setting.key == "EnableUnderwaterShader")
-			return &effectManager.enbUnderwater;
 		return nullptr;
 	}
 
@@ -316,9 +311,6 @@ namespace
 			{ &effectManager.enbAdaptation, ids.useAdaptation, T("feature.effects11.editor.file_adaptation", "Adaptation") },
 			{ &effectManager.enbDepthOfField, ids.useDepthOfField, T("feature.effects11.editor.file_depthoffield", "Depth of Field") },
 			{ &effectManager.enbEffectPostPass, ids.usePostPass, T("feature.effects11.editor.file_postpass", "Post Pass") },
-			{ &effectManager.enbEffectPrePass, ids.usePrepass, T("feature.effects11.editor.file_prepass", "Prepass") },
-			{ &effectManager.enbSunSprite, ids.useSunGlare, T("feature.effects11.editor.file_sunsprite", "Sun Sprite") },
-			{ &effectManager.enbUnderwater, ids.useUnderwater, T("feature.effects11.editor.file_underwater", "Underwater") },
 		};
 	}
 
@@ -723,6 +715,19 @@ void Effects11Editor::DrawStatus()
 			T("feature.effects11.open_presets_tooltip", "Load and switch Effects 11 presets on the Presets page."));
 	}
 
+	// Files the render graph cannot run (encrypted, or code it cannot translate).
+	if (const auto skips = ORGFxRuntime::Get().GraphSkips(); !skips.empty()) {
+		row(T(TKEY("status_graph"), "Render graph"));
+		const auto text = I18n::GetSingleton()->Format(TKEY("status_graph_skipped"), { { "count", std::to_string(skips.size()) } }, "{count} file(s) do not run");
+		Util::Text::Warning("%s", text.c_str());
+		std::string tip = T(TKEY("status_graph_skipped_tip"),
+			"The preset runs without these files. Encrypted files, geometry shaders and unordered access views are not supported. "
+			"Without enbeffect.fx the preset does not run, and the game's own tonemap draws.");
+		for (const auto& [file, reason] : skips)
+			tip += std::format("\n\n{}: {}", file, reason);
+		Util::AddTooltip(tip.c_str());
+	}
+
 	// Time of day
 	row(T(TKEY("status_time"), "Time"));
 	{
@@ -969,7 +974,7 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 	const auto& realRain = globals::features::realRain;
 	const bool usable = a_category != "RAIN" || (realRain.loaded && realRain.GetRaindropSRV());
 	if (!usable) {
-		const std::string reason = realRain.loaded ? realRain.defaultRaindrops.status : T(TKEY("real_rain_disabled"), "Real Rain is disabled");
+		const std::string reason = realRain.loaded ? realRain.UnavailableReason() : T(TKEY("real_rain_disabled"), "Real Rain is disabled");
 		const auto unavailable = I18n::GetSingleton()->Format(TKEY("rain_unavailable"), { { "reason", reason } }, "Rain is unavailable: {reason}");
 		Util::Text::WrappedWarning("%s", unavailable.c_str());
 	} else if (a_category == "RAIN" && !realRain.presetRaindrops.status.empty()) {
@@ -1289,7 +1294,7 @@ void Effects11Editor::DrawColorTimeOfDayRow(const Setting& a_setting, const char
 		constexpr ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_NoTooltip |
 		                                      ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_NoOptions;
 		if (ImGui::ColorEdit3("##c", rgb, flags)) {
-			value.values[period] = { rgb[0], rgb[1], rgb[2] };
+			value.values[period] = float3{ rgb[0], rgb[1], rgb[2] };
 			changed = true;
 		}
 
@@ -1333,7 +1338,7 @@ void Effects11Editor::DrawColorTimeOfDayRow(const Setting& a_setting, const char
 			if (ImGui::MenuItem(T(TKEY("paste"), "Paste"), nullptr, false, Effects11UI::Clipboard::HasColor())) {
 				float paste[3];
 				Effects11UI::Clipboard::GetColor(paste);
-				value.values[period] = { paste[0], paste[1], paste[2] };
+				value.values[period] = float3{ paste[0], paste[1], paste[2] };
 				changed = true;
 			}
 			ImGui::EndPopup();

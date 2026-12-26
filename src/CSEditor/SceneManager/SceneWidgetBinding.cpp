@@ -1,5 +1,6 @@
 #include "SceneWidgetBinding.h"
 #include "Menu/SettingReveal.h"
+#include "Snapshot/EngineReads.h"
 
 #include <algorithm>
 #include <cassert>
@@ -27,6 +28,7 @@
 #include "SceneWidgetInterceptor.h"
 #include "State.h"
 #include "Utils/Game.h"
+#include "Utils/Setting.h"
 #include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "cs_editor."
@@ -219,7 +221,7 @@ namespace
 
 		switch (a_page.type) {
 		case SceneContextType::Location:
-			if (const auto* sky = globals::game::sky; sky && sky->currentWeather)
+			if (const auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky); sky && sky->currentWeather)
 				lower.push_back(WithActiveSet({ .type = SceneContextType::Weather,
 					.weatherId = sky->currentWeather->GetFormID() }));
 			[[fallthrough]];
@@ -343,7 +345,7 @@ namespace
 		case SceneContextType::TimeOfDay:
 			if (interior)
 				return upper;
-			if (const auto* sky = globals::game::sky; sky && sky->currentWeather)
+			if (const auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky); sky && sky->currentWeather)
 				upper.push_back(WithActiveSet({ .type = SceneContextType::Weather,
 					.weatherId = sky->currentWeather->GetFormID() }));
 			break;
@@ -1510,6 +1512,9 @@ void SceneWidgetBinding::Guard::SetTombstoned(bool a_tombstoned)
 
 bool SceneWidgetBinding::Guard::Finish(bool a_changed)
 {
+	// The widget and this guard write the bound address directly, which Setting::Set never sees.
+	// A setting bound there raises its event once its bytes differ from the ones last raised.
+	const SKSE::stl::scope_exit raiseSettingWrite([this]() noexcept { CS::SettingRegistry::RaiseAt(value.data); });
 	if (mixedFlagPushed) {
 		ImGui::PopItemFlag();
 		mixedFlagPushed = false;

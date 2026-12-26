@@ -16,6 +16,7 @@ struct ReverseZ : Feature
 {
 	virtual inline std::string GetName() override { return "Reverse Z-Buffer"; }
 	virtual inline std::string GetShortName() override { return "ReverseZ"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetShaderDefineName() override { return "REVERSE_Z"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kDisplay; }
 	virtual bool IsCore() const override { return true; }

@@ -1,6 +1,27 @@
+#if defined(CS_ORG_BINDLESS)
+// The ORG build (Features/VolumetricLighting/ORGVolumetricLighting): the textures and samplers from the heap, FrameBuffer and
+// SharedData from the shared constants, PerGeometry (the engine's values, and the depth repartition's exponent) from the port's
+// latch. The repartition texture is computed (Common/VolumetricLightingRepartition.hlsli).
+#	define ORG_SHARED_CONSTANTS
+#	include "Common/OrgResources.hlsli"
+#	include "Common/VolumetricLightingRepartition.hlsli"
+
+struct VolumetricLightingApplyConstants
+{
+	float4 IntensityTemporal;  // g_IntensityX_TemporalY
+	float4 Repartition;        // x: the repartition's exponent
+};
+
+#	define VL_APPLY_RESOURCES(X)                                  		X(SHARED, ConstantBuffer, Shared, 0)                       		X(SRV, Texture2D<float4>, DepthTex, 0)                     		X(SRV, Texture2D<float4>, PreviousFrameTex, 1)             		X(SRV, Texture3D<float4>, VLTex, 2)                        		X(SRV, Texture2D<float4>, NoiseGradSamplerTex, 4)          		X(SRV, Texture2D<float4>, MotionVectorsTex, 5)             		X(SRV, Texture2D<float4>, PreviousDepthTex, 6)             		X(SAMPLER, SamplerState, DepthSampler, 0)                  		X(SAMPLER, SamplerState, PreviousFrameSampler, 1)          		X(SAMPLER, SamplerState, VLSampler, 2)                     		X(SAMPLER, SamplerState, NoiseGradSamplerSampler, 4)       		X(SAMPLER, SamplerState, MotionVectorsSampler, 5)          		X(SAMPLER, SamplerState, PreviousDepthSampler, 6)          		X(LATCH, VolumetricLightingApplyConstants, PerGeometry, 2)
+ORG_PUSH_BLOCK(VL_APPLY_RESOURCES(ORG_HANDLE))
+VL_APPLY_RESOURCES(ORG_RESOURCE)
+
+static float4 g_IntensityX_TemporalY = PerGeometry.IntensityTemporal;
+#	define VL_REPARTITION(U) VolumetricLightingRepartition::Sample(U, PerGeometry.Repartition.x)
+#endif
+
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
-#include "Common/InteriorVolumetricSlices.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
@@ -12,6 +33,7 @@ struct PS_OUTPUT
 };
 
 #if defined(PSHADER)
+#	if !defined(CS_ORG_BINDLESS)
 SamplerState DepthSampler : register(s0);
 SamplerState PreviousFrameSampler : register(s1);
 SamplerState VLSampler : register(s2);
@@ -33,33 +55,27 @@ cbuffer PerGeometry : register(b2)
 	float4 g_IntensityX_TemporalY : packoffset(c0);
 };
 
+#		define VL_REPARTITION(U) RepartitionTex.SampleLevel(RepartitionSampler, U, 0).x
+#	endif
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
 	static const float kVLThresholdBias = 1.0 / 128.0;
 
-	float2 screenPosition = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(input.TexCoord);
-	float nativeDepth = DepthTex.Sample(DepthSampler, screenPosition).x;
-	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
-
-	float repartition;
-	// Mirrors VolumetricLighting::GetOrCreateGenerateCS: Interior Sun cells have their own volume.
-	[branch] if (SharedData::InInterior && SharedData::HasDirectionalShadows)
-	{
-		float3 dimensions;
-		VLTex.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-		repartition = InteriorVolumetricSlices::Coordinate(SharedData::GetScreenDepth(nativeDepth), dimensions.z);
-	}
-	else
-	{
-#	if defined(REVERSE_Z)
-		// The game's depth tables are built for a near plane of 15, whatever the camera uses
-		float tableDepth = saturate(1 - (1 - depth) * max(15.0 / SharedData::CameraData.y, 1));
-#	else
-		float tableDepth = depth;
+#	if defined(CS_ORG_BINDLESS)
+	// The engine's draw covers only the dynamic-resolution part of the target, over which TexCoord runs from 0 to 1. The pass
+	// draws the whole target, so TexCoord is the pixel over that part's size. In native mode the target is the render size and
+	// the ratios are 1, so that is the whole target.
+	input.TexCoord = input.Position.xy / (SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
+	if (any(input.TexCoord >= 1.0))
+		discard;
 #	endif
-		repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, tableDepth, 0).x, 0, 0.9999);
-	}
+
+	float2 screenPosition = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(input.TexCoord);
+	float depth = FrameBuffer::ToStandardDepth(DepthTex.Sample(DepthSampler, screenPosition).x);
+
+	float repartition = clamp(VL_REPARTITION(depth), 0, 0.9999);
 	float vl = g_IntensityX_TemporalY.x * VLTex.SampleLevel(VLSampler, float3(input.TexCoord, repartition), 0).x;
 
 	const bool dither = !SharedData::enbSettings.Enable || !SharedData::enbSettings.GameVolumetricRaysDisableDithering;

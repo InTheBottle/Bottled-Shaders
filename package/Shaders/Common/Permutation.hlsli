@@ -1,6 +1,8 @@
 #ifndef __PERMUTATION_DEPENDENCY_HLSL__
 #define __PERMUTATION_DEPENDENCY_HLSL__
 
+#include "Common/NamespacedCBuffer.hlsli"
+
 namespace Permutation
 {
 
@@ -73,6 +75,7 @@ namespace Permutation
 
 	namespace ExtraFlags
 	{
+		// Bits 0 to 16 hold the scene renderer's flags. Keep in sync with State::ExtraShaderDescriptors (State.h).
 		static const uint InWorld = (1 << 0);
 		static const uint InReflection = (1 << 1);
 		static const uint IsBeastRace = (1 << 2);
@@ -80,40 +83,40 @@ namespace Permutation
 		static const uint IsSun = (1 << 4);
 		static const uint SuppressExternalEmittance = (1 << 5);
 		static const uint AdditiveLighting = (1 << 6);
-		// Eyes, lashes and brows.
-		static const uint IsEye = (1 << 7);
-		static const uint NoSnow = (1 << 8);
-		static const uint NoFoliageTint = (1 << 9);
-		static const uint WaterFlowmapAtlas = (1 << 10);
+		static const uint IsEye = (1 << 7);  // Eyes, lashes and brows.
+		static const uint SourceAlphaBlend = (1 << 8);
+		static const uint NoSkyScattering = (1 << 9);
+		static const uint IsAurora = (1 << 10);
 		static const uint IsMoon = (1 << 11);
-		static const uint NoSkyScattering = (1 << 12);
-		// Allocated downward from bit 31; keep in sync with State::ExtraShaderDescriptors (State.h).
-		// Geometry of a humanoid (ActorTypeNPC) actor; see NeuralRenderingCategories::Equipment.
-		static const uint IsHumanoidActor = (1u << 31);
-		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
-		static const uint IsHair = (1u << 30);
+		static const uint ProjectedTextureIsSRGB = (1 << 12);
+		static const uint GrassPBR = (1 << 13);
+		static const uint IsSecunda = (1 << 14);
+		static const uint WaterFlowmapAtlas = (1 << 15);
+		static const uint HairNormalFlow = (1 << 16);
+
+		static const uint NoSnow = (1 << 17);
+		static const uint NoFoliageTint = (1 << 18);
+		static const uint SnowRooftop = (1 << 19);
+		static const uint IsStarField = (1 << 19);  // Shares bit 19 with SnowRooftop (Sky.hlsl only).
+		static const uint SnowLODTree = (1 << 20);
+		static const uint IsGalaxyLayer = (1 << 20);  // Shares bit 20 with SnowLODTree (Sky.hlsl only).
+		static const uint NightEyeEyeshine = (1 << 21);
+		static const uint NightEyeMask = (1 << 22);
+		static const uint NightEyeActor = (1 << 23);
+		static const uint NightEyeEnemy = (1 << 24);
+		static const uint NightEyeAlly = (1 << 25);
+		static const uint PlacedEffect = (1 << 26);
+		static const uint PlacedFire = (1 << 27);  // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
 		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 27 high), set by
 		// NeuralRendering::SetupGeometryCategory. Bit 27 is shared with PlacedFire: the group
 		// is read only in Lighting.hlsl, PlacedFire only in Effect.hlsl.
 		static const uint NeuralObjectGroupLow = (1u << 28);
 		static const uint NeuralObjectGroupHigh = (1u << 27);
-		static const uint SnowRooftop = (1 << 13);
-		static const uint SnowLODTree = (1 << 14);
-		static const uint SourceAlphaBlend = (1 << 15);
-		static const uint NightEyeEyeshine = (1 << 16);
-		static const uint NightEyeMask = (1 << 17);
-		static const uint NightEyeActor = (1 << 18);
-		static const uint NightEyeEnemy = (1 << 19);
-		static const uint NightEyeAlly = (1 << 20);
-		static const uint ProjectedTextureIsSRGB = (1 << 21);
-		static const uint GrassPBR = (1 << 22);
-		static const uint IsSecunda = (1 << 23);
-		static const uint IsStarField = (1 << 24);
-		static const uint IsGalaxyLayer = (1 << 25);
-		static const uint PlacedEffect = (1 << 26);
-		static const uint PlacedFire = (1 << 27);  // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
-		static const uint HairNormalFlow = (1 << 25);  // Shares bit 25 with IsGalaxyLayer (Lighting.hlsl only).
 		static const uint SnowInactive = (1u << 29);
+		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
+		static const uint IsHair = (1u << 30);
+		// Geometry of a humanoid (ActorTypeNPC) actor; see NeuralRenderingCategories::Equipment.
+		static const uint IsHumanoidActor = (1u << 31);
 	}
 
 	namespace ExtraFeatureFlags
@@ -129,28 +132,66 @@ namespace Permutation
 		static const int TerrainNoBlend = (1 << 11);  // the mesh opts out of Terrain Blending
 	}
 
-	cbuffer PerShader : register(b4)
+#if defined(ORG_LATCHED_PERMUTATION)
+	// An engine draw family's ORG build (Lighting.hlsl): the block is the draw's, latched with it. ORG_LATCHED_PERMUTATION names the
+	// latch, which the shader declares before it includes this.
+	static uint VertexShaderDescriptor = ORG_LATCHED_PERMUTATION.Descriptors.x;
+	static uint PixelShaderDescriptor = ORG_LATCHED_PERMUTATION.Descriptors.y;
+	static uint ExtraShaderDescriptor = ORG_LATCHED_PERMUTATION.Descriptors.z;
+	static uint ExtraFeatureDescriptor = ORG_LATCHED_PERMUTATION.Descriptors.w;
+	static float EffectRadius = ORG_LATCHED_PERMUTATION.EffectRadius;
+	static uint BaseTextureIsWorking = ORG_LATCHED_PERMUTATION.BaseTextureIsWorking;
+	static uint RenderToUI = ORG_LATCHED_PERMUTATION.RenderToUI;
+	static float GrassCanopyHeight = 0;
+	// The latch carries no window glow, whose scale is 1.
+	static float MaterialEmissiveMultiplier = 1;
+#elif defined(DCLF_PULLED_ROWS)
+	// Drawcall Limit Fix's pulled Lighting stages (DCLF_PULLED_ROWS): the block is the draw's pipeline row's, which a plain draw
+	// cannot bind per draw, so the stage's main assigns these from the row (Lighting.hlsl, DCLFPermutationStatics) before
+	// anything reads them.
+	static uint VertexShaderDescriptor;
+	static uint PixelShaderDescriptor;
+	static uint ExtraShaderDescriptor;
+	static uint ExtraFeatureDescriptor;
+	static float EffectRadius;
+	// Zero for every pulled draw: a world material (not a render-target texture, LinearLighting's SetupGeometry), not the UI.
+	static uint BaseTextureIsWorking;
+	static uint RenderToUI;
+	// The pipeline row carries no window glow, whose scale is 1.
+	static float MaterialEmissiveMultiplier = 1;
+#else
+	ORG_SHARED_CBUFFER(PerShader, Permutation, 4)
 	{
-		uint VertexShaderDescriptor;
-		uint PixelShaderDescriptor;
-		uint ExtraShaderDescriptor;
-		uint ExtraFeatureDescriptor;
+		uint NSCB(Permutation, VertexShaderDescriptor);
+		uint NSCB(Permutation, PixelShaderDescriptor);
+		uint NSCB(Permutation, ExtraShaderDescriptor);
+		uint NSCB(Permutation, ExtraFeatureDescriptor);
 
-		float EffectRadius;
-		uint BaseTextureIsWorking;
-		uint RenderToUI;
-		float GrassCanopyHeight;  // Model-space height of the grass mesh being drawn
+		float NSCB(Permutation, EffectRadius);
+		uint NSCB(Permutation, BaseTextureIsWorking);
+		uint NSCB(Permutation, RenderToUI);
+		float NSCB(Permutation, GrassCanopyHeight);  // Model-space height of the grass mesh being drawn
 
-		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
-		// slices per component (ExtendedMaterials::HeightPyramidSlice).
-		uint4 HeightPyramidSlices;
-
-		float MaterialEmissiveMultiplier;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
-		float DecalDepthOffset;            // The game's depth offset for this decal, 0 for everything else
-		float DecalDepthLimit;             // Furthest world distance it may move the decal, times the near plane distance
-		float PerShaderPadding;
+		float NSCB(Permutation, MaterialEmissiveMultiplier);  // Interior Sun window glow scale for this lighting draw, 1 otherwise
+		float NSCB(Permutation, DecalDepthOffset);            // The game's depth offset for this decal, 0 for everything else
+		float NSCB(Permutation, DecalDepthLimit);             // Furthest world distance it may move the decal, times the near plane distance
+		float NSCB(Permutation, PerShaderPadding);
 	};
+	ORG_SHARED_VIEW(Permutation)
+	ORG_SHARED_ALIAS(Permutation, Permutation, uint, VertexShaderDescriptor)
+	ORG_SHARED_ALIAS(Permutation, Permutation, uint, PixelShaderDescriptor)
+	ORG_SHARED_ALIAS(Permutation, Permutation, uint, ExtraShaderDescriptor)
+	ORG_SHARED_ALIAS(Permutation, Permutation, uint, ExtraFeatureDescriptor)
+	ORG_SHARED_ALIAS(Permutation, Permutation, float, EffectRadius)
+	ORG_SHARED_ALIAS(Permutation, Permutation, uint, BaseTextureIsWorking)
+	ORG_SHARED_ALIAS(Permutation, Permutation, uint, RenderToUI)
+	ORG_SHARED_ALIAS(Permutation, Permutation, float, GrassCanopyHeight)
+	ORG_SHARED_ALIAS(Permutation, Permutation, float, MaterialEmissiveMultiplier)
+	ORG_SHARED_ALIAS(Permutation, Permutation, float, DecalDepthOffset)
+	ORG_SHARED_ALIAS(Permutation, Permutation, float, DecalDepthLimit)
+#endif  // DCLF_PULLED_ROWS
 
+#if defined(REVERSE_Z)
 	/** @brief Moves a decal towards the camera by the game's depth offset. That offset grows with distance squared, so it is capped to a world distance: far decals would show through objects in front of them. Expects reversed clip space, leaves other draws untouched. */
 	float4 OffsetDecalDepth(float4 clipPosition)
 	{
@@ -158,6 +199,7 @@ namespace Permutation
 		clipPosition.z = DecalDepthOffset > 0.0 ? clipPosition.z + offset : clipPosition.z;
 		return clipPosition;
 	}
+#endif
 }
 
 // Scene encoding depends on the draw permutation, so it lives here.

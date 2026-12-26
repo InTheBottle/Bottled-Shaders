@@ -1,0 +1,114 @@
+#pragma once
+
+#include "EnginePorts/ImageSpace/Core.h"
+#include "EnginePorts/ImageSpace/MenuSteps.h"
+#include "EnginePorts/ImageSpace/NativeSteps.h"
+#include "EnginePorts/ImageSpace/StartSteps.h"
+#include "EnginePorts/ImageSpace/Steps.h"
+#include "EnginePorts/ImageSpace/WorldSteps.h"
+#include "RenderGraph/Frame/Variables.h"
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace RenderGraph::Engine::ImageSpace
+{
+	/** @brief The engine blend states the steps use. The engine fills its blend table after Setup. */
+	inline constexpr std::array<std::uint32_t, 5> kShapeBlends{ PackBlend(0, 0, 2, 0), PackBlend(5, 0, 2, 0), PackBlend(1, 0, 2, 0), PackBlend(0, 0, 1, 0),
+		PackBlend(0, 0, 5, 0) };
+
+	/** @brief The water's part of the shape, which the water update sees: the displacement pair, the flow map and the heightmap bound. */
+	void WaterShapeNow(Frame::Vars::ImageSpaceShape& a_shape);
+
+	/**
+	* @brief Render owner. Writes the engine's ImageSpace shape as the EngineImageSpace variable, at an event: Setup, each Begin until
+	* the engine has made its manager, the first sight of an effect object (EffectOf), and a hook that sees its part of the shape
+	* change (the HDR effect, RenderSSAO, the water update). A change registers the step clients again at the next revision.
+	*/
+	void RaiseShape(std::string_view a_writer);
+
+	/** @brief Whether the snapshot's frame has TAA's water form on, which the console can change at any time. */
+	bool TaaWaterNow();
+
+	/** @brief Whether the snapshot's frame has the SAO on (ImageSpaceShape::sao). Frames draw it once a revision with it is adopted (SaoDraws). */
+	bool SaoWanted();
+
+	/** @brief The shape the hooks last raised. */
+	Frame::Vars::ImageSpaceShape RaisedShape();
+
+	/** @brief Setup. The kept textures and every step client, declared on their variables. A missing engine target is fatal. */
+	void DeclareSteps();
+
+	/** @brief An ImageSpace draw with no CS pass. Fatal in development builds, logged once in release. Draws nothing. */
+	void NoPassDraw(const RE::BSImagespaceShader* a_shader, bool a_compute, std::string_view a_why);
+
+	/** @brief Stages the current effect's draw, from the armed step's rows, as the step of the scope it is in. A draw in none is an error. */
+	void TakeDraw();
+
+	/** @brief TakeDraw for a dispatch. */
+	void TakeDispatch(std::array<std::uint32_t, 3> a_groups);
+
+	std::string_view Ineligible(const void* a_geometry, bool a_geometryEffect);
+
+	/**
+	 * @brief This Render sets neither target nor viewport and applies no manager rectangle. Null geometry means the +0x48 quad. An
+	 * effect that draws its own geometry (the underwater mask over each water shape) takes any.
+	 */
+	std::string_view IneligibleExplicit(const void* a_geometry, bool a_geometryEffect);
+
+	std::string_view IneligibleDispatch();
+
+	/** @brief Passes are ordered by their place in the scope, and the batch runs at its end at the latest. Nested scopes join the outer one. */
+	void EnterScope(ScopeKind a_scope);
+
+	void LeaveScope();
+
+	/** @brief Runs a_call with a_shader's effect as the current one. A reason in a_ineligible refuses its step. */
+	template <class Call>
+	void WithEffect(const RE::BSImagespaceShader* a_shader, bool a_compute, std::string_view a_ineligible, Call&& a_call)
+	{
+		auto& state = IS();
+		const auto index = EffectOf(a_shader);
+		EffectScope scope{ .shader = a_shader, .effect = index >= 0 ? static_cast<std::size_t>(index) : 0, .compute = a_compute };
+		if (index >= 0 && kEffects[scope.effect].compute == a_compute) {
+			scope.covered = true;
+			scope.refusal = a_ineligible;
+		}
+		const auto previous = state.current;
+		state.current = scope;
+		a_call();
+		state.current = previous;
+	}
+
+	/** @brief Runs a_call in the enclosing scope, or in one of its own outside every scope. */
+	template <class Call>
+	void InScope(const RE::BSImagespaceShader* a_shader, Call&& a_call)
+	{
+		auto& state = IS();
+		if (state.scopeDepth > 0) {
+			a_call();
+			return;
+		}
+		const auto index = EffectOf(a_shader);
+		const auto id = index >= 0 ? kEffects[static_cast<std::size_t>(index)].id : Effects::ISCopy;
+		const bool flowCopy = index >= 0 && id == Effects::ISCopySubRegionCS && FlowCopyBound();
+		EnterScope(flowCopy ? ScopeKind::FlowMap : ScopeKind::Effect);
+		const FlowCopyGuard flow(flowCopy);
+		a_call();
+		LeaveScope();
+	}
+
+	/**
+	* @brief The current effect's Render as a CS step: its rows from the param, or from the buffer an explicit Render's caller bound,
+	* with no engine state applied. An effect that cannot be built is an error naming it and draws nothing.
+	*/
+	void RenderStep(const RE::BSImagespaceShader* a_shader, const void* a_param, const void* a_geometry, bool a_explicit = false);
+
+	/**
+	* @brief The current effect's DispatchComputeShader (AE 0x1414f8be0: PreRender, the compute shader's Dispatch, PostRender) as a CS
+	* step. The effect wrote its CS b0 rows before the call, and Renderer::DispatchCSShader (AE 0x140e49cb0) only applies state, binds
+	* that buffer and dispatches, so the step is staged from the buffer with neither.
+	*/
+	void DispatchStep(RE::BSImagespaceShader* a_shader, std::array<std::uint32_t, 3> a_groups);
+}

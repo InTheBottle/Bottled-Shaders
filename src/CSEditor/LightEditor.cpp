@@ -3,26 +3,178 @@
 #include "../I18n/I18n.h"
 #include "../Menu.h"
 #include "../Utils/FileSystem.h"
+#include "../Utils/GameThread.h"
 #include "../Utils/UI.h"
 #include "Browser/BrowserWidgets.h"
 #include "EditorWindow.h"
 #include "IconsTabler.h"
-#include "LightPlacerText.h"
 #include "RE/B/BSLight.h"
 #include "RE/B/BSShadowLight.h"
 #include "RE/E/ExtraEmittanceSource.h"
 #include "RE/T/TESRegion.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Holders.h"
+#include "Snapshot/Retire.h"
 #include "WeatherUtils.h"
 #include "imgui_internal.h"
+#include "LightPlacerText.h"
 
 #define I18N_KEY_PREFIX "feature.light_editor."
 
+#include <ORGModuleServices/Async/PublishedValue.h>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <regex>
 #include <sstream>
+
+namespace
+{
+	/** @brief One light of the scene, with what the editor's list shows of it as the game thread read it. */
+	struct SceneLight
+	{
+		RE::NiPointer<RE::BSLight> light;    // holder: LightEditor.SceneLights
+		RE::NiLight* niLight = nullptr;      // the light's own, alive with it
+		const void* owner = nullptr;         // the reference it belongs to: a key, never followed
+		RE::ObjectRefHandle ownerHandle;     // the same reference, to follow
+		bool ownerHasBase = false;           // the owner has a base object: the three below are of it
+		RE::FormID ownerId = 0;
+		std::string ownerBaseEditorId;
+		bool ownerIsLight = false;           // the base object is a light form
+		RE::TESObjectLIGH* form = nullptr;   // the light form it was made from
+		std::string name;                    // the NiLight's
+		float fade = 0.0f;
+		bool hasPosition = false;
+		RE::NiPoint3 position;
+	};
+
+	/** @brief The scene's active lights, then its active shadow lights, as the game thread copied them. The references keep them alive. */
+	struct SceneLights
+	{
+		std::vector<SceneLight> lights;
+
+		SceneLights() = default;
+		SceneLights(const SceneLights&) = delete;
+		SceneLights& operator=(const SceneLights&) = delete;
+		~SceneLights()
+		{
+			// The menu's thread may drop the last reference to a light the scene let go of. Its destructor belongs on the game thread.
+			for (auto& entry : lights) {
+				RE::NiPointer<RE::NiRefObject> reference(std::move(entry.light));
+				// Most lights are still in the scene, so this is seldom the last reference.
+				if (!Snapshot::Retire::ReleaseUnlessLast(reference))
+					Snapshot::Retire::Gather(std::move(reference));
+			}
+		}
+	};
+
+	/** @brief The editor's list of scene lights. The engine's arrays grow and move on the game thread, beside the menu's frame. */
+	struct SceneLightList
+	{
+		org::async::PublishedValue<const SceneLights> newest;
+		std::atomic<bool> wanted{ false };  // the editor is open
+		std::atomic<bool> queued{ false };  // a copy is on its way
+	};
+
+	SceneLightList& SceneLightsKept()
+	{
+		// Never destroyed: a release at process exit would come after the retire queue's own end.
+		static auto& list = *new SceneLightList;
+		return list;
+	}
+
+	[[maybe_unused]] const bool g_sceneLightHolder = Snapshot::Holders::Register({ .name = "LightEditor.SceneLights", .bound = Snapshot::Holders::Bound::Process,
+		.side = Snapshot::Holders::Side::Any,
+		.count = [] {
+			const auto kept = SceneLightsKept().newest.Read();
+			return Snapshot::Holders::Count{ .items = kept ? kept->lights.size() : 0 };
+		},
+		.limit = "the scene's active lights, while the editor is open", .varies = "the lights near the player", .holds = "a reference to an active light" });
+
+	/** @brief Game thread: adds a_light with its values, unless it has no NiLight or its reference is disabled. */
+	void CopySceneLight(RE::BSLight* a_light, std::vector<SceneLight>& a_out)
+	{
+		auto* niLight = a_light ? a_light->light.get() : nullptr;
+		if (!niLight)
+			return;
+		auto* owner = niLight->GetUserData();
+		if (owner && owner->IsDisabled())
+			return;
+
+		SceneLight entry;
+		entry.light.reset(a_light);
+		entry.niLight = niLight;
+		entry.name = niLight->name.c_str() ? niLight->name.c_str() : "";
+		const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
+		if (owner) {
+			entry.owner = owner;
+			entry.ownerHandle = RE::ObjectRefHandle(owner);
+			if (auto* base = owner->GetObjectReference()) {
+				entry.ownerHasBase = true;
+				entry.ownerId = owner->GetFormID();
+				entry.ownerBaseEditorId = clib_util::editorID::get_editorID(base);
+				if (base->GetFormType() == RE::FormType::Light)
+					entry.form = base->As<RE::TESObjectLIGH>();
+				entry.ownerIsLight = entry.form != nullptr;
+			}
+		}
+		if (runtimeData) {
+			entry.fade = runtimeData->fade;
+			if (!entry.form && runtimeData->lighFormId != 0)
+				if (auto* form = RE::TESForm::LookupByID(runtimeData->lighFormId))
+					entry.form = form->As<RE::TESObjectLIGH>();
+		}
+		if (entry.ownerIsLight) {
+			entry.position = owner->GetPosition();
+			entry.hasPosition = true;
+		} else if (niLight->parent) {
+			entry.position = niLight->parent->world.translate;
+			entry.hasPosition = true;
+		}
+		a_out.push_back(std::move(entry));
+	}
+
+	/** @brief Game thread: copies the scene's light arrays. */
+	void CopySceneLights()
+	{
+		auto& kept = SceneLightsKept();
+		auto copy = std::make_shared<SceneLights>();
+		const auto* state = CS_ENGINE_READ(ShaderManagerState, CapturePoint, globals::game::smState);
+		if (auto* sceneNode = state ? state->shadowSceneNode[0] : nullptr) {
+			const auto& runtime = sceneNode->GetRuntimeData();
+			copy->lights.reserve(runtime.activeLights.size() + runtime.activeShadowLights.size());
+			for (const auto& light : runtime.activeLights)
+				CopySceneLight(light.get(), copy->lights);
+			for (const auto& light : runtime.activeShadowLights)
+				CopySceneLight(light.get(), copy->lights);
+		}
+		kept.queued.store(false);
+		kept.newest.Publish(std::move(copy));
+		// The editor may have closed since.
+		if (!kept.wanted.load())
+			kept.newest.Publish(nullptr);
+	}
+
+	/** @brief Menu thread, each editor frame: the newest copy, null before the first, with another one asked for. */
+	std::shared_ptr<const SceneLights> TakeSceneLights()
+	{
+		auto& kept = SceneLightsKept();
+		kept.wanted.store(true);
+		if (const auto* tasks = SKSE::GetTaskInterface(); tasks && !kept.queued.exchange(true))
+			tasks->AddTask(&CopySceneLights);
+		return kept.newest.Load();
+	}
+}
+
+void LightEditor::ReleaseSceneLights()
+{
+	auto& kept = SceneLightsKept();
+	kept.wanted.store(false);
+	kept.newest.Publish(nullptr);
+}
 
 std::vector<std::pair<std::string, RE::TESObjectLIGH*>> LightEditor::s_lighFormList;
 std::vector<std::pair<std::string, RE::TESForm*>> LightEditor::s_emittanceFormList;
@@ -74,34 +226,32 @@ static RE::BSShadowLight* AsShadowLight(RE::BSLight* light)
 	return (light && light->IsShadowLight()) ? static_cast<RE::BSShadowLight*>(light) : nullptr;
 }
 
-/** @brief Schedules a console command on the task thread, optionally against a selected reference. */
+/** @brief Schedules a console command on the game thread, optionally against a selected reference. */
 static void ScheduleConsoleCommand(std::string cmd, RE::TESObjectREFR* refr = nullptr)
 {
-	if (auto* taskInterface = SKSE::GetTaskInterface()) {
-		taskInterface->AddTask([cmd = std::move(cmd), refr]() {
-			// Console::SetSelectedRef needs a live Console (UI open only), so write the selected-ref global
-			// directly (RELOCATION_ID = Console::GetSelectedRefHandle); refr is passed as thisObj for handlers.
-			static REL::Relocation<RE::ObjectRefHandle*> selectedRef{
-				RELOCATION_ID(519394, AE_CHECK(SKSE::RUNTIME_SSE_1_6_1130, 405935, 504099))
-			};
+	GameThread::Write(GameWrite::kLightConsoleScript, [cmd = std::move(cmd), refr]() {
+		// Console::SetSelectedRef needs a live Console (UI open only), so write the selected-ref global
+		// directly (RELOCATION_ID = Console::GetSelectedRefHandle); refr is passed as thisObj for handlers.
+		static REL::Relocation<RE::ObjectRefHandle*> selectedRef{
+			RELOCATION_ID(519394, AE_CHECK(SKSE::RUNTIME_SSE_1_6_1130, 405935, 504099))
+		};
 
-			RE::ObjectRefHandle prevHandle;
-			if (refr) {
-				prevHandle = *selectedRef;
-				*selectedRef = RE::ObjectRefHandle(refr);
-			}
+		RE::ObjectRefHandle prevHandle;
+		if (refr) {
+			prevHandle = *selectedRef;
+			*selectedRef = RE::ObjectRefHandle(refr);
+		}
 
-			const auto factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
-			if (auto* script = factory ? static_cast<RE::Script*>(factory->Create()) : nullptr) {
-				script->SetCommand(cmd);
-				script->CompileAndRun(refr);
-				delete script;
-			}
+		const auto factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
+		if (auto* script = factory ? static_cast<RE::Script*>(factory->Create()) : nullptr) {
+			script->SetCommand(cmd);
+			script->CompileAndRun(refr);
+			delete script;
+		}
 
-			if (refr)
-				*selectedRef = prevHandle;
-		});
-	}
+		if (refr)
+			*selectedRef = prevHandle;
+	});
 }
 
 // Light Placer's JSON parser rejects nulls (e.g. a stray "whiteList": null), so strip every null
@@ -242,7 +392,7 @@ void LightEditor::EnsureEmittanceFormListBuilt()
 {
 	if (!s_emittanceFormList.empty())
 		return;
-	auto* dh = RE::TESDataHandler::GetSingleton();
+	auto* dh = CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton());
 	if (!dh)
 		return;
 	auto containsCaseInsensitive = [](const std::string& str, std::string_view needle) {
@@ -360,7 +510,7 @@ RE::FormID LightEditor::ResolveFormEntry(const std::string& entry)
 	} catch (...) {
 		return 0;
 	}
-	auto* dh = RE::TESDataHandler::GetSingleton();
+	auto* dh = CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton());
 	auto* form = dh ? dh->LookupForm(relativeID, entry.substr(tildePos + 1)) : nullptr;
 	return form ? form->GetFormID() : 0;
 }
@@ -390,7 +540,7 @@ void LightEditor::EnsureLighFormListBuilt()
 {
 	if (!s_lighFormList.empty())
 		return;
-	if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+	if (auto* dh = CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton())) {
 		for (auto* form : dh->GetFormArray<RE::TESObjectLIGH>()) {
 			if (!form || form->formID == 0)
 				continue;
@@ -629,7 +779,7 @@ void LightEditor::DrawLightTable(const ImVec2& size)
 				ImGui::SetScrollY(0.0f);
 			}
 
-			const auto* player = RE::PlayerCharacter::GetSingleton();
+			const auto* player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
 			const RE::NiPoint3 playerPos = player ? player->GetPosition() : RE::NiPoint3{};
 			ImGuiListClipper clipper;
 			clipper.Begin(static_cast<int>(visible.size()), rowHeight);
@@ -1931,46 +2081,29 @@ void LightEditor::GatherLights()
 		return;
 	}
 
+	const auto sceneLights = TakeSceneLights();
+	// The first copy comes with the next game update. Until then the selection stays as it is.
+	if (!sceneLights)
+		return;
+
 	bool foundSelected = false;
 
-	auto addLight = [&](const RE::NiPointer<RE::BSLight>& light) {
-		const auto bsLight = light.get();
-		if (!bsLight)
-			return;
-
-		const auto niLight = bsLight->light.get();
-		if (!niLight)
-			return;
-
+	auto addLight = [&](const SceneLight& light) {
 		LightInfo info;
-		RE::TESObjectLIGH* ligh = nullptr;
-
-		const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
-		const auto refr = niLight->GetUserData();
-		if (refr) {
-			if (refr->IsDisabled())
-				return;
-			if (auto* objRef = refr->GetObjectReference()) {
-				if (objRef->GetFormType() == RE::FormType::Light)
-					ligh = objRef->As<RE::TESObjectLIGH>();
-				info.id = refr->GetFormID();
-				info.name = clib_util::editorID::get_editorID(objRef);
-				info.index = lightsAttached[refr]++;
-			}
+		auto* const niLight = light.niLight;
+		auto* const ligh = light.form;
+		if (light.ownerHasBase) {
+			info.id = light.ownerId;
+			info.name = light.ownerBaseEditorId;
+			info.index = lightsAttached[light.owner]++;
 		}
 
-		info.isRef = ligh != nullptr;
-
-		if (!info.isRef && runtimeData->lighFormId != 0) {
-			if (auto* lighForm = RE::TESForm::LookupByID(runtimeData->lighFormId))
-				ligh = lighForm->As<RE::TESObjectLIGH>();
-		}
+		info.isRef = light.ownerIsLight;
 
 		info.isSpotlight = ligh && ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow);
 		const bool isShadow = ligh && HasShadowFlags(ligh->data.flags.underlying());
 		info.isShadow = isShadow;
-		const char* niName = niLight->name.c_str();
-		info.isLP = niName && std::string_view(niName).starts_with("LP_Light[");
+		info.isLP = light.name.starts_with("LP_Light[");
 
 		totalLightCount++;
 		if (isShadow)
@@ -1980,7 +2113,7 @@ void LightEditor::GatherLights()
 			return;
 		}
 
-		info.isAttached = !info.isRef && refr != nullptr;
+		info.isAttached = !info.isRef && light.owner != nullptr;
 		// Spotlights are always grouped under "Other" (their falloff isn't editable here).
 		info.isOther = (!info.isRef && !info.isAttached) || (info.isSpotlight);
 
@@ -1991,23 +2124,18 @@ void LightEditor::GatherLights()
 		if (!(isRefMatch || isAttachedMatch || isOtherMatch))
 			return;
 
-		if (info.isRef) {
-			info.position = refr->GetPosition();
-			info.hasPosition = true;
-		} else if (niLight->parent) {
-			info.position = niLight->parent->world.translate;
-			info.hasPosition = true;
-		}
+		info.position = light.position;
+		info.hasPosition = light.hasPosition;
 		if (info.isOther) {
 			info.ptr = reinterpret_cast<void*>(niLight);
 			if (info.name.empty())
-				info.name = niLight->name.c_str();
+				info.name = light.name;
 			info.index = 0;
 		}
 
 		// Match a queued re-selection by stable identity so it survives reloadlp's index changes.
 		if (pendingAutoSelect && info.isAttached && info.id == pendingSelectRefrId) {
-			const auto parsedName = ParseLPLightName(niLight->name.c_str());
+			const auto parsedName = ParseLPLightName(light.name);
 			if (parsedName.isLPLight && parsedName.configPath == pendingSelectConfigPath && parsedName.lightEDID == pendingSelectLighEdid) {
 				selected = info;
 				pendingAutoSelect = false;
@@ -2021,35 +2149,26 @@ void LightEditor::GatherLights()
 		// Capture the NiLight for hover-flash on the first frame this light is hovered.
 		if (comboHoveredLight.id != 0 && info == comboHoveredLight && !hoverFlashNiLight) {
 			hoverFlashNiLight.reset(niLight);
-			const auto* rd = LLFCommon::RuntimeLightDataExt::Get(niLight);
-			hoverFlashOriginalFade = (rd && rd->fade > 0.f) ? rd->fade : 1.f;
+			hoverFlashOriginalFade = light.fade > 0.f ? light.fade : 1.f;
 		}
 
 		if (!info.isSelected)
 			return;
+		// The reference may have left the game since the copy.
+		const auto owner = light.ownerHandle.get();
+		if (light.owner && !owner)
+			return;
 		selected = info;
 		foundSelected = true;
-		UpdateSelectedLight(refr, ligh, niLight, bsLight);
+		UpdateSelectedLight(owner.get(), ligh, niLight, light.light.get());
 	};
 
 	lights.clear();
 	lightsAttached.clear();
 	totalLightCount = 0;
 	activeShadowLightCount = 0;
-	const auto smState = globals::game::smState;
-	const auto shadowSceneNode = smState->shadowSceneNode[0];
-
-	const auto& activeLights = shadowSceneNode->GetRuntimeData().activeLights;
-
-	for (auto& light : activeLights) {
+	for (const auto& light : sceneLights->lights)
 		addLight(light);
-	}
-
-	const auto& activeShadowLights = shadowSceneNode->GetRuntimeData().activeShadowLights;
-
-	for (auto& light : activeShadowLights) {
-		addLight(light);
-	}
 
 	if (!foundSelected) {
 		RestoreOriginal();
@@ -2071,24 +2190,18 @@ void LightEditor::GatherAttachedBulbs(RE::TESObjectREFR* refr)
 	if (!refr)
 		return;
 
-	const auto smState = globals::game::smState;
-	const auto shadowSceneNode = smState->shadowSceneNode[0];
-	std::unordered_map<RE::TESObjectREFR*, uint32_t> running;
+	const auto sceneLights = TakeSceneLights();
+	if (!sceneLights)
+		return;
+	uint32_t running = 0;
 
-	auto collect = [&](const RE::NiPointer<RE::BSLight>& light) {
-		auto* bsLight = light.get();
-		if (!bsLight)
-			return;
-		auto* niLight = bsLight->light.get();
-		if (!niLight)
-			return;
-		auto* owner = niLight->GetUserData();
-		if (owner != refr)
+	auto collect = [&](const SceneLight& light) {
+		if (light.owner != refr)
 			return;
 		// Count every light owned by this ref (not just LP bulbs) so the index matches the main Lights
 		// combo, which increments per owner over all its lights.
-		const uint32_t ownerIndex = running[owner]++;
-		const auto parsed = ParseLPLightName(niLight->name.c_str());
+		const uint32_t ownerIndex = running++;
+		const auto parsed = ParseLPLightName(light.name);
 		if (!parsed.isLPLight)
 			return;
 		AttachedBulb bulb;
@@ -2099,9 +2212,7 @@ void LightEditor::GatherAttachedBulbs(RE::TESObjectREFR* refr)
 		attachedBulbs.push_back(std::move(bulb));
 	};
 
-	for (auto& light : shadowSceneNode->GetRuntimeData().activeLights)
-		collect(light);
-	for (auto& light : shadowSceneNode->GetRuntimeData().activeShadowLights)
+	for (const auto& light : sceneLights->lights)
 		collect(light);
 }
 
@@ -2186,7 +2297,9 @@ void LightEditor::ResetOverrides()
 void LightEditor::ApplyShadowDepthBias()
 {
 	if (auto* shadowLight = AsShadowLight(activeBsLight.get()))
-		shadowLight->GetRuntimeData().shadowBiasScale = shadowDepthBias;
+		GameThread::Write(GameWrite::kLightShadowBias, [light = RE::NiPointer<RE::BSLight>(shadowLight), bias = shadowDepthBias] {
+			static_cast<RE::BSShadowLight*>(light.get())->GetRuntimeData().shadowBiasScale = bias;
+		});
 }
 
 void LightEditor::UpdateSelectedLight(RE::TESObjectREFR* refr, RE::TESObjectLIGH* ligh, RE::NiLight* niLight, RE::BSLight* bsLight)
@@ -2275,7 +2388,10 @@ void LightEditor::UpdateSelectedLight(RE::TESObjectREFR* refr, RE::TESObjectLIGH
 	if (selected.isRef) {
 		const auto currentPos = refr->GetPosition();
 		if (currentPos != current.pos) {
-			refr->SetPosition(current.pos);
+			GameThread::Write(GameWrite::kLightMoveReference, [handle = RE::ObjectRefHandle(refr), pos = current.pos] {
+				if (auto ref = handle.get())
+					ref->SetPosition(pos);
+			});
 			waitFrames = 1;
 		}
 		displayInfo.pos = current.pos;
@@ -2283,9 +2399,11 @@ void LightEditor::UpdateSelectedLight(RE::TESObjectREFR* refr, RE::TESObjectLIGH
 		if (niLight->parent) {
 			const auto currentPos = niLight->parent->local.translate;
 			if (currentPos != current.pos) {
-				niLight->parent->local.translate = current.pos;
-				RE::NiUpdateData updateData;
-				niLight->parent->Update(updateData);
+				GameThread::Write(GameWrite::kLightMoveLight, [parent = RE::NiPointer<RE::NiNode>(niLight->parent), pos = current.pos] {
+					parent->local.translate = pos;
+					RE::NiUpdateData updateData;
+					parent->Update(updateData);
+				});
 				waitFrames = 1;
 			}
 			displayInfo.pos = current.pos;
@@ -2297,7 +2415,7 @@ void LightEditor::UpdateSelectedLight(RE::TESObjectREFR* refr, RE::TESObjectLIGH
 	// Only non-LP lights apply TES-flag edits (mutating the base LIGH form + rebuilding the ref); LP flags
 	// go via JSON/reloadlp. Running this for LP lights would mutate the shared form and vanish the mesh.
 	if (!selected.isOther && !lpInfo.isLPLight && refr && tesFlags && current.tesFlags.underlying() != tesFlags->underlying()) {
-		*tesFlags = static_cast<RE::TES_LIGHT_FLAGS>(current.tesFlags.underlying());
+		GameThread::Write(GameWrite::kLightBaseFlags, [tesFlags, flags = static_cast<RE::TES_LIGHT_FLAGS>(current.tesFlags.underlying())] { *tesFlags = flags; });
 		RequestRefRefresh(refr);
 	}
 
@@ -2365,7 +2483,7 @@ void LightEditor::RestoreOriginal()
 		return;
 
 	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(activeNiLight.get());
-	*runtimeData = original.data;
+	*runtimeData = original.data;  // CS's own per-light data, read by Light Limit Fix
 	// original.data is raw for LP bulbs (see RefreshLPJsonState); re-bake the owner-ref scale that Light Placer
 	// applies, symmetric with ApplyOverrides, so deselecting restores the live scaled state rather than the raw one.
 	const float scale = GetLPRefScale();
@@ -2374,22 +2492,29 @@ void LightEditor::RestoreOriginal()
 	runtimeData->radius = original.data.radius * scale;
 
 	if (activeIsRef && activeRefr) {
-		activeRefr->SetPosition(original.pos);
+		GameThread::Write(GameWrite::kLightPutReferenceBack, [handle = RE::ObjectRefHandle(activeRefr), pos = original.pos] {
+			if (auto ref = handle.get())
+				ref->SetPosition(pos);
+		});
 	} else if (activeNiLight->parent) {
-		activeNiLight->parent->local.translate = original.pos;
-		RE::NiUpdateData updateData;
-		activeNiLight->parent->Update(updateData);
+		GameThread::Write(GameWrite::kLightPutLightBack, [parent = RE::NiPointer<RE::NiNode>(activeNiLight->parent), pos = original.pos] {
+			parent->local.translate = pos;
+			RE::NiUpdateData updateData;
+			parent->Update(updateData);
+		});
 	}
 
 	// Mirror the non-LP gate in UpdateSelectedLight: only non-LP lights ever mutated the base form's
 	// flags, so only they need the revert + rebuild here.
 	if (!lpInfo.isLPLight && activeLigh && activeRefr && current.tesFlags.underlying() != original.tesFlags.underlying()) {
-		activeLigh->data.flags = static_cast<RE::TES_LIGHT_FLAGS>(original.tesFlags.underlying());
+		GameThread::Write(GameWrite::kLightRestoreBaseFlags, [ligh = activeLigh, flags = static_cast<RE::TES_LIGHT_FLAGS>(original.tesFlags.underlying())] { ligh->data.flags = flags; });
 		RequestRefRefresh(activeRefr);
 	}
 
 	if (auto* shadowLight = AsShadowLight(activeBsLight.get()))
-		shadowLight->GetRuntimeData().shadowBiasScale = originalShadowDepthBias;
+		GameThread::Write(GameWrite::kLightRestoreShadowBias, [light = RE::NiPointer<RE::BSLight>(shadowLight), bias = originalShadowDepthBias] {
+			static_cast<RE::BSShadowLight*>(light.get())->GetRuntimeData().shadowBiasScale = bias;
+		});
 
 	activeNiLight.reset();
 	activeBsLight.reset();
@@ -2405,11 +2530,15 @@ void LightEditor::RequestRefRefresh(RE::TESObjectREFR* refr)
 	if (!refr)
 		return;
 	// Flush a still-pending refresh on a different reference so it doesn't stay disabled.
-	if (pendingRefreshFrames > 0) {
-		if (auto prev = pendingRefreshRefr.get(); prev && prev.get() != refr)
-			prev->Enable(false);
-	}
-	refr->Disable();
+	if (pendingRefreshFrames > 0 && pendingRefreshRefr.get().get() != refr)
+		GameThread::Write(GameWrite::kLightEnableReference, [handle = pendingRefreshRefr] {
+			if (auto prev = handle.get())
+				prev->Enable(false);
+		});
+	GameThread::Write(GameWrite::kLightDisableReference, [handle = RE::ObjectRefHandle(refr)] {
+		if (auto ref = handle.get())
+			ref->Disable();
+	});
 	pendingRefreshRefr = RE::ObjectRefHandle(refr);
 	pendingRefreshFrames = kRefreshEnableDelay;
 	// Hold off resampling until after the deferred Enable so we don't read a mid-rebuild reference.
@@ -2421,8 +2550,10 @@ void LightEditor::UpdateRefRefresh()
 	if (pendingRefreshFrames <= 0)
 		return;
 	if (--pendingRefreshFrames == 0) {
-		if (auto refr = pendingRefreshRefr.get())
-			refr->Enable(false);
+		GameThread::Write(GameWrite::kLightEnableReference, [handle = pendingRefreshRefr] {
+			if (auto refr = handle.get())
+				refr->Enable(false);
+		});
 		pendingRefreshRefr = {};
 	}
 }
@@ -2495,7 +2626,7 @@ bool LightEditor::MatchesLPFilters(const nlohmann::ordered_json& lightEntry, RE:
 		const auto* location = refr->GetCurrentLocation();
 		while (addForm(location))
 			location = location->parentLoc;
-	}
+		}
 
 	auto anyMatches = [&](const nlohmann::ordered_json& list) {
 		return std::ranges::any_of(list, [&](const auto& item) {
@@ -2875,7 +3006,7 @@ void LightEditor::SortLights()
 	switch (sortOption) {
 	case SortOption::Distance:
 		{
-			const auto* player = RE::PlayerCharacter::GetSingleton();
+			const auto* player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
 			const RE::NiPoint3 playerPos = player ? player->GetPosition() : RE::NiPoint3{};
 			sortBy([&](const LightInfo& a, const LightInfo& b) {
 				// Lights without a position always go last.

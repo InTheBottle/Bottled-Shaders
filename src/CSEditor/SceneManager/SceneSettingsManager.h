@@ -23,6 +23,8 @@ using json = nlohmann::json;
 #include "Feature.h"
 #include "Globals.h"
 #include "Presets/UnifiedPresetCatalog.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameSnapshot.h"
 #include "Utils/Form.h"
 #include "Utils/Logging.h"
 
@@ -134,7 +136,7 @@ public:
 				return true;
 
 			static MenuOpenCloseEventHandler singleton;
-			auto ui = globals::game::ui;
+			auto ui = CS_ENGINE_READ(UI, Other, globals::game::ui);
 			if (!ui) {
 				logger::error("[SceneSettings] UI event source not found");
 				return false;
@@ -282,7 +284,7 @@ public:
 
 	// --- Scene Application ---
 
-	/// Called every frame from State::Draw().
+	/// Called every frame: from State::Draw() in D3D11 mode, from State::Reset() in the graph modes.
 	void Update();
 
 	/// Called by MenuOpenCloseEventHandler once a loading screen closes.
@@ -370,7 +372,10 @@ public:
 	static const char* GetPeriodDisplayName(TimeOfDayPeriod period);
 	/** @brief Inverse of GetPeriodName; Count when the name matches no period. */
 	static TimeOfDayPeriod GetPeriodFromName(const std::string& name);
-	/** @brief Game hour in [0, 24), read from the calendar first since the sky lags while time is paused. */
+	/**
+	 * @brief Game hour in [0, 24), read from the calendar first since the sky lags while time is paused. The graph modes read the
+	 * adopted snapshot's context block (the frame's hour), D3D11 the main tick's published view.
+	 */
 	static float GetCurrentGameHour();
 
 	/// Writes the game hour every reader, including GetCurrentGameHour, resolves against.
@@ -528,7 +533,42 @@ public:
 		std::string editorId;
 		std::string cocCode;
 		RE::FormID formId = 0;
+
+		bool operator==(const LocationTarget&) const = default;
 	};
+
+	/**
+	 * @brief What the resolver reads from the game: the player's place, the sky's weather and climate. Captured on the game
+	 * thread into the frame snapshot (Capture). The graph modes resolve from the adopted snapshot's copy; D3D11 reads live.
+	 */
+	struct ContextBlock
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::SceneSettings;
+		bool dataReady = false;      // the data handler exists
+		bool skyReady = false;       // the sky exists
+		bool hasPlayerCell = false;  // the player and a parent cell exist
+		bool interior = false;
+		RE::FormID cellId = 0, locationId = 0, worldspaceId = 0, regionId = 0;
+		RE::FormID currentWeatherId = 0, lastWeatherId = 0;
+		float currentWeatherPct = 0.0f;
+		float gameHour = 12.0f;  // the calendar's hour, else the sky's, in [0, 24) (GetCurrentGameHour)
+		std::array<float, kPeriodCount> periodStarts{};
+		std::vector<LocationTarget> locationTargets;  // the resolver's key-only chain (GetCurrentLocationTargetKeys)
+
+		bool operator==(const ContextBlock&) const = default;
+	};
+
+	/** @brief Fills the context block. Registered with Snapshot::RegisterCapture. Game thread. */
+	static void Capture(Snapshot::Builder& a_builder);
+
+	/** @brief The context block's player place and location chain, from the live player. Game thread (Capture). */
+	static void CaptureLocation(ContextBlock& a_block);
+
+	/** @brief The adopted snapshot's context block in the graph modes (null before the first), else null: D3D11 reads live. */
+	static const ContextBlock* CapturedContext();
+
+	/** @brief Whether the resolver reads the captured context (the graph modes). */
+	static bool UsesCapturedContext();
 
 	/** @brief A location target's entries plus the identity needed to persist and display it. */
 	struct LocationSceneConfig : PeriodicSceneConfig
@@ -1228,7 +1268,7 @@ private:
 		const std::vector<std::string>& settingPath, const std::string& settingKey, TimeOfDayPeriod period,
 		std::optional<EntrySource> source = std::nullopt);
 	/** @brief The outgoing weather while blending, cached because the sky can drop it; 0 once the blend completes. */
-	RE::FormID GetEffectivePreviousWeatherId(const RE::Sky* sky, float weatherLerp) const;
+	RE::FormID GetEffectivePreviousWeatherId(RE::FormID currentWeatherId, RE::FormID lastWeatherId, float weatherLerp) const;
 	/** @brief Samples the sky's current and outgoing weather and their blend factor. */
 	WeatherBlend GetWeatherBlend() const;
 	/** @brief The time-of-day layer's value for one period, user over overwrite, else the base value. */

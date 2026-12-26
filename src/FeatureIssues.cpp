@@ -861,7 +861,7 @@ namespace FeatureIssues
 		return feature ? feature->loaded : false;
 	}
 
-	std::string FeatureIssues::GetFeatureModLink(const std::string& featureName)
+	std::string GetFeatureModLink(const std::string& featureName)
 	{
 		Feature* feature = s_featureLookupCache.FindFeature(featureName);
 		if (feature && !feature->IsCore()) {
@@ -895,7 +895,7 @@ namespace FeatureIssues
 		if (checkLoadedFeatures) {
 			for (auto* feature : features) {
 				// Re-add issues for features that were not successfully loaded
-				if (!feature->loaded && !feature->failedLoadedMessage.empty()) {
+				if (!feature->loaded && !feature->failedLoadedMessage.empty() && feature->HasRenderGraphPort()) {
 					FeatureFileInfo fileInfo = GetFeatureFileInfo(feature->GetShortName());
 					// For features that failed to load, we'll assume version mismatch as the most common cause
 					// The original error message and details were already constructed during initial loading

@@ -1,10 +1,11 @@
 #include "WaterEffects.h"
 
-#include <DDSTextureLoader.h>
-
-#include "Utils/D3D.h"
+#include "Globals.h"
+#include "RenderGraph/FileTexture.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameCamera.h"
+#include "Snapshot/Publication.h"
 #include "Utils/UI.h"
-#include "Utils/WorldCamera.h"
 
 #define I18N_KEY_PREFIX "feature.water_effects."
 
@@ -30,20 +31,7 @@ namespace
 
 void WaterEffects::SetupResources()
 {
-	auto device = globals::d3d::device;
-	auto context = globals::d3d::context;
-
-	winrt::com_ptr<ID3D11Resource> causticsTexture;
-	DirectX::CreateDDSTextureFromFile(device, context, L"Data\\Shaders\\WaterEffects\\watercaustics.dds", causticsTexture.put(), causticsView.put());
-	Util::SetResourceName(causticsTexture.get(), "WaterEffects::Caustics");
-	Util::SetResourceName(causticsView.get(), "WaterEffects::Caustics SRV");
-}
-
-void WaterEffects::Prepass()
-{
-	auto context = globals::d3d::context;
-	auto srv = causticsView.get();
-	context->PSSetShaderResources(65, 1, &srv);
+	graphCaustics = RenderGraph::PublishFileTexture("Data\\Shaders\\WaterEffects\\watercaustics.dds", kCausticsId);
 }
 
 bool WaterEffects::HasShaderDefine(RE::BSShader::Type)
@@ -54,26 +42,38 @@ bool WaterEffects::HasShaderDefine(RE::BSShader::Type)
 WaterEffects::PerFrame WaterEffects::GetCommonBufferData() const
 {
 	PerFrame data;
-	if (Util::WorldCameraData camera{}; Util::GetWorldCameraData(camera)) {
-		cameraEye = { camera.posAdjust.x, camera.posAdjust.y, camera.posAdjust.z, 0.0f };
-		cameraViewProjInverse = camera.viewProj.Invert();
-		hasCamera = true;
-	}
-	data.Underwater = settings.Underwater && causticsView && hasCamera ? 1u : 0u;
-	data.EyePosition = cameraEye;
-	data.ViewProjInverse = cameraViewProjInverse;
+	const auto& camera = Snapshot::FrameCamera::Main();
+	const auto& eye = camera.GetCameraPosAdjust();
+	data.Underwater = settings.Underwater && graphCaustics ? 1u : 0u;
+	data.EyePosition = float4{ eye.x, eye.y, eye.z, 0.0f };
+	data.ViewProjInverse = camera.GetCameraViewProjUnjittered().Invert();
 	data.Clarity = settings.Clarity;
 	data.ColorShift = settings.ColorShift;
 	data.DepthDarkening = settings.DepthDarkening;
 	data.ShaftIntensity = settings.ShaftIntensity;
 	data.ShaftLength = settings.ShaftLength;
 	data.ShaftSteps = settings.ShaftSteps;
-	if (auto player = RE::PlayerCharacter::GetSingleton(); player && player->loadedData) {
+	if (const auto* block = Snapshot::CurrentBlock<Block>())
+		data.SurfaceHeight = block->surfaceHeight;
+	return data;
+}
+
+void WaterEffects::PostPostLoad()
+{
+	Snapshot::RegisterCapture(&WaterEffects::Capture);
+}
+
+void WaterEffects::Capture(Snapshot::Builder& a_builder)
+{
+	if (!globals::features::waterEffects.loaded)
+		return;
+	Block block{};
+	if (const auto player = CS_ENGINE_READ(Player, CapturePoint, RE::PlayerCharacter::GetSingleton()); player && player->loadedData) {
 		const float height = player->GetWaterHeight();
 		if (std::isfinite(height) && height > -RE::NI_INFINITY)
-			data.SurfaceHeight = height;
+			block.surfaceHeight = height;
 	}
-	return data;
+	a_builder.Set(block);
 }
 
 void WaterEffects::DrawSettings()

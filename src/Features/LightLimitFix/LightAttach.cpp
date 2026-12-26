@@ -1,4 +1,6 @@
 #include "Features/LightLimitFix/LightAttach.h"
+#include "Snapshot/Holders.h"
+#include "Snapshot/EngineReads.h"
 
 #include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/LightAttachGate.h"
@@ -24,11 +26,26 @@ namespace LightAttach
 
 		std::mutex trackerLock;
 		LightAttachGate::Tracker tracker;
+		[[maybe_unused]] const bool g_lightAttachHolders = ::Snapshot::Holders::Register({ .name = "LightLimitFix.LightAttachGate", .bound = ::Snapshot::Holders::Bound::Process,
+			.side = ::Snapshot::Holders::Side::Any,
+			.count = [] {
+				std::lock_guard lock(trackerLock);
+				return ::Snapshot::Holders::Count{ .items = tracker.Size() };
+			},
+			.limit = "at most 8192 entries", .maxItems = 8192, .holds = "a light's attach state, keyed by its pointer (no reference)" });
 		std::atomic<bool> tracking{ false };
 		std::atomic<bool> installed{ false };
 		std::uintptr_t plainLightVtable = 0;
 
-		/** @brief Captures what the attach walk reads from the light and its scene node. */
+		/**
+		 * @brief Captures what the attach walk reads from the light and its scene node.
+		 *
+		 * The walk also reads the receivers: on the main scene a dynamic light takes only those drawn last frame (kAccumulated)
+		 * or kAlwaysDraw, and only those whose bound reaches it. The signature leaves them out, so a skipped walk keeps the last
+		 * walk's receivers until the refresh. In the world that changes no shading: LLF's shaders light from its clusters and
+		 * read no pass point lights there (NumStrictLights is 0, Lighting's pass light loop is compiled out, Effect and Water
+		 * have none), and the menu scene is never skipped.
+		 */
 		LightAttachGate::Signature MakeSignature(RE::ShadowSceneNode& a_node, RE::BSLight& a_light)
 		{
 			LightAttachGate::Signature signature{};
@@ -70,7 +87,7 @@ namespace LightAttach
 				}
 
 				// Menu 3D (inventory, books, lockpicking) runs through shadowSceneNode[1], where LLF reads per-geometry light lists.
-				if (a_node != globals::game::smState->shadowSceneNode[0]) {
+				if (a_node != CS_ENGINE_READ(ShaderManagerState, CapturePoint, globals::game::smState)->shadowSceneNode[0]) {
 					func(a_node, a_light);
 					return;
 				}

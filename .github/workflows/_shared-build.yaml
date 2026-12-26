@@ -28,7 +28,7 @@ on:
                 type: string
                 default: ""
             cmake-preset:
-                description: "CMake configure/build preset for the C++ build (ALL = full LTCG shipping flags; PR = mild optimization without LTCG or full debug info)"
+                description: "CMake configure/build preset for the C++ build (ALL = shipping flags; PR = no LTO or full debug info)"
                 type: string
                 default: "ALL"
             sign:
@@ -74,6 +74,10 @@ jobs:
                   persist-credentials: false
                   allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
 
+            - name: Fetch Streamline LFS assets
+              shell: pwsh
+              run: git -C extern/Streamline lfs pull
+
             - name: Setup Build Environment
               id: setup
               uses: ./.github/actions/setup-build-environment
@@ -81,6 +85,59 @@ jobs:
                   cache-key-suffix: "cpp-${{ matrix.compiler.name }}${{ inputs.cache-key-suffix }}"
                   cmake-preset: ${{ matrix.compiler.cmake-preset }}
                   build-dir: ${{ matrix.compiler.build-dir }}
+
+            # Build Streamline plugins before CMake discovers staging inputs.
+            - name: Build Streamline fork plugins
+              shell: pwsh
+              run: |
+                  ./tools/build-streamline.ps1 -Required
+                  if ($LASTEXITCODE -ne 0) {
+                    throw "Streamline fork build failed with exit code $LASTEXITCODE"
+                  }
+
+                  $artifacts = 'extern/Streamline/_artifacts'
+                  $required = @('sl.interposer', 'sl.fsr', 'sl.fsr_g', 'sl.xess')
+                  $missing = @($required | Where-Object {
+                    -not (Test-Path (Join-Path $artifacts "$_/Develop_x64/$_.dll"))
+                  })
+                  if ($missing.Count -ne 0) {
+                    throw "Streamline build did not produce: $($missing -join ', ')"
+                  }
+
+            - name: Resolve DXVK submodule SHA
+              id: dxvk_sha
+              shell: bash
+              run: echo "sha=$(git -C extern/dxvk rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+            # Keep trusted-saved caches in a versioned namespace so entries
+            # written before the restore-only policy cannot be reused.
+            - name: Restore DXVK build cache
+              id: cache_dxvk
+              uses: actions/cache/restore@v5
+              with:
+                  path: extern/dxvk/build
+                  key: ${{ runner.os }}-dxvk-trusted-v1-avxndebug-vksdk-${{ steps.dxvk_sha.outputs.sha }}
+
+            - name: Install DXVK build tools (meson and ninja)
+              if: steps.cache_dxvk.outputs.cache-hit != 'true'
+              shell: pwsh
+              run: |
+                  python -m pip install --upgrade meson ninja
+
+            - name: Build DXVK
+              if: steps.cache_dxvk.outputs.cache-hit != 'true'
+              shell: pwsh
+              # Match the local release flags and build only staged APIs.
+              run: |
+                  meson setup extern/dxvk/build extern/dxvk --buildtype release -Db_ndebug=true -Dcpp_args="/arch:AVX" -Denable_d3d8=false -Denable_d3d9=false -Denable_d3d10=false
+                  ninja -C extern/dxvk/build
+
+            - name: Save DXVK build cache (trusted events only)
+              if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && steps.cache_dxvk.outputs.cache-hit != 'true'
+              uses: actions/cache/save@v5
+              with:
+                  path: extern/dxvk/build
+                  key: ${{ runner.os }}-dxvk-trusted-v1-avxndebug-vksdk-${{ steps.dxvk_sha.outputs.sha }}
 
             - name: Decode signing certificate
               if: inputs.sign
@@ -95,13 +152,72 @@ jobs:
                   [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
                   "CS_SIGN_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+            # The Nsight Aftermath SDK is not redistributable, so runners do not have it and the
+            # AFTERMATH option (on by default for local builds) has to be turned off here. GPU crash
+            # dumps are a developer aid; CI only needs the build to be exercised without them.
             - name: Build using run-cmake
               uses: lukka/run-cmake@v10
               with:
                   configurePreset: ${{ matrix.compiler.cmake-preset }}
                   buildPreset: ${{ matrix.compiler.cmake-preset }}
+                  configurePresetAdditionalArgs: "['-DAFTERMATH=OFF']"
               env:
                   CS_SIGN_PASSWORD: ${{ inputs.sign && secrets.CS_SIGNING_PFX_PASSWORD || '' }}
+
+            - name: Verify packaged Vulkan runtimes
+              shell: pwsh
+              run: |
+                  $aioDir = '${{ matrix.compiler.build-dir }}/aio'
+                  $runtimeDir = Join-Path $aioDir 'SKSE/Plugins/CommunityShaders/bin'
+                  $required = @(
+                    'amd_fidelityfx_vk.dll',
+                    'dxvk_d3d11.dll',
+                    'dxvk_dxgi.dll',
+                    'dxvk.license.txt',
+                    'fidelityfx.license.txt',
+                    'libxess.dll',
+                    'license.txt',
+                    'NvLowLatencyVk.dll',
+                    'nvngx_dlss.dll',
+                    'nvngx_dlss.license.txt',
+                    'nvngx_dlssg.dll',
+                    'reflex.license.txt',
+                    'sl.common.dll',
+                    'sl.dlss.dll',
+                    'sl.dlss_g.dll',
+                    'sl.fsr.dll',
+                    'sl.fsr_g.dll',
+                    'sl.interposer.dll',
+                    'sl.pcl.dll',
+                    'sl.reflex.dll',
+                    'sl.xess.dll',
+                    'xess.license.txt',
+                    'xess.third-party-programs.txt'
+                  )
+                  $missing = @($required | Where-Object {
+                    -not (Test-Path (Join-Path $runtimeDir $_) -PathType Leaf)
+                  })
+                  if ($missing.Count -ne 0) {
+                    throw "AIO is missing required Vulkan runtimes: $($missing -join ', ')"
+                  }
+
+                  $legacy = @(Get-ChildItem -LiteralPath $aioDir -Recurse -File | Where-Object {
+                    $_.Name -match '(?i)(dx12|d3d12)'
+                  })
+                  if ($legacy.Count -ne 0) {
+                    throw "AIO contains legacy DX12 runtimes: $($legacy.FullName -join ', ')"
+                  }
+
+                  $archives = @(Get-ChildItem -LiteralPath dist -File | Where-Object {
+                    $_.Name -match '^CommunityShaders_AIO-.*\.(7z|zip)$'
+                  })
+                  if ($archives.Count -eq 0) {
+                    throw 'Build did not produce an AIO archive'
+                  }
+                  $oversized = @($archives | Where-Object { $_.Length -ge 100000000 })
+                  if ($oversized.Count -ne 0) {
+                    throw "AIO archive must be under 100 MB: $($oversized.Name -join ', ')"
+                  }
 
             - name: Verify release signature
               if: inputs.sign
@@ -128,8 +244,8 @@ jobs:
               shell: pwsh
               run: |
                   $buildDir = "${{ matrix.compiler.build-dir }}"
-                  $generated = @(@("$buildDir/CommunityShaders.vcxproj", "$buildDir/build.ninja") | Where-Object { Test-Path $_ })
-                  $fromSource = $generated.Count -gt 0 -and [bool](Select-String -Path $generated -Pattern "CommonLibSSE\.vcxproj|CommonLibSSE\.dir" -Quiet)
+                  $generated = @(Get-ChildItem "$buildDir/build.ninja", "$buildDir/CMakeFiles/impl-*.ninja" -ErrorAction SilentlyContinue)
+                  $fromSource = $generated.Count -gt 0 -and [bool](Select-String -Path $generated.FullName -Pattern "CommonLibSSE\.dir" -Quiet)
                   if ($fromSource) {
                       $message = "CommonLibSSE was compiled from source (prebuilt bundle unused), adding about 20 minutes. Run tools/check-commonlib-prebuilt.py and see the CMake configure log for the rejection reason."
                       Write-Host "::warning::$message"
@@ -197,6 +313,10 @@ jobs:
                   persist-credentials: false
                   allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
 
+            - name: Fetch Streamline LFS assets
+              shell: pwsh
+              run: git -C extern/Streamline lfs pull
+
             - name: Check for HLSL Changes
               id: check-hlsl
               uses: ./.github/actions/check-hlsl-changes
@@ -253,6 +373,22 @@ jobs:
                   hlslkit-compile --fxc "${{ steps.find_fxc.outputs.fxc_path }}" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config .github/configs/shader-validation.yaml --max-warnings 0 --suppress-warnings X1519
                   hlslkit-compile --fxc "${{ steps.find_fxc.outputs.fxc_path }}" --shader-dir build/ALL/aio/Shaders/ParticleSim --extra-includes build/ALL/aio/Shaders --output-dir build/ShaderCache/ParticleSim --config .github/configs/particle-sim-shader-validation.yaml --max-warnings 0 --suppress-warnings X1519
                   python tools/validate-runtime-shaders.py --fxc "${{ steps.find_fxc.outputs.fxc_path }}" --shader-dir build/ALL/aio/Shaders
+
+            # Dual-target shaders (Common/OrgResources.hlsli) built for FXC, DXC SPIR-V and DXC DXIL, with the push block's
+            # size checked. DXC with SPIR-V codegen comes from Microsoft's release; prepare-shaders made the
+            # package/Shaders/ORGModuleServices copy the shaders include.
+            - name: Fetch DXC
+              if: steps.check-hlsl.outputs.skip != 'true'
+              shell: pwsh
+              run: |
+                  $zip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+                  Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip' -OutFile $zip
+                  Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'dxc')
+
+            - name: Check dual-target shaders
+              if: steps.check-hlsl.outputs.skip != 'true'
+              shell: bash
+              run: python tools/check-dual-target-shaders.py --fxc "${{ steps.find_fxc.outputs.fxc_path }}" --dxc "$RUNNER_TEMP/dxc/bin/x64/dxc.exe"
 
             - name: Upload shader validation logs
               if: failure() && steps.check-hlsl.outputs.skip != 'true'

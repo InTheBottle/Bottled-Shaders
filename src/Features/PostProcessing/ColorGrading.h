@@ -2,9 +2,10 @@
 #include "OpenDRT.h"
 #include "PostProcessFeature.h"
 
-#include "Buffer.h"
 #include "Utils/SceneBlend.h"
 
+#include <atomic>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -24,7 +25,6 @@ struct ColorGrading : public PostProcessFeature
 		return a;
 	}
 
-	const std::string outputPath = "SKSE\\Plugins\\CommunityShaders\\PostProcessing\\ColorGrading";
 	static constexpr int kMaxExternalLuts = 4;
 
 	enum class DisplayLutLogMode : int
@@ -52,27 +52,45 @@ struct ColorGrading : public PostProcessFeature
 		float strength = 1.0f;
 	};
 
+	/**
+	 * @brief A loaded LUT's mip 0 texels. The ORG path makes a graph 3D texture from them (ORG/ORGColorGrading.cpp).
+	 */
+	struct LutVolume
+	{
+		DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t depth = 0;
+		uint32_t rowPitch = 0;
+		uint32_t slicePitch = 0;
+		std::vector<uint8_t> bytes;  // depth slices of slicePitch bytes each
+	};
+
+	/** @brief One check of a LUT file and, when the file is new, its decode. A lane runs it (ColorGrading.cpp). */
+	struct LutLoad;
+
+	/** @brief One LUT path's last complete load. Render thread. */
 	struct CachedLutTexture
 	{
-		eastl::unique_ptr<Texture3D> texture;
+		std::shared_ptr<const LutVolume> volume;  // null when the file is missing or unusable
 		uint32_t width = 0;
 		uint32_t height = 0;
 		uint32_t depth = 0;
 		bool from2D = false;
-		bool attempted = false;
-		bool attemptedExists = false;
+		bool attempted = false;  // a load has finished
 		std::string error;
 		std::filesystem::path resolvedPath;
 		std::filesystem::file_time_type lastWriteTime{};
-		std::chrono::steady_clock::time_point nextSourceCheck{};  ///< Disk is not looked at again before this.
-		std::string attemptedPackId;
-		std::vector<std::string> attemptedScenePackIds;
 		uint64_t resourceVersion = 0;
+		std::shared_ptr<const LutLoad> pending;  // the load on the lane, if any. The members above stay until it is done
+		// What the last load was asked for. Another value asks again.
+		uint64_t requestedCheck = 0;
+		std::string requestedPackId;
+		std::vector<std::string> requestedScenePackIds;
 	};
 
 	struct ResolvedDisplayLutSlot
 	{
-		winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		uint32_t width = 0;
 		uint32_t height = 0;
 		uint32_t depth = 0;
@@ -82,16 +100,17 @@ struct ColorGrading : public PostProcessFeature
 		int logMode = 0;
 		bool supportsHDR = false;
 		uint64_t resourceVersion = 0;
+		std::shared_ptr<const LutVolume> volume;
 	};
 
 	struct ResolvedFinishingLutSlot
 	{
-		winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		uint32_t width = 0;
 		uint32_t height = 0;
 		uint32_t depth = 0;
 		float effectiveWeight = 0.0f;
 		uint64_t resourceVersion = 0;
+		std::shared_ptr<const LutVolume> volume;
 	};
 
 	struct alignas(16) DisplayTransformLutSlotCB
@@ -242,26 +261,8 @@ struct ColorGrading : public PostProcessFeature
 		DisplayTransformLutSlotCB displayLuts[kMaxExternalLuts];
 		FinishingLutSlotCB finishingLuts[kMaxExternalLuts];
 	};
-	std::unique_ptr<ConstantBuffer> colorCB = nullptr;
-
-	std::unique_ptr<Texture3D> texLUT = nullptr;
 
 	static constexpr int LUTDim = 64;
-
-	bool recompileFlag = true;
-	bool saveImagesFlag = false;
-	winrt::com_ptr<ID3D11VertexShader> colorgradingVS = nullptr;
-	winrt::com_ptr<ID3D11PixelShader> colorgradingPS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> lutgenCS = nullptr;
-
-	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
-
-	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
-	/** @brief Drop in-memory PS/CS and recompile for the current tonemapper; keeps disk cache. */
-	void ReloadActiveShaders();
-	void ReleaseActiveShaders();
-	void CompileShaders();
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json&) override;
@@ -273,14 +274,20 @@ struct ColorGrading : public PostProcessFeature
 
 	virtual void DrawSettings() override;
 
-	virtual void Draw(TextureInfo&) override;
-	/// @brief Refreshes the active shaders if needed and checks whether grading can run.
-	bool PrepareDraw();
-	/// @brief Updates grading constants and regenerates the LUT when its inputs change.
-	void UpdateConstantsAndLUT();
-	/// @brief Runs requested diagnostic captures after the graded output is ready.
-	void FinishDraw(const Texture2D& colorOutput);
 	void UpdateColorSpaceTransforms(bool hdrEnabled = false);
+
+	/**
+	 * @brief This frame's constants: the settings, the game's ImageSpace values and HDR Display's, with the colour space
+	 * matrices brought up to date. The ORG chain latches them (ORG/ORGColorGrading.cpp).
+	 */
+	ColorCB BuildConstants();
+
+	/** @brief The TONEMAP_FUNC the shaders are built with for the current tonemapper (OpenDRT's when it is on). */
+	std::string_view TonemapFunctionName() const { return TonemapFunctionName(TonemapId()); }
+	/** @brief The selected tonemapper as a number: 0 for OpenDRT, else its place in the list plus one. */
+	std::uint32_t TonemapId() const { return settings.useOpenDrt ? 0u : static_cast<std::uint32_t>(tonemapperType) + 1u; }
+	/** @brief The shader function of a TonemapId. */
+	static std::string_view TonemapFunctionName(std::uint32_t a_id);
 
 	/**
 	 * @brief True when HDR Display is on, tonemapping is enabled, the active tonemapper is
@@ -288,30 +295,19 @@ struct ColorGrading : public PostProcessFeature
 	 */
 	bool WantsAutoHDR() const;
 
-	void OutputTextures(const Texture2D& colorOutput);
-
 	// Debug: tonemapping curve via GPU evaluation
 	static constexpr int CurveSamples = 256;
 	static constexpr float CurveMaxInput = 4.f;
-	eastl::unique_ptr<Texture2D> texCurveInput = nullptr;   // 256x1 RGBA16F ramp (0-4 linear)
-	eastl::unique_ptr<Texture2D> texCurveOutput = nullptr;  // 256x1 RGBA16F result
-	winrt::com_ptr<ID3D11Texture2D> curveStaging = nullptr;
 	std::array<float, CurveSamples> curveR = {};
 	std::array<float, CurveSamples> curveG = {};
 	std::array<float, CurveSamples> curveB = {};
 	bool curveReadbackRequested = false;
 	int64_t curveReadbackRequestFrame = -1;
-	bool curveNeedsUpdate = true;
-	std::array<char, sizeof(ColorCB)> prevCurveCB = {};
-	// Inputs of the last LUT generation, so an unchanged LUT is not regenerated every frame.
-	std::array<char, sizeof(ColorCB)> lutKey = {};
-	std::array<uint64_t, kMaxExternalLuts * 2> lutExternalVersions = {};
-	ID3D11ComputeShader* lutShader = nullptr;
-	uint64_t lutGeneration = 0;
-	bool lutValid = false;
-
 	std::unordered_map<std::string, CachedLutTexture> lutCache;
-	uint64_t nextLutResourceVersion = 1;
+	// Shared by every instance: the graph's copies are kept by version, and PostProcessing::SetupResources makes new instances.
+	static inline uint64_t nextLutResourceVersion = 1;
+	// Raised when the LUT files may have changed: a rescan, a picked file, loaded settings. Every used LUT's file is then checked again.
+	std::atomic<uint64_t> lutCheck{ 1 };
 	std::vector<std::string> discoveredLutPaths;
 	bool lutListDirty = true;
 	std::string displayLutFilter;
@@ -325,7 +321,13 @@ struct ColorGrading : public PostProcessFeature
 	std::vector<ResolvedDisplayLutSlot> activeDisplayLuts;
 	std::vector<ResolvedFinishingLutSlot> activeFinishingLuts;
 
+	/**
+	 * @brief Render thread. The LUT's last complete load, and a load on the lane when its file may have changed. Never waits: a LUT asked
+	 *        for the first time has no volume until its load is done. Null for an empty path.
+	 */
 	const CachedLutTexture* EnsureLutLoaded(const std::string& relativePath);
+	/** @brief Render thread. Takes a finished load's result. */
+	static void AdoptLutLoad(CachedLutTexture& entry);
 	void RefreshDiscoveredLuts();
 	void ResolveActiveExternalLuts();
 	void DrawDisplayTransformLutSection();

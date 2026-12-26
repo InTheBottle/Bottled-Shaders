@@ -5,13 +5,14 @@
 #include "Common/Game.hlsli"
 #include "Common/LightDisk.hlsli"
 #include "Common/Random.hlsli"
+#include "Common/OrgResources.hlsli"
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "WetnessEffects/optimized-ggx.hlsli"
 
 namespace WetnessEffects
 {
-	Texture2D<float4> TexPrecipOcclusion : register(t70);
+	ORG_HEADER_SRV(Texture2D<float4>, TexPrecipOcclusion, 70)
 
 	// https://github.com/BelmuTM/Noble/blob/master/LICENSE.txt
 
@@ -623,6 +624,28 @@ namespace WetnessEffects
 		return splashesVisible ? smoothstep(0.5, 0.9, vertexNormal.z) * smoothstep(SPLASH_OCCLUSION_CUTOFF * 0.5, SPLASH_OCCLUSION_CUTOFF, wetnessOcclusion) : 0.0;
 	}
 
+	/// The wall rain GetSurfaceWetnessState applies. Call it before the material is read: its loops need many registers, and the
+	/// driver reserves them in dry weather too, on top of every value the shader then holds. Occlusion is not known that early, so
+	/// covered pixels in range are evaluated as well.
+	/// @param rainPosition the model position when the rain is attached to the model, else the absolute world position
+	WallRainState GetSurfaceWallRain(float3 worldPosition, float3 rainPosition, float3 vertexNormal, float nearFactor, bool attachToModel, float2 parallaxOffset)
+	{
+		WallRainState state = (WallRainState)0;
+#if !defined(DCLF_DRY)  // drawn only while no rain falls
+		// Differentiate the camera-relative position to preserve nearby detail far from the origin.
+		float3 positionDx = ddx(worldPosition);
+		float3 positionDy = ddy(worldPosition);
+		float3 rainPositionDx = attachToModel ? ddx(rainPosition) : positionDx;
+		float3 rainPositionDy = attachToModel ? ddy(rainPosition) : positionDy;
+		[branch] if (GetWallRainFlowBlend(worldPosition, vertexNormal, 1.0, nearFactor) > 0.0)
+		{
+			rainPosition += rainPositionDx * parallaxOffset.x + rainPositionDy * parallaxOffset.y;
+			state = GetWallRainState(rainPosition, normalize(vertexNormal), positionDx, positionDy, rainPositionDx, rainPositionDy, attachToModel);
+		}
+#endif
+		return state;
+	}
+
 	struct SurfaceWetnessState
 	{
 		float3 normal;
@@ -679,7 +702,7 @@ namespace WetnessEffects
 		float rainWetnessAdd,
 		bool enablePuddleEffects,
 		bool enableRainFlowEffects,
-		WallRainState rainFlow = (WallRainState)0,
+		WallRainState wallRain,
 		float2 surfaceHeight = float2(0.5, 0.0),
 		float2 eyeOffset = float2(0.0, 0.0))
 	{
@@ -727,12 +750,14 @@ namespace WetnessEffects
 			                                (SharedData::wetnessEffectsSettings.EnableRaindropFx) &&
 			                                (wetnessOcclusion > SPLASH_OCCLUSION_CUTOFF) && (calculateRipples || calculateSplashes);
 
+#if !defined(DCLF_DRY)
 			[branch] if (shouldCalculateRaindrops)
 			{
 				float3 impactPosition = enablePuddleEffects ? puddlePosition : ripplePosition;
 				raindropInfo = GetRainDrops(impactPosition, SharedData::wetnessEffectsSettings.Time, float3(0, 0, 1), state.rippleLens, flatnessAmount, float2(0, 0), calculateRipples, calculateSplashes);
 				raindropInfo.w *= impactCoverage;
 			}
+#endif
 
 			float rainWetness = SharedData::wetnessEffectsSettings.Wetness * minWetnessAngle * SharedData::wetnessEffectsSettings.MaxRainWetness;
 			rainWetness = max(rainWetness, raindropInfo.w);
@@ -779,17 +804,19 @@ namespace WetnessEffects
 			float3 rippleNormal = normalize(lerp(float3(0, 0, 1), raindropInfo.xyz, lerp(flatnessAmount, 1.0, 0.5)));
 			state.normal = normalize(lerp(shadingNormal, rippleNormal, puddleCoverage));
 
+#if !defined(DCLF_DRY)
 			if (enableRainFlowEffects) {
 				float rainFlowBlend = GetWallRainFlowBlend(worldPosition, vertexNormal, wetnessOcclusion, nearFactor) * beadCoverage;
 				[branch] if (rainFlowBlend > 0.0 && worldPosition.z > waterHeight)
 				{
-					state.normal = normalize(state.normal - rainFlow.gradient * rainFlowBlend);
-					float waterCoverage = saturate(rainFlow.water * rainFlowBlend * SharedData::wetnessEffectsSettings.WallRainWetness);
-					float dampCoverage = saturate(rainFlow.damp * rainFlowBlend * SharedData::wetnessEffectsSettings.WallRainDarkening);
+					state.normal = normalize(state.normal - wallRain.gradient * rainFlowBlend);
+					float waterCoverage = saturate(wallRain.water * rainFlowBlend * SharedData::wetnessEffectsSettings.WallRainWetness);
+					float dampCoverage = saturate(wallRain.damp * rainFlowBlend * SharedData::wetnessEffectsSettings.WallRainDarkening);
 					state.glossinessSpecular = lerp(state.glossinessSpecular, max(state.glossinessSpecular, 0.9), waterCoverage);
 					state.glossinessAlbedo = lerp(state.glossinessAlbedo, max(state.glossinessAlbedo, 1.0), dampCoverage);
 				}
 			}
+#endif
 
 			state.roughness = GetSurfaceWetnessRoughness(state.glossinessSpecular);
 			state.filmRoughness = state.roughness;

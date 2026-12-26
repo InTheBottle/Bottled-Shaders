@@ -3,39 +3,46 @@
 #ifndef EXTENDED_MATERIALS_TERRAIN_HLSLI
 #define EXTENDED_MATERIALS_TERRAIN_HLSLI
 
-#if defined(EM_VT_BAKE)
-/// UV derivatives of the pixel, for a mip per height texture (TerrainParallaxTexSample).
-static float2 terrainUvDdx = 0.0;
-static float2 terrainUvDdy = 0.0;
-#endif
+#	if !defined(TRUE_PBR)
+// The mip of a legacy layer's height: its own height map when it has one, else its colour's alpha.
+float GetTerrainLayerMipLevel(float2 coords, bool hasHeightMap, Texture2D<float4> heightMap, Texture2D<float4> color)
+{
+	// One return: FXC reads an early return inside a [branch] as a possibly uninitialized result (X4000).
+	float mipLevel;
+	[branch] if (hasHeightMap) mipLevel = GetMipLevel(coords, heightMap);
+	else mipLevel = GetMipLevel(coords, color);
+	return mipLevel;
+}
+#	endif
 
-// Shared mip for all six landscape layers from color-map UV derivatives.
-// maxTexDim is for POM step sizing (one GetDimensions).
+// Each layer's mip from the size of the texture its height is read from. The layers' textures differ in size, and with
+// texture streaming each holds its own mip window, so one layer's mip read another layer's window at the wrong detail.
+// maxTexDim is the base colour's largest side.
 void InitializeTerrainMipLevels(float2 coords, out float mipLevels[6], out float maxTexDim)
 {
 	float2 textureDims;
 	TexColorSampler.GetDimensions(textureDims.x, textureDims.y);
 	maxTexDim = max(textureDims.x, textureDims.y);
-	float mip = GetMipLevelFromDims(coords, textureDims);
-	[unroll] for (uint i = 0; i < 6; i++)
-		mipLevels[i] = mip;
-#if defined(EM_VT_BAKE)
-	terrainUvDdx = ddx(coords);
-	terrainUvDdy = ddy(coords);
-#endif
+#	if defined(TRUE_PBR)
+	mipLevels[0] = GetMipLevel(coords, TexLandDisplacement0Sampler);
+	mipLevels[1] = GetMipLevel(coords, TexLandDisplacement1Sampler);
+	mipLevels[2] = GetMipLevel(coords, TexLandDisplacement2Sampler);
+	mipLevels[3] = GetMipLevel(coords, TexLandDisplacement3Sampler);
+	mipLevels[4] = GetMipLevel(coords, TexLandDisplacement4Sampler);
+	mipLevels[5] = GetMipLevel(coords, TexLandDisplacement5Sampler);
+#	else
+	const uint flags = TERRAIN_HELPER_FLAGS;
+	mipLevels[0] = (flags & Permutation::ExtraFeatureFlags::THLand0HasDisplacement) != 0 ? GetMipLevel(coords, TexLandTHDisp0Sampler) : GetMipLevelFromDims(coords, textureDims);
+	mipLevels[1] = GetTerrainLayerMipLevel(coords, (flags & Permutation::ExtraFeatureFlags::THLand1HasDisplacement) != 0, TexLandTHDisp1Sampler, TexLandColor2Sampler);
+	mipLevels[2] = GetTerrainLayerMipLevel(coords, (flags & Permutation::ExtraFeatureFlags::THLand2HasDisplacement) != 0, TexLandTHDisp2Sampler, TexLandColor3Sampler);
+	mipLevels[3] = GetTerrainLayerMipLevel(coords, (flags & Permutation::ExtraFeatureFlags::THLand3HasDisplacement) != 0, TexLandTHDisp3Sampler, TexLandColor4Sampler);
+	mipLevels[4] = GetTerrainLayerMipLevel(coords, (flags & Permutation::ExtraFeatureFlags::THLand4HasDisplacement) != 0, TexLandTHDisp4Sampler, TexLandColor5Sampler);
+	mipLevels[5] = GetTerrainLayerMipLevel(coords, (flags & Permutation::ExtraFeatureFlags::THLand5HasDisplacement) != 0, TexLandTHDisp5Sampler, TexLandColor6Sampler);
+#	endif
 }
 
 inline float4 TerrainParallaxTexSample(Texture2D tex, float2 uv, float mipLevel, StochasticOffsets sharedOffset, uint layerIndex)
 {
-#if defined(EM_VT_BAKE)
-	// The shared mip follows the size of layer 0's texture, which differs between quads; a page takes each texture's own.
-	float2 dims;
-	tex.GetDimensions(dims.x, dims.y);
-#	if !defined(TRUE_PBR)
-	dims /= 2.0;  // as GetMipLevelFromDims
-#	endif
-	mipLevel = GetMipLevelFromTexelGradients(terrainUvDdx * dims, terrainUvDdy * dims);
-#endif
 #if defined(TERRAIN_VARIATION)
 	return StochasticEffectParallax(tex, SampTerrainParallaxSampler, uv, mipLevel, sharedOffset);
 #else
@@ -224,7 +231,7 @@ void ProcessTerrainHeightWeights(TerrainHeightBlend blend, float heights[6], out
 
 #	define EM_TERRAIN_LAYER_SCALAR(N, THFLAG, THSAMPLER, COLSAMPLER, WGT)                                                                \
 		if ((WGT) > 0.01 && (WGT) * params[N].HeightScale >= layerGateThreshold) {                                                        \
-			[branch] if ((Permutation::ExtraFeatureDescriptor & (THFLAG)) != 0)                                                           \
+			[branch] if ((TERRAIN_HELPER_FLAGS & (THFLAG)) != 0)                                                                          \
 			{                                                                                                                             \
 				heights[N] = ScaleDisplacement(TerrainParallaxTexSample(THSAMPLER, coords, mipLevels[N], sharedOffset, N).x, params[N]);  \
 			}                                                                                                                             \
@@ -463,7 +470,7 @@ inline bool TerrainHasAnyDisplacement()
 	return (PBRFlags & TERRAIN_DISPLACEMENT_MASK) != 0;
 #else
 	return SharedData::extendedMaterialSettings.EnableTerrainParallax ||
-	       (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0;
+	       (TERRAIN_HELPER_FLAGS & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0;
 #endif
 }
 

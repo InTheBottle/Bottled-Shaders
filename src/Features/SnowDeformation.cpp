@@ -986,7 +986,7 @@ void SnowDeformation::ReleaseFieldTextures()
 
 bool SnowDeformation::IsActiveContext() const
 {
-	if (!loaded || !settings.Enabled || REL::Module::IsVR() || !globals::shaderCache->IsEnabled())
+	if (!loaded || !settings.Enabled || REL::Module::IsVR())
 		return false;
 	auto player = globals::game::player;
 	if (!player || !player->Is3DLoaded() || Util::IsInterior())
@@ -1988,12 +1988,12 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		const float stampCarve = wade ? std::max(carve - stamp.clearance, 0.0f) : carve;
 		const float stampBound = stamp.kind == kKindMelt ? std::max(-stamp.rim, 2.0f * kActiveEpsilon) : std::max(stamp.depth * (1.0f + kChurn) * snow + stampCarve, stamp.rim * (1.0f + kRimNoise) * snow);
 
-		updateParams.Stamps[i] = { localX, localY, stamp.radius, stamp.depth };
-		updateParams.StampShape[i] = { stamp.forwardX, stamp.forwardY, stamp.halfWidth, stamp.rim };
-		updateParams.StampMotion[i] = { stamp.motionX, stamp.motionY, stamp.vanillaSnow, carve };
+		updateParams.Stamps[i] = float4{ localX, localY, stamp.radius, stamp.depth };
+		updateParams.StampShape[i] = float4{ stamp.forwardX, stamp.forwardY, stamp.halfWidth, stamp.rim };
+		updateParams.StampMotion[i] = float4{ stamp.motionX, stamp.motionY, stamp.vanillaSnow, carve };
 		const float stampKind = stamp.kind == kKindMelt ? 1.0f : (stamp.ground != kGroundNone ? 1.0f + static_cast<float>(stamp.ground) : 0.0f);
-		updateParams.StampSurface[i] = { stamp.landZ, stamp.normalZ, stampKind, wade ? 1.0f + stamp.clearance : 0.0f };
-		updateParams.StampBounds[i] = { lowX, lowY, highX, highY };
+		updateParams.StampSurface[i] = float4{ stamp.landZ, stamp.normalZ, stampKind, wade ? 1.0f + stamp.clearance : 0.0f };
+		updateParams.StampBounds[i] = float4{ lowX, lowY, highX, highY };
 
 		const int32_t tx0 = std::max(FloorDiv(lowX, level.tileSize), -kWindowTiles);
 		const int32_t tx1 = std::min(FloorDiv(highX, level.tileSize), kWindowTiles);
@@ -2025,25 +2025,25 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		const double coarseOriginX = coarse ? static_cast<double>(coarse->windowTileX) * coarse->tileSize : 0.0;
 		const double coarseOriginY = coarse ? static_cast<double>(coarse->windowTileY) * coarse->tileSize : 0.0;
 
-		updateParams.Control = { a_decay, static_cast<float>(frameStampCount), level.cellSize, kShoulder };
-		updateParams.Shape = { kRimWidth, kRimNoise, kChurn, std::lerp(kReposeSlope, kSnowfallReposeSlope, a_snowfall) };
+		updateParams.Control = float4{ a_decay, static_cast<float>(frameStampCount), level.cellSize, kShoulder };
+		updateParams.Shape = float4{ kRimWidth, kRimNoise, kChurn, std::lerp(kReposeSlope, kSnowfallReposeSlope, a_snowfall) };
 		// The repose rates are per step at 60 fps. Scale by frame time so print walls slump at the same speed at any
 		// frame rate and hold still while the game is paused; 1 is the stable limit of the four-neighbour relaxation.
 		const float reposeStep = std::clamp(std::lerp(kReposeRate, kSnowfallReposeRate, a_snowfall) * a_deltaTime * 60.0f, 0.0f, 1.0f);
-		updateParams.Options = { a_gateSnowCover ? 1.0f : 0.0f, a_skylightingReady ? 1.0f : 0.0f, seeding ? 1.0f : 0.0f, reposeStep };
-		updateParams.EyeOffset = { static_cast<float>(originX - snapshotEye.x), static_cast<float>(originY - snapshotEye.y), -snapshotEye.z, 0.0f };
-		updateParams.Probe = { level.tileSize * 0.5f, level.fadeStart, 1.0f / (level.fadeEnd - level.fadeStart), kProbeSpan };
+		updateParams.Options = float4{ a_gateSnowCover ? 1.0f : 0.0f, a_skylightingReady ? 1.0f : 0.0f, seeding ? 1.0f : 0.0f, reposeStep };
+		updateParams.EyeOffset = float4{ static_cast<float>(originX - snapshotEye.x), static_cast<float>(originY - snapshotEye.y), -snapshotEye.z, 0.0f };
+		updateParams.Probe = float4{ level.tileSize * 0.5f, level.fadeStart, 1.0f / (level.fadeEnd - level.fadeStart), kProbeSpan };
 		updateParams.OriginCell[0] = tileX * static_cast<int32_t>(kTileTexels);
 		updateParams.OriginCell[1] = tileY * static_cast<int32_t>(kTileTexels);
 		updateParams.OriginCell[2] = coarse ? static_cast<int32_t>((static_cast<uint32_t>(coarse->windowTileX) & (kSlots - 1)) * kTileTexels) : 0;
 		updateParams.OriginCell[3] = coarse ? static_cast<int32_t>((static_cast<uint32_t>(coarse->windowTileY) & (kSlots - 1)) * kTileTexels) : 0;
 		updateParams.BlanketCell[0] = blanketMinX;
 		updateParams.BlanketCell[1] = blanketMinY;
-		updateParams.BlanketShape = { blanketHeight, firmRoads ? 1.0f : 0.0f, blanketActive ? 1.0f : 0.0f, 0.0f };
+		updateParams.BlanketShape = float4{ blanketHeight, firmRoads ? 1.0f : 0.0f, blanketActive ? 1.0f : 0.0f, 0.0f };
 		updateParams.SurfaceKeep = a_surfaceKeep;
 		// the texture these passes read is the one built last frame, around its own centre
 		updateParams.BlanketFade = BlanketFadeConstants(blanketTextureValid, blanketTextureCentre, originX, originY);
-		updateParams.Coarse = { static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse ? 1.0f / coarse->cellSize : 0.0f, a_deltaTime };
+		updateParams.Coarse = float4{ static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse ? 1.0f / coarse->cellSize : 0.0f, a_deltaTime };
 		updateConstants->Update(updateParams);
 
 		ID3D11Buffer* constants[1] = { updateConstants->CB() };
@@ -2051,7 +2051,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		ID3D11Buffer* sharedBuffers[2] = { snapshotValid ? sharedSnapshot.get() : liveBuffers[0], snapshotValid ? featureSnapshot.get() : liveBuffers[1] };
 		ID3D11SamplerState* samplers[2] = { linearSampler.get(), fieldSampler.get() };
 		ID3D11ShaderResourceView* snowMap = a_gateSnowCover ? globals::features::snowCover.views[6].get() : nullptr;
-		ID3D11ShaderResourceView* probes = a_skylightingReady ? skylighting.texProbeArray->srv.get() : nullptr;
+		ID3D11ShaderResourceView* probes = nullptr;
 		// placed rivers and ponds the cell water misses, snow fades under them
 		ID3D11ShaderResourceView* landView = a_gateSnowCover ? globals::features::snowCover.ice.GetLandView() : nullptr;
 
@@ -2248,7 +2248,7 @@ void SnowDeformation::UpdateField()
 
 	auto& skylighting = globals::features::skylighting;
 	const bool gateSnowCover = snowCover && snapshotValid;
-	const bool skylightingReady = gateSnowCover && updateSkylighting && skylighting.loaded && skylighting.texProbeArray && skylighting.texProbeArray->srv;
+	const bool skylightingReady = gateSnowCover && updateSkylighting && skylighting.loaded;
 	debug.snowCover = gateSnowCover;
 
 	for (uint32_t i = kLevels; i-- > 0;)
@@ -2558,13 +2558,9 @@ SnowDeformation::Layout SnowDeformation::ValidateBoundVertexShader(DrawKind a_ki
 	const bool lighting = a_kind == DrawKind::Lighting;
 	auto& cache = lighting ? lightingLayouts : depthLayouts;
 	const auto layout = lighting ? std::span<const ExpectedElement>(kLightingLayout) : std::span<const ExpectedElement>(kDepthLayout);
-	const auto& terrainBlending = globals::features::terrainBlending;
 	allowedShaderCount = 0;
 
 	auto validate = [&](ID3D11VertexShader* a_shader) -> Layout {
-		if (a_kind == DrawKind::Depth && terrainBlending.loaded && a_shader == terrainBlending.terrainOffsetVertexShader)
-			return Layout::Valid;
-
 		const RE::BSGraphics::VertexShader* source = nullptr;
 		auto vanilla = *globals::game::currentVertexShader;
 		if (vanilla && reinterpret_cast<ID3D11VertexShader*>(vanilla->shader) == a_shader) {
@@ -2599,7 +2595,7 @@ SnowDeformation::Layout SnowDeformation::ValidateBoundVertexShader(DrawKind a_ki
 	Layout result = validate(bound);
 	if (result == Layout::Valid)
 		allow(bound);
-	if (result == Layout::Valid && a_kind == DrawKind::Depth && terrainBlending.loaded && terrainBlending.settings.Enabled) {
+	if (result == Layout::Valid && a_kind == DrawKind::Depth && globals::features::terrainBlending.loaded && globals::features::terrainBlending.settings.Enabled) {
 		auto vanilla = *globals::game::currentVertexShader;
 		auto vanillaShader = vanilla ? reinterpret_cast<ID3D11VertexShader*>(vanilla->shader) : nullptr;
 		if (!vanillaShader) {
@@ -2609,8 +2605,6 @@ SnowDeformation::Layout SnowDeformation::ValidateBoundVertexShader(DrawKind a_ki
 			if (result == Layout::Valid)
 				allow(vanillaShader);
 		}
-		if (result == Layout::Valid && terrainBlending.terrainOffsetVertexShader && terrainBlending.terrainOffsetVertexShader != bound)
-			allow(terrainBlending.terrainOffsetVertexShader);
 	}
 	if (result != Layout::Valid)
 		allowedShaderCount = 0;
@@ -2625,7 +2619,7 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 
 	CameraKey key{};
 	std::memcpy(key.viewProj.data(), &viewProj, sizeof(key.viewProj));
-	key.posAdjust = { posAdjust.x, posAdjust.y, posAdjust.z, 0.0f };
+	key.posAdjust = float4{ posAdjust.x, posAdjust.y, posAdjust.z, 0.0f };
 	key.serial = fieldSerial;
 	key.clamped = a_clamped;
 	key.shadow = a_kind == DrawKind::Shadow;
@@ -2642,7 +2636,7 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 				return false;
 			mainCamera = key;
 			mainPosAdjust = { key.posAdjust.x, key.posAdjust.y, key.posAdjust.z };
-			const float renderHeight = Util::ConvertToDynamic({ 0.0f, static_cast<float>(globals::game::graphicsState->screenHeight) }).y;
+			const float renderHeight = Util::RenderSize().y;
 			mainPixelScale = static_cast<float>(std::sqrt(m(1, 0) * m(1, 0) + m(1, 1) * m(1, 1) + m(1, 2) * m(1, 2))) * 0.5f * renderHeight;
 		} else if (std::memcmp(mainCamera.viewProj.data(), key.viewProj.data(), sizeof(key.viewProj)) != 0 || mainCamera.posAdjust.x != key.posAdjust.x || mainCamera.posAdjust.y != key.posAdjust.y || mainCamera.posAdjust.z != key.posAdjust.z) {
 			return false;
@@ -2672,33 +2666,33 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 	const float maxBound = std::max(fine.maxBound, coarse.maxBound);
 
 	DrawParams params{};
-	params.InverseRow0 = { static_cast<float>(inverse[0][0]), static_cast<float>(inverse[0][1]), static_cast<float>(inverse[0][2]), 0.0f };
-	params.InverseRow1 = { static_cast<float>(inverse[1][0]), static_cast<float>(inverse[1][1]), static_cast<float>(inverse[1][2]), 0.0f };
-	params.InverseRow2 = { static_cast<float>(inverse[2][0]), static_cast<float>(inverse[2][1]), static_cast<float>(inverse[2][2]), 0.0f };
-	params.Translation = { static_cast<float>(rows[0][3]), static_cast<float>(rows[1][3]), static_cast<float>(rows[2][3]), perspective ? 1.0f : 0.0f };
-	params.DepthColumn = { static_cast<float>(m(0, 2)), static_cast<float>(m(1, 2)), static_cast<float>(m(2, 2)), static_cast<float>(m(3, 2)) };
-	params.WindowOffset = { static_cast<float>(static_cast<double>(posAdjust.x) - originX), static_cast<float>(static_cast<double>(posAdjust.y) - originY), fine.tileSize, 1.0f / fine.tileSize };
-	params.EyePosition = { mainPosAdjust.x - posAdjust.x, mainPosAdjust.y - posAdjust.y, mainPosAdjust.z - posAdjust.z, 0.0f };
-	params.FieldParams = { 1.0f / fine.cellSize, static_cast<float>((static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1)) * kTileTexels), static_cast<float>((static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1)) * kTileTexels), 1.0f / static_cast<float>(kTexels) };
-	params.FadeParams = { fine.tileSize * 0.5f, fine.fadeStart, 1.0f / (fine.fadeEnd - fine.fadeStart), 2.0f * fine.cellSize };
+	params.InverseRow0 = float4{ static_cast<float>(inverse[0][0]), static_cast<float>(inverse[0][1]), static_cast<float>(inverse[0][2]), 0.0f };
+	params.InverseRow1 = float4{ static_cast<float>(inverse[1][0]), static_cast<float>(inverse[1][1]), static_cast<float>(inverse[1][2]), 0.0f };
+	params.InverseRow2 = float4{ static_cast<float>(inverse[2][0]), static_cast<float>(inverse[2][1]), static_cast<float>(inverse[2][2]), 0.0f };
+	params.Translation = float4{ static_cast<float>(rows[0][3]), static_cast<float>(rows[1][3]), static_cast<float>(rows[2][3]), perspective ? 1.0f : 0.0f };
+	params.DepthColumn = float4{ static_cast<float>(m(0, 2)), static_cast<float>(m(1, 2)), static_cast<float>(m(2, 2)), static_cast<float>(m(3, 2)) };
+	params.WindowOffset = float4{ static_cast<float>(static_cast<double>(posAdjust.x) - originX), static_cast<float>(static_cast<double>(posAdjust.y) - originY), fine.tileSize, 1.0f / fine.tileSize };
+	params.EyePosition = float4{ mainPosAdjust.x - posAdjust.x, mainPosAdjust.y - posAdjust.y, mainPosAdjust.z - posAdjust.z, 0.0f };
+	params.FieldParams = float4{ 1.0f / fine.cellSize, static_cast<float>((static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1)) * kTileTexels), static_cast<float>((static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1)) * kTileTexels), 1.0f / static_cast<float>(kTexels) };
+	params.FadeParams = float4{ fine.tileSize * 0.5f, fine.fadeStart, 1.0f / (fine.fadeEnd - fine.fadeStart), 2.0f * fine.cellSize };
 	const float spacingScale = a_kind == DrawKind::Shadow ? 2.0f : 1.0f;
-	params.TessParams = { kMaxTessellation, 1.0f / (kMinSpacing * spacingScale), 1.0f / kDetailDistance, kMinNormalZ };
-	params.DetailParams = { mainPixelScale, 1.0f / (std::clamp(settings.TrianglePixels, 2.0f, 32.0f) * spacingScale), 1.0f / kAmplitudePixels, 0.0f };
+	params.TessParams = float4{ kMaxTessellation, 1.0f / (kMinSpacing * spacingScale), 1.0f / kDetailDistance, kMinNormalZ };
+	params.DetailParams = float4{ mainPixelScale, 1.0f / (std::clamp(settings.TrianglePixels, 2.0f, 32.0f) * spacingScale), 1.0f / kAmplitudePixels, 0.0f };
 	const bool blanket = blanketActive;
-	params.RangeParams = { maxBound, maxBound + (blanket ? blanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
+	params.RangeParams = float4{ maxBound, maxBound + (blanket ? blanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
 	const double blanketPeriod = static_cast<double>(kBlanketTexels);
 	const double blanketOffsetX = std::fmod(originX / kBlanketCell, blanketPeriod);
 	const double blanketOffsetY = std::fmod(originY / kBlanketCell, blanketPeriod);
-	params.BlanketParams = { static_cast<float>(((blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX) + 0.5) / blanketPeriod), static_cast<float>(((blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY) + 0.5) / blanketPeriod), blanket ? 1.0f : 0.0f, 1.0f / (kBlanketSpacing * spacingScale) };
-	params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketMinY) * kBlanketCell - originY), blanket ? 1.0f / std::max(blanketHeight, 1.0f) : 0.0f, 0.0f };
+	params.BlanketParams = float4{ static_cast<float>(((blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX) + 0.5) / blanketPeriod), static_cast<float>(((blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY) + 0.5) / blanketPeriod), blanket ? 1.0f : 0.0f, 1.0f / (kBlanketSpacing * spacingScale) };
+	params.BlanketWindow = float4{ static_cast<float>(static_cast<double>(blanketMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketMinY) * kBlanketCell - originY), blanket ? 1.0f / std::max(blanketHeight, 1.0f) : 0.0f, 0.0f };
 	params.BlanketFade = BlanketFadeConstants(blanket, blanketCentre, originX, originY);
 	params.SlotParams[0] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1));
 	params.SlotParams[1] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1));
 	params.SlotParams[2] = kWindowTiles;
 	params.SlotParams[3] = static_cast<int32_t>(kSlots - 1);
-	params.WindowOffset1 = { static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse.tileSize, 1.0f / coarse.tileSize };
-	params.FieldParams1 = { 1.0f / coarse.cellSize, static_cast<float>((static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1)) * kTileTexels), static_cast<float>((static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1)) * kTileTexels), 2.0f * coarse.cellSize };
-	params.FadeParams1 = { coarse.tileSize * 0.5f, coarse.fadeStart, 1.0f / (coarse.fadeEnd - coarse.fadeStart), coarse.windowValid ? 1.0f : 0.0f };
+	params.WindowOffset1 = float4{ static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse.tileSize, 1.0f / coarse.tileSize };
+	params.FieldParams1 = float4{ 1.0f / coarse.cellSize, static_cast<float>((static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1)) * kTileTexels), static_cast<float>((static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1)) * kTileTexels), 2.0f * coarse.cellSize };
+	params.FadeParams1 = float4{ coarse.tileSize * 0.5f, coarse.fadeStart, 1.0f / (coarse.fadeEnd - coarse.fadeStart), coarse.windowValid ? 1.0f : 0.0f };
 	params.SlotParams1[0] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1));
 	params.SlotParams1[1] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1));
 	params.SlotParams1[2] = kWindowTiles;
@@ -2713,8 +2707,7 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 {
 	if (drawActive)
 		EndLandscapeDraw();
-	// A terrain page bake replays land draws flat into a tile
-	if (shaderCompileFailed || !windowValid || globals::features::extendedMaterials.terrainVTBake.IsBaking())
+	if (shaderCompileFailed || !windowValid)
 		return;
 
 	const bool learnLayout = a_kind == DrawKind::Lighting && !lightingLayoutSeen;

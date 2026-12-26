@@ -1,3 +1,15 @@
+// Under ORG the shared constant buffers are heap reads through the push block (ORG_SHARED_CONSTANTS).
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// D3D11: t0, u0, s0. ORG: the shared constants and three handles in the push block (Common/OrgResources.hlsli).
+#define DIFFUSE_IBL_RESOURCES(X)               \
+	X(SHARED, ConstantBuffer, Shared, 0)       \
+	X(SRV, TextureCube<float4>, EnvTexture, 0) \
+	X(UAV, RWTexture2D<float4>, IBLTexture, 0) \
+	X(SAMPLER, SamplerState, LinearSampler, 0)
+ORG_PUSH_BLOCK(DIFFUSE_IBL_RESOURCES(ORG_HANDLE))
+
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/Math.hlsli"
@@ -5,14 +17,10 @@
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 
 #if defined(AURORA_SKY_LIGHT)
-#	include "Common/ColorManagement.hlsli"
 #	include "ProceduralNightSky/ProceduralNightSky.hlsli"
 #endif
 
-TextureCube<float4> EnvTexture : register(t0);
-RWTexture2D<sh2> IBLTexture : register(u0);
-
-SamplerState LinearSampler : register(s0);
+DIFFUSE_IBL_RESOURCES(ORG_RESOURCE)
 
 // 16x16 threads, each integrating a 4x4 patch: single point samples alias small bright
 // features (sunlit cloud edges) into a biased, flickering SH.

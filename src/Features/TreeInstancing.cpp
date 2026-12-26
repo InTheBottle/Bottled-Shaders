@@ -119,7 +119,7 @@ namespace
 	// WorldMap shares its bit with SoftBody.
 	constexpr std::uint32_t kLightingRejectedBits =
 		Bit(LightingFlags::Skinned) | Bit(LightingFlags::FurShells) | Bit(LightingFlags::FurShellsDepth) |
-		Bit(LightingFlags::Reflections) | Bit(LightingFlags::WorldMap) | Bit(LightingFlags::TreeInstancing);
+		Bit(LightingFlags::WorldMap) | Bit(LightingFlags::TreeInstancing);
 
 	struct BatchConstants
 	{
@@ -385,7 +385,7 @@ bool TreeInstancing::ShouldCapture(View a_view) const
 	// shadow maps alone. Interiors batch only in those.
 	const bool interior = globals::game::tes && globals::game::tes->interiorCell;
 	return settings.Enabled && viewEnabled && loaded && hooksInstalled && !shaderUnavailable[static_cast<std::size_t>(KindOf(a_view))] &&
-	       globals::shaderCache->IsEnabled() && globals::game::tes && (!interior || a_view == View::LightShadow);
+	       globals::game::tes && (!interior || a_view == View::LightShadow);
 }
 
 std::optional<TreeInstancing::View> TreeInstancing::CurrentView() const
@@ -665,7 +665,7 @@ void TreeInstancing::CaptureLightingGeometry(RE::BSShader* a_shader, RE::BSRende
 	bool batchable = false;
 	if (!vertexShader || !boundVertexShader) {
 		++stats.rejectedNoCustomShader;
-	} else if (!(pixelDescriptor & Bit(LightingFlags::Deferred)) || (pixelDescriptor & Bit(LightingFlags::Reflections)) ||
+	} else if (!(pixelDescriptor & Bit(LightingFlags::Deferred)) ||
 			   (state->permutationData.ExtraShaderDescriptor & reflections)) {
 		++stats.rejectedForward;
 	} else if (SIE::ShaderCache::GetLightingTechnique(vertexDescriptor) != SIE::ShaderCache::LightingShaderTechniques::TreeAnim ||
@@ -787,7 +787,7 @@ bool TreeInstancing::OnDrawIndexed(ID3D11DeviceContext* a_context, UINT a_indexC
 
 		if (KindOf(key.view) == Kind::Lighting) {
 			if (auto& lightLimitFix = globals::features::lightLimitFix; lightLimitFix.loaded) {
-				const auto& strict = lightLimitFix.strictLightDataTemp;
+				const auto& strict = lightLimitFix.strictLightData;
 				key.strictLights = strict.NumStrictLights;
 				key.roomIndex = strict.RoomIndex;
 				key.shadowBitMask = strict.ShadowBitMask;

@@ -29,18 +29,38 @@ namespace Util
 	/** @brief Returns the latest completed celestial-transition generation. */
 	[[nodiscard]] std::uint32_t GetCompletedCelestialTransitionGeneration();
 
-	float4 TryGetWaterData(float offsetX, float offsetY);
+	/**
+	* @brief Water colour and absolute water height (w) of the exterior cell at a_position, or a height of -FLT_MAX without one.
+	* Reads the game: the snapshot's core capture calls it (Snapshot::CoreFrame::water); record code reads the block.
+	*/
+	float4 TryGetWaterData(const RE::NiPoint3& a_position);
+	/**
+	* @brief far, near, far - near, far * near of the main camera. Inside a snapshot capture it reads the game; elsewhere it reads
+	* the adopted snapshot's core block.
+	*/
 	float4 GetCameraData();
+	/** @brief Whether the TAA shader's flag is on: CS's copy of what SetTemporal last set (the engine's value before that). */
 	bool GetTemporal();
 	// Toggle the ISTemporalAA scene-resolve flag (companion to GetTemporal).
 	void SetTemporal(bool enabled);
 	// Disable vanilla TAA (bUseTAA:Display). CS drives TAA itself.
 	void DisableVanillaTAA();
+	/**
+	* @brief The world FOV in degrees as drawn: the camera's worldFOV plus its fovOffset. In a snapshot capture from the game, elsewhere
+	* from the core block.
+	*/
+	float GetWorldFOVDegrees();
+	/** @brief The vertical FOV from the world FOV and the display's aspect. */
 	float GetVerticalFOVRad();
+	/** @brief The display size the frame renders for: the adopted DisplaySize frame variable. Render owner. */
+	float2 DisplaySize();
 
+	/** @brief The eye the frame draws with (posAdjust): native's frame camera on the render owner, else the engine's renderer state. */
 	RE::NiPoint3 GetEyePosition();
 
-	float2 ConvertToDynamic(float2 a_size, bool a_ignoreLock = false);
+	/** @brief The size the world renders at before the upscale: the adopted RenderSize frame variable. Render owner. */
+	float2 RenderSize();
+
 
 	// Game unit conversions
 	namespace Units
@@ -64,7 +84,6 @@ namespace Util
 		// Distance conversions
 		inline float GameUnitsToMeters(float gameUnits) { return gameUnits * GAME_UNIT_TO_M; }
 		inline float GameUnitsToCm(float gameUnits) { return gameUnits * GAME_UNIT_TO_CM; }
-		inline float GameUnitsToKm(float gameUnits) { return gameUnits * GAME_UNIT_TO_KM; }
 		inline float GameUnitsToFeet(float gameUnits) { return gameUnits * GAME_UNIT_TO_FEET; }
 		inline float GameUnitsToInches(float gameUnits) { return gameUnits * GAME_UNIT_TO_INCHES; }
 
@@ -126,7 +145,10 @@ namespace Util
 		uint x;
 		uint y;
 	};
-	DispatchCount GetScreenDispatchCount(bool a_dynamic = true);
+	/** @brief 8x8 thread groups that cover the render size. */
+	DispatchCount RenderDispatchCount();
+	/** @brief 8x8 thread groups that cover the display size. */
+	DispatchCount DisplayDispatchCount();
 
 	/** @brief Pixel rectangle with an inclusive minimum and an exclusive maximum. */
 	struct ScreenRect
@@ -151,13 +173,6 @@ namespace Util
 	 * @return The clamped rectangle, empty when the box is outside the view, or the whole target when it crosses the eye plane.
 	 */
 	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size);
-
-	/**
-	 * @brief Checks if dynamic resolution is currently enabled.
-	 *
-	 * @return true if dynamic resolution is enabled, false otherwise.
-	 */
-	bool IsDynamicResolution();
 
 	/**
 	 * Usage:
@@ -249,6 +264,10 @@ namespace Util
 	std::string FormatTESForm(const RE::TESForm* form);
 	std::string FormatWeather(const RE::TESWeather* weather);
 
+	/**
+	* @brief An interior cell, or a worldspace without sky or with fixed dimensions. Inside a snapshot capture it reads the
+	* game; elsewhere the adopted snapshot's core block (Snapshot::CoreFrame::noSky).
+	*/
 	bool IsInterior();
 
 	/** @brief Sun disc visibility in [0, 1] from its sky shader blend alpha; 0 when the sun is missing or hidden. */

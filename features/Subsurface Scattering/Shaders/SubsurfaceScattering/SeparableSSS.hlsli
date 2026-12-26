@@ -92,6 +92,15 @@
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
 
+/**
+* ColorTexture's UV for a DR-space UV. DR-space UVs address the rendered part of a display-size texture (the depth);
+* ColorTexture is render size, so the rendered part is all of it.
+*/
+float2 SSSColorUV(float2 texcoordDR)
+{
+	return texcoordDR * FrameBuffer::DynamicResolutionParams2.xy;
+}
+
 float4 SSSSBlurCS(
 	float2 texcoord,
 	float2 dir,
@@ -104,7 +113,7 @@ float4 SSSSBlurCS(
 	float2 texcoordNonDR = texcoord * FrameBuffer::DynamicResolutionParams2.xy;
 
 	// Input is already linear and albedo-free from the pre-pass
-	float4 colorM = ColorTexture.SampleLevel(PointSampler, texcoord, 0);
+	float4 colorM = ColorTexture.SampleLevel(PointSampler, SSSColorUV(texcoord), 0);
 
 	if (sssAmount == 0)
 		return colorM;
@@ -113,20 +122,21 @@ float4 SSSSBlurCS(
 	float depthM = DepthTexture.SampleLevel(PointSampler, texcoord, 0).r;
 	depthM = SharedData::GetScreenDepth(depthM);
 
-	float2 profile = Profiles[profileIndex].xy;
+	float2 profile = ORG_CB(PerFrameSSS).Profiles[profileIndex].xy;
 	uint kernelOffset = profileIndex * SSSS_N_SAMPLES;
 
 	// Accumulate center sample, multiplying it with its gaussian weight:
 	float4 colorBlurred = colorM;
-	colorBlurred.rgb *= Kernels[kernelOffset].rgb;
+	colorBlurred.rgb *= SSSKernel(kernelOffset).rgb;
 
 	// World-space width
-	float distanceToProjectionWindow = 1.0 / tan(0.5 * radians(SSSS_FOVY));
+	float distanceToProjectionWindow = 1.0 / tan(0.5 * radians(ORG_CB(PerFrameSSS).SSSS_FOVY));
 	float scale = distanceToProjectionWindow / depthM;
 
 	// Calculate the final step to fetch the surrounding pixels:
 	float2 finalStep = scale * dir;
-	finalStep *= sssAmount;
+	// The rect is padded for amounts up to 1
+	finalStep *= saturate(sssAmount);
 	finalStep *= profile.x;  // Modulate it using the profile
 	// Scale the step into DR-UV space so blur width in rendered pixels stays consistent.
 	finalStep *= FrameBuffer::DynamicResolutionParams1.xy;
@@ -135,9 +145,13 @@ float4 SSSSBlurCS(
 	float jitter = Random::InterleavedGradientNoise(texcoord * SharedData::BufferDim.xy, SharedData::FrameCount) * Math::TAU;
 	float2x2 rotationMatrix = float2x2(cos(jitter), sin(jitter), -sin(jitter), cos(jitter));
 
+	// ColorTexture holds nothing defined outside the rect the passes ran over.
+	float2 rectMin = (SSS_SKIN_RECT.xy + 0.5) * SharedData::BufferDim.zw;
+	float2 rectMax = (SSS_SKIN_RECT.zw - 0.5) * SharedData::BufferDim.zw;
+
 	// Accumulate the other samples:
 	for (uint i = kernelOffset + 1; i < kernelOffset + SSSS_N_SAMPLES; i++) {
-		float2 offset = Kernels[i].a * finalStep;
+		float2 offset = SSSKernel(i).a * finalStep;
 
 		// Apply randomized rotation
 		offset = mul(offset, rotationMatrix);
@@ -146,20 +160,22 @@ float4 SSSSBlurCS(
 
 		// Clamp to the DR-rendered region to avoid sampling outside it.
 		sampleCoord = FrameBuffer::ClampDynamicResolutionAdjustedScreenPosition(sampleCoord, texcoordNonDR);
+		sampleCoord = clamp(sampleCoord, rectMin, rectMax);
 
-		float3 color = ColorTexture.SampleLevel(PointSampler, sampleCoord, 0).rgb;
+		float3 color = ColorTexture.SampleLevel(PointSampler, SSSColorUV(sampleCoord), 0).rgb;
 
 		float depth = DepthTexture.SampleLevel(PointSampler, sampleCoord, 0).r;
 		depth = SharedData::GetScreenDepth(depth);
 
 		// If the difference in depth is huge, we lerp color back to "colorM":
 		float s = saturate(profile.y * distanceToProjectionWindow * abs(depthM - depth));
-		if (SSSGetMatchingAmount(MaskTexture.SampleLevel(PointSampler, sampleCoord, 0).xy, profileIndex) <= 1e-5)
+		float2 sampleMask = MaskTexture.SampleLevel(PointSampler, sampleCoord, 0).xy;
+		if (SSSGetMatchingAmount(sampleMask, profileIndex) <= 1e-5)
 			s = 1.0;
 		color = lerp(color, colorM.rgb, s * s);
 
 		// Accumulate:
-		colorBlurred.rgb += Kernels[i].rgb * color.rgb;
+		colorBlurred.rgb += SSSKernel(i).rgb * color.rgb;
 	}
 
 	return colorBlurred;

@@ -2,7 +2,13 @@
 #define PHYSICAL_SKY_CLOUD_VOXEL_VIEW_HLSLI
 
 #ifdef CLOUD_VOXEL_VIEW
-cbuffer VoxelViewDispatch : register(b3) { uint4 VoxelScreenRect; };
+// ORG: the CloudDispatch latch (Volumetrics.cs.hlsl's push block), which the main view reads as StormScreenRect.
+ORG_GLOBAL_LATCH_BEGIN(VoxelViewDispatchData, VoxelViewDispatch, 3)
+uint4 VoxelScreenRect;
+ORG_GLOBAL_LATCH_END(VoxelViewDispatchData, CloudDispatch, 3)
+#	if defined(CS_ORG_BINDLESS)
+static uint4 VoxelScreenRect = CloudDispatch.VoxelScreenRect;
+#	endif
 
 // Both integrals represent the same full-resolution checkerboard pixel.
 // Composite before the shared temporal reconstruction, without spatial upsampling.
@@ -57,7 +63,7 @@ void StoreVoxelCloudSample(uint2 tid, float4 voxelColor, float voxelDepth)
 	// Depth belongs to this phase's ray, not a min/max neighbour in the tile.
 	const float deviceDepth = CloudSceneDeviceDepth(pixel, 1u);
 	const float sceneDistance = FrameBuffer::ToStandardDepth(deviceDepth) >= 1.0 - 1e-6 ? info.rayMarchRange :
-	                                                        SharedData::GetScreenDepth(deviceDepth) / max(abs(mul(FrameBuffer::CameraView, float4(direction, 0)).z), 1e-6);
+	                                                                                      SharedData::GetScreenDepth(deviceDepth) / max(abs(mul(FrameBuffer::CameraView, float4(direction, 0)).z), 1e-6);
 	const float rangeEnd = sceneDistance;
 	float cursor = 0.0;
 	float2 interval = CloudVoxelInterval(eye, direction, cursor, true);
@@ -127,7 +133,7 @@ void StoreVoxelCloudSample(uint2 tid, float4 voxelColor, float voxelDepth)
 						          CloudAmbientTransport::ViewSource(position, context.ndf.height_fraction, density, ambientSky, ambientGround);
 					}
 					// Native NVDF integrates aerial perspective at each occupied step.
-					if (!ViewAtmosphere::Enabled()) {
+					if (!CloudAirFromViewAtmosphere()) {
 						const float4 air = SampleCloudAerialPerspective(direction, distance, 0.0);
 						source = source * air.a + air.rgb * opacity;
 					}

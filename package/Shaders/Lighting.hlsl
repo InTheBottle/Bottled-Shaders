@@ -4,14 +4,151 @@
 #define LIGHTING
 #define PHYSSKY_CACHED_DIRLIGHT_TR
 
+#if defined(CS_ORG_BINDLESS) && !defined(DCLF_BINDLESS)
+// The ORG build of the engine's Lighting draws, drawn by Drawcall Limit Fix's menu scenes family
+// (Features/DrawcallLimitFix/Features/MenuViews): a menu model's colour pass. A draw's engine constants (both stages' PerTechnique,
+// PerMaterial and PerGeometry, the alpha test reference), CS's permutation block, its textures' and samplers' heap indices and its
+// geometry are one latch region; a skinned draw's palettes are another (Common/Skinned.hlsli, ORG_LATCHED_BONES). FrameBuffer
+// (the engine's VS_PerFrame), SharedData and FeatureData are the shared constants, written at the anchor's run right after the
+// engine's batch, so they hold the camera the engine's draw would have read.
+// The world's CS features are off in this build: a menu scene has none of their frame inputs (light clusters, skylighting, the
+// cubemaps, the world's shadows, fog, wetness, Physical Sky's LUTs), so it shades as the vanilla shader with CS's material path.
+// LIGHTING_ORG_LINEAR (the menu models) keeps Linear Lighting's pipeline, as the engine's own draws have it in plain D3D11. The local
+// map's land goes without: its target shows the shader's output with no exposure or tonemapping after it.
+#	define LIGHTING_ORG
+#	undef LIGHT_LIMIT_FIX
+#	undef SKYLIGHTING
+#	undef IBL
+#	undef DYNAMIC_CUBEMAPS
+#	undef CLOUD_SHADOWS
+#	undef TERRAIN_SHADOWS
+#	undef VOLUMETRIC_SHADOWS
+#	undef SCREEN_SPACE_SHADOWS
+#	undef SCREEN_SPACE_GI
+#	undef WETNESS_EFFECTS
+#	undef WATER_EFFECTS
+#	undef WATER_BLENDING
+#	undef TERRAIN_BLENDING
+#	undef TERRAIN_VARIATION
+#	undef EXTENDED_MATERIALS
+#	undef EXTENDED_TRANSLUCENCY
+#	undef EXP_HEIGHT_FOG
+#	undef PHYSICAL_SKY
+#	undef SSS
+#	undef CS_SKIN
+#	undef CS_SKIN_SHADING
+#	undef CS_HAIR_SHADING
+#	undef CS_HAIR
+#	undef GLINT
+#	undef LLFDEBUG
+#	if !defined(LIGHTING_ORG_LINEAR)
+#		undef ENABLE_LL
+#	endif
+#	define ORG_SHARED_CONSTANTS
+#	define ORG_HEADER_RESOURCES
+#	define ORG_LATCHED_BONES
+#	define ORG_LATCHED_PERMUTATION LightingDraw
+#	include "Common/OrgResources.hlsli"
+
+// A draw's latched values (LightingSceneConstants in Features/DrawcallLimitFix/Features/MenuViews/MenuScenes.h): the rows of the
+// engine's constant buffers as SetupTechnique, SetupMaterial and SetupGeometry wrote them (row_major matrices: their rows are the
+// registers).
+struct LightingOrgDraw
+{
+	float4 VSTechnique[4];  // VS b0: HighDetailRange, FogParam, FogNearColor, FogFarColor
+	float4 VSMaterial[3];   // VS b1: LeftEyeCenter, RightEyeCenter, TexcoordOffset
+	float4 VSGeometry[15];  // VS b2: World, PreviousWorld, EyePosition, LandBlendParams, TreeParams, WindTimers, TextureProj, IndexScale, WorldMapOverlayParameters
+	float4 PSTechnique[3];  // PS b0: FogColor, ColourOutputClamp, VPOSOffset
+	float4 PSMaterial[18];  // PS b1
+	float4 PSGeometry[30];  // PS b2
+	uint4 Descriptors;      // CS's permutation block: vertex, pixel, extra and extra feature descriptors
+	float EffectRadius;
+	uint BaseTextureIsWorking;
+	uint RenderToUI;
+	float AlphaTestRefRS;  // b11
+	uint VertexStride;
+	uint FirstIndex;
+	uint NullTexture;  // a null 2D view: what a register CS binds past t15 reads in this build
+	uint PositionsOffset;  // a dynamic shape's positions (float4 a vertex), from this draw's constants, modulo 2^32
+	uint4 Textures[4];  // t0-t15 heap indices
+	uint4 Samplers[4];  // s0-s15 sampler heap indices
+	uint2 VertexAddress;
+	uint2 IndexAddress;
+	uint2 VertexLayout;
+	uint2 Padding2;
+};
+
+#	include "Common/OrgSceneDraw.hlsli"
+
+#	define LIGHTING_ORG_RESOURCES(X)                \
+		X(SHARED, ConstantBuffer, Shared, 0)         \
+		X(LATCH, LightingOrgDraw, LightingDraw, 2)   \
+		X(EXTERN_LATCH, OrgSceneBones, Bones, 9)    \
+		X(EXTERN_LATCH, OrgSceneFrameRows, Frame, 12)  \
+		X(UNREAD, Texture2D<float4>, DepthTexture, 17) \
+		X(UNREAD_LATCH, DirectionalShadowLightData, DirectionalShadowLight, 98)
+ORG_PUSH_BLOCK(LIGHTING_ORG_RESOURCES(ORG_HANDLE))
+LIGHTING_ORG_RESOURCES(ORG_RESOURCE)
+
+#	include "Common/OrgSceneDrawBindings.hlsli"
+
+/** @brief The heap index of texture register a_register: the latched slot below t16, else the null view (CS's registers, read only by the features this build turns off). */
+uint LightingOrgTexture(uint a_register)
+{
+	return a_register < 16 ? LightingDraw.Textures[a_register >> 2][a_register & 3] : LightingDraw.NullTexture;
+}
+
+#	define LIGHTING_SRV(T, N, R) static T N = ResourceDescriptorHeap[LightingOrgTexture(R)];
+#	define LIGHTING_SAMPLER(T, N, R) static T N = SamplerDescriptorHeap[LightingDraw.Samplers[(R) >> 2][(R) & 3]];
+
+// The vertex pulling helpers (DCLFStream, DCLFAttribute): the ORG vertex stage reads its draw's vertex as the DCLF pulled stages do.
+#	define DCLF_PULLED_VERTICES
+#	include "Common/DCLFVertexPull.hlsli"
+#	undef DCLF_PULLED_VERTICES
+#endif
+
 #include "Common/ColorManagement.hlsli"
+#include "Common/DCLFObjects.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/LodLandscape.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/MotionBlur.hlsli"
-#include "Common/NeuralRenderingCategories.hlsli"
+#if defined(NEURAL_RENDERING)
+#	include "Common/NeuralRenderingCategories.hlsli"
+#endif
 #include "Common/Permutation.hlsli"
+
+// The pixel stage's pass descriptor. Under DCLF a pass carries the shadow bits the object can take (StaticShadowBits), and
+// the draw decides them as GetRenderPasses' light selection would this frame (BuildDrawsCS): ShadowDir unless its bound
+// meets no cascade (DCLFSunMiss), DefShadow when the sun or a local shadow light (DCLFLocalShadowMask) reaches it.
+uint PixelDescriptor()
+{
+#if defined(DCLF_BINDLESS)
+	uint descriptor = Permutation::PixelShaderDescriptor;
+	if (DCLFSunMiss)
+		descriptor &= ~Permutation::LightingFlags::ShadowDir;
+	if (!(descriptor & Permutation::LightingFlags::ShadowDir) && DCLFLocalShadowMask == 0)
+		descriptor &= ~Permutation::LightingFlags::DefShadow;
+	return descriptor;
+#else
+	return Permutation::PixelShaderDescriptor;
+#endif
+}
+
+#if defined(DCLF_BINDLESS_DRAW)
+// The draw's shadow lights (Light Limit Fix's ShadowBitMask, LightLimitFix.hlsli's ShadowBitMaskOf). GetRenderPasses gives a pass
+// shadow lights only where it lets the pass have deferred shadows (FUN_1414fcf80's flag, AE 0x1414adfb0): a translucent object
+// takes none unless it is screen-door faded, a decal or kAssumeShadowmask, which is when its static bits (StaticShadowBits) carry
+// DefShadow. BuildDrawsCS selects them by the bound alone, so a pass without DefShadow drops them here: a blended object would
+// otherwise take each light unshadowed (no DefShadow, no shadow mask) where the engine leaves it out.
+uint DCLFShadowLightMask()
+{
+	return (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) ? DCLFLocalShadowMask : 0;
+}
+#	define DCLF_SHADOW_LIGHT_MASK DCLFShadowLightMask()
+#endif
+
 #include "Common/Random.hlsli"
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
@@ -21,6 +158,18 @@
 #	include "SoftBody/SoftBody.hlsli"
 #endif
 #include "Common/Triplanar.hlsli"
+
+#if defined(DCLF_PULLED_ROWS)
+// The permutation block (b4) as the draw's pipeline row holds it (Permutation.hlsli, DCLF_PULLED_ROWS).
+void DCLFPermutationStatics()
+{
+	Permutation::VertexShaderDescriptor = DCLFPermutationVertexDescriptor();
+	Permutation::PixelShaderDescriptor = DCLFPermutationPixelDescriptor();
+	Permutation::ExtraShaderDescriptor = DCLFRowUint(DCLFPipelineRowAddress, kDCLFPermutationBlock + 8);
+	Permutation::ExtraFeatureDescriptor = DCLFRowUint(DCLFPipelineRowAddress, kDCLFPermutationBlock + 12);
+	Permutation::EffectRadius = DCLFRowFloat(DCLFPipelineRowAddress, kDCLFPermutationBlock + 16);
+}
+#endif  // DCLF_PULLED_ROWS
 
 #if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
 #	define SKIN
@@ -59,6 +208,11 @@
 
 // The terrain virtual texture bake blends the layers itself, so it never reads the virtual texture.
 #if defined(EM_VT_BAKE)
+#	undef EM_TERRAIN_VT
+#endif
+// ORG builds other than Drawcall Limit Fix's bind no terrain virtual texture (t23, t27, t32, t33), so their land blends its
+// layers directly, as with the virtual texture off.
+#if defined(CS_ORG_BINDLESS) && !defined(DCLF_BINDLESS)
 #	undef EM_TERRAIN_VT
 #endif
 
@@ -131,6 +285,17 @@ struct RasterOutput
 #if defined(SOFT_BODY) && defined(SKINNED)
 	float4 SoftBodyContact: TEXCOORD19;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
 #endif
+
+#if defined(DCLF_PULLED)
+	// Drawcall Limit Fix's plain draws (DCLF_PULLED): the draw's instance, by which the pixel stage reads its sequence as the vertex
+	// stage does (DCLFDrawSequence). One flat word: the five the stage reads (its rows and object word) cost a pixel shader 60 bytes of
+	// attribute storage a warp, which cost the terrain shader a warp of occupancy.
+	nointerpolation uint DCLFDrawInstance: TEXCOORD15;
+#	if defined(DCLF_DEPTH_TEX)
+	// The Z-prepass's alpha-tested pipelines (DCLF_DEPTH_TEX): the diffuse texture's and sampler's heap indices (DCLFDepthTexIndices).
+	nointerpolation uint2 DCLFDepthTex: TEXCOORD14;
+#	endif
+#endif
 };
 
 #if defined(SOFT_BODY) && defined(SKINNED) && !defined(PSHADER)
@@ -141,15 +306,72 @@ struct VS_OUTPUT : RasterOutput
 #else
 typedef RasterOutput VS_OUTPUT;
 #endif
+
+#if defined(DCLF_DEPTH_ALPHA)
+// The Z-prepass's alpha-tested builds whose alpha is the diffuse texture's at the mesh's own coordinates: the two stages carry only
+// what the alpha test reads. The others keep the colour pass's stages up to the test. The plugin decides from the pixel descriptor and
+// defines it for both stages (ShaderPrograms::LightingDepthAlpha), as the vertex stage's own defines lack some techniques.
+struct DCLF_DEPTH_ALPHA_VS_OUTPUT
+{
+	float4 Position: SV_POSITION0;
+	float3 Surface: TEXCOORD0;  // the texture coordinates, and the vertex colour's alpha
+	// The diffuse texture's heap index, its sampler's with the draw's kDCLFDepth* bits, the object word, and the draw's instance.
+	nointerpolation uint4 DCLFDraw: TEXCOORD1;
+};
+static const uint kDCLFDepthMeshVariation = 1u << 31;  // Terrain Variation applies to the mesh
+static const uint kDCLFDepthAlphaMask = 1u << 30;      // LightingFlags::AdditionalAlphaMask
+static const uint kDCLFDepthIndexMask = kDCLFDepthAlphaMask - 1;
+#endif
+
 #ifdef VSHADER
 
+#	if defined(LIGHTING_ORG)
+// The vertex stage's constants, from the draw's latch (LightingOrgDraw) and the shared FrameBuffer (VS_PerFrame is the engine's b12).
+static float4 HighDetailRange = LightingDraw.VSTechnique[0];
+static float4 FogParam = LightingDraw.VSTechnique[1];
+static float4 FogNearColor = LightingDraw.VSTechnique[2];
+static float4 FogFarColor = LightingDraw.VSTechnique[3];
+static float4 LeftEyeCenter = LightingDraw.VSMaterial[0];
+static float4 RightEyeCenter = LightingDraw.VSMaterial[1];
+static float4 TexcoordOffset = LightingDraw.VSMaterial[2];
+static row_major float3x4 World = float3x4(LightingDraw.VSGeometry[0], LightingDraw.VSGeometry[1], LightingDraw.VSGeometry[2]);
+static row_major float3x4 PreviousWorld = float3x4(LightingDraw.VSGeometry[3], LightingDraw.VSGeometry[4], LightingDraw.VSGeometry[5]);
+static float4 EyePosition = LightingDraw.VSGeometry[6];
+static float4 LandBlendParams = LightingDraw.VSGeometry[7];
+static float4 TreeParams = LightingDraw.VSGeometry[8];
+static float2 WindTimers = LightingDraw.VSGeometry[9].xy;
+static row_major float3x4 TextureProj = float3x4(LightingDraw.VSGeometry[10], LightingDraw.VSGeometry[11], LightingDraw.VSGeometry[12]);
+static float IndexScale = LightingDraw.VSGeometry[13].x;
+static float4 WorldMapOverlayParameters = LightingDraw.VSGeometry[14];
+static row_major float3x3 ScreenProj = (float3x3)FrameBuffer::CameraView;
+static row_major float4x4 ViewProj = FrameBuffer::CameraViewProj;
+static float3 BonesPivot = FrameBuffer::CameraPosAdjust.xyz;
+static float3 PreviousBonesPivot = FrameBuffer::CameraPreviousPosAdjust.xyz;
+#	else
 cbuffer PerTechnique : register(b0)
 {
 	float4 HighDetailRange : packoffset(c0);  // loaded cells center in xy, size in zw
+#	if !defined(DCLF_BINDLESS)
 	float4 FogParam : packoffset(c1);
 	float4 FogNearColor : packoffset(c2);
 	float4 FogFarColor : packoffset(c3);
+#	endif  // !DCLF_BINDLESS
 };
+
+#	if defined(DCLF_BINDLESS)
+// The fog: the frame's, the same in every technique and drifting with the time of day, so Drawcall Limit Fix keeps it in a block
+// of its own for the whole frame (SceneStore::Tables::frameFog) and no technique row changes with it. No other shader uses VS b13.
+cbuffer DCLFFrameFog : register(b13)
+{
+	float4 FogParam : packoffset(c0);
+	float4 FogNearColor : packoffset(c1);
+	float4 FogFarColor : packoffset(c2);
+	// The extras' frame inputs (LightingConstants.h, ExtrasFrame): the land blend's position in xy, and the ProjectedUV projection
+	// (row vectors; TextureProj is World x this, DCLFTextureProjOf). An object's extras rows hold only its static parts.
+	float4 DCLFExtrasLandBlend : packoffset(c3);
+	row_major float4x4 DCLFExtrasProjection : packoffset(c4);
+};
+#	endif  // DCLF_BINDLESS
 
 cbuffer PerMaterial : register(b1)
 {
@@ -160,13 +382,17 @@ cbuffer PerMaterial : register(b1)
 
 cbuffer PerGeometry : register(b2)
 {
+#if !defined(DCLF_BINDLESS)
 	row_major float3x4 World : packoffset(c0);
 	row_major float3x4 PreviousWorld : packoffset(c3);
+#endif  // !DCLF_BINDLESS
 	float4 EyePosition : packoffset(c6);
+#if !defined(DCLF_BINDLESS)
 	float4 LandBlendParams : packoffset(c7);  // offset in xy, gridPosition in yw
 	float4 TreeParams : packoffset(c8);       // wind magnitude in y, amplitude in z, leaf frequency in w
 	float2 WindTimers : packoffset(c9);
 	row_major float3x4 TextureProj : packoffset(c10);
+#endif  // !DCLF_BINDLESS
 	float IndexScale : packoffset(c13);
 	float4 WorldMapOverlayParameters : packoffset(c14);
 };
@@ -175,16 +401,104 @@ cbuffer PerGeometry : register(b2)
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #	endif
 
+#	if defined(__hlsl_dx_compiler) && !defined(__spirv__)
+// DXIL refuses two blocks at one register, and FrameBuffer's PerFrame is b12 too (SPIR-V lets both read the frame's VS b12). Space 1
+// keeps it apart; DCLF's D3D12 builds read both as VS b12 (DrawcallLimitFix FrameSource, DxilReflection).
+cbuffer VS_PerFrame : register(b12, space1)
+#	else
 cbuffer VS_PerFrame : register(b12)
+#	endif
 {
 	row_major float3x3 ScreenProj : packoffset(c0);
-	row_major float4x4 Proj : packoffset(c4);
 	row_major float4x4 ViewProj : packoffset(c8);
-#	if defined(SKINNED)
+#	if defined(SKINNED) || defined(DCLF_BINDLESS)
+	// posAdjust and its previous value (FrameBuffer's CameraPosAdjust and CameraPreviousPosAdjust): the
+	// skinning pivot, and under DCLF_BINDLESS also the eye the absolute object records are made relative to.
 	float3 BonesPivot : packoffset(c40);
 	float3 PreviousBonesPivot : packoffset(c41);
-#	endif  // SKINNED
+#	endif  // SKINNED || DCLF_BINDLESS
 };
+#	endif  // LIGHTING_ORG
+
+#if defined(DCLF_BINDLESS)
+// The placement holds World and PreviousWorld absolute, so one row serves every epoch and every camera;
+// the vertex stage makes them relative to this epoch's eye and previous eye, the subtraction the engine
+// does on the CPU for its own draws. `precise` keeps it the same single float subtraction (so the depth
+// and colour epochs, and the native draws, agree to the bit) rather than something folded into the
+// transform that follows.
+#	define DCLF_VS_WORLD float3x4(                                         \
+		DCLFPlacements[DCLFObjectIndex].World[0] - float4(0, 0, 0, BonesPivot.x), \
+		DCLFPlacements[DCLFObjectIndex].World[1] - float4(0, 0, 0, BonesPivot.y), \
+		DCLFPlacements[DCLFObjectIndex].World[2] - float4(0, 0, 0, BonesPivot.z))
+#	define DCLF_VS_PREVIOUS_WORLD float3x4(                                                 \
+		DCLFPlacements[DCLFObjectIndex].PreviousWorld[0] - float4(0, 0, 0, PreviousBonesPivot.x), \
+		DCLFPlacements[DCLFObjectIndex].PreviousWorld[1] - float4(0, 0, 0, PreviousBonesPivot.y), \
+		DCLFPlacements[DCLFObjectIndex].PreviousWorld[2] - float4(0, 0, 0, PreviousBonesPivot.z))
+// Tree animation is per object for the same reason World is: with DCLF_BINDLESS the PerGeometry
+// buffer is one block for the whole pipeline, and a tree's wind amplitude and clock are its own.
+// Likewise the landscape blend parameters (MTLand) and the ProjectedUV texture matrix: the object's extras rows (its static parts)
+// completed from the frame's inputs (DCLFFrameFog c3-c7) and its placement, as the engine's SetupGeometry makes them.
+// An object without extras points at row 0, which nothing reads for it.
+float4 DCLFLandBlendParamsOf(uint a_object)
+{
+	const float4 own = DCLFExtras[DCLFObjects[a_object].DCLFExtraOffset];
+	// The blend position less the object's translation (absolute).
+	return float4(own.xy, DCLFExtrasLandBlend.xy - float2(DCLFPlacements[a_object].World[0].w, DCLFPlacements[a_object].World[1].w));
+}
+float3x4 DCLFTextureProjOf(uint a_object)
+{
+	const uint extras = DCLFObjects[a_object].DCLFExtraOffset;
+	// How it is made, in the static land-blend row's x (kTextureProj*): the shape's own rows (2), the projection alone (1, the
+	// Envmap technique), or World x the projection (0); TextureProj's rows are the product's columns.
+	const float mode = DCLFExtras[extras].x;
+	if (mode == 2)
+		return float3x4(DCLFExtras[extras + 1], DCLFExtras[extras + 2], DCLFExtras[extras + 3]);
+	float4x4 product = DCLFExtrasProjection;
+	if (mode == 0) {
+		const float4 w0 = DCLFPlacements[a_object].World[0], w1 = DCLFPlacements[a_object].World[1], w2 = DCLFPlacements[a_object].World[2];
+		const float4x4 world = float4x4(float4(w0.x, w1.x, w2.x, 0), float4(w0.y, w1.y, w2.y, 0), float4(w0.z, w1.z, w2.z, 0), float4(w0.w, w1.w, w2.w, 1));
+		product = mul(world, DCLFExtrasProjection);
+	}
+	const float4x4 columns = transpose(product);
+	return float3x4(columns[0], columns[1], columns[2]);
+}
+#	define DCLF_VS_LAND_BLEND_PARAMS DCLFLandBlendParamsOf(DCLFObjectIndex)
+#	define DCLF_VS_TEXTURE_PROJ DCLFTextureProjOf(DCLFObjectIndex)
+#	if defined(DCLF_PULLED)
+// A pulled draw's object word is its sequence's, which main reads first: these are assigned there (DCLFVertexObjectStatics).
+static precise float3x4 World;
+static precise float3x4 PreviousWorld;
+static float4 TreeParams;
+static float2 WindTimers;
+static float4 LandBlendParams;
+static row_major float3x4 TextureProj;
+void DCLFVertexObjectStatics()
+{
+	World = DCLF_VS_WORLD;
+	PreviousWorld = DCLF_VS_PREVIOUS_WORLD;
+	TreeParams = DCLFTreeParamsOf(DCLFObjectIndex);
+	WindTimers = DCLFWindTimersOf(DCLFObjectIndex);
+	LandBlendParams = DCLF_VS_LAND_BLEND_PARAMS;
+	TextureProj = DCLF_VS_TEXTURE_PROJ;
+}
+#	else
+static precise float3x4 World = DCLF_VS_WORLD;
+static precise float3x4 PreviousWorld = DCLF_VS_PREVIOUS_WORLD;
+static float4 TreeParams = DCLFTreeParamsOf(DCLFObjectIndex);
+static float2 WindTimers = DCLFWindTimersOf(DCLFObjectIndex);
+static float4 LandBlendParams = DCLF_VS_LAND_BLEND_PARAMS;
+static row_major float3x4 TextureProj = DCLF_VS_TEXTURE_PROJ;
+#	endif
+#endif  // DCLF_BINDLESS
+
+// Drawcall Limit Fix draws a pipeline's depth and colour from two vertex modules when the Z-prepass is pulled (DCLF_PULLED):
+// the colour pass tests EQUAL against that depth, so the clip position is precise in every DCLF build, to the bit the same.
+// So do the game's own passes under DXC, with Utility's depth (DXC_PRECISE there): FXC's output happened to match.
+#if defined(DCLF_BINDLESS) || defined(__hlsl_dx_compiler)
+#	define DCLF_PRECISE precise
+#else
+#	define DCLF_PRECISE
+#endif
 
 #	if defined(TREE_ANIM)
 float2 GetTreeShiftVector(float4 position, float4 color, float4 treeParams, float2 windTimers)
@@ -197,9 +511,38 @@ float2 GetTreeShiftVector(float4 position, float4 color, float4 treeParams, floa
 }
 #	endif  // TREE_ANIM
 
-#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD) && !defined(LODLANDSCAPE) && !defined(LANDSCAPE) && !defined(SKINNED) && !defined(EYE)
+// Tree Wind binds its wind block (b3) and vertex data (t120) only for the engine's draws. Drawcall Limit Fix's draws read both from
+// the tree LOD wind buffer at t99 instead (Features/TreeWind/TreeLodWind.cpp), for the objects whose record names a block there.
+// ORG's own Lighting build has neither.
+#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD) && !defined(LODLANDSCAPE) && !defined(LANDSCAPE) && !defined(SKINNED) && !defined(EYE) && \
+		!defined(LIGHTING_ORG)
 #		define TREE_WIND_VS
+#		if defined(DCLF_PULLED) || defined(DCLF_PULLED_VERTICES)
+#			define TREE_WIND_ROWS
+// The tree LOD wind buffer: the frame's TreeWindCB in rows 0-4, latched by the depth commit, so the Z-prepass and the colour pass
+// read the same frame's wind. Then each object LOD tree shape's bend data (TreeShapes::BendRows).
+StructuredBuffer<uint4> DCLFTreeLodWind : register(t99);
+// The drawn shape's first row (the object record's word 6), and the vertex's index in its geometry. Set before the wind is read.
+static uint DCLFTreeLodStart;
+static uint DCLFVertexIndex;
+#			define TREE_WIND_BEND_ROW(a_row) DCLFTreeLodWind[DCLFTreeLodStart + (a_row)]
+#		endif
 #		include "TreeWind/TreeWind.hlsli"
+#		if defined(TREE_WIND_ROWS)
+// Whether a_object sways: it is a tree shape with bend data, and the wind is on. Fills the wind block first.
+bool DCLFTreeLodWindOf(uint a_object)
+{
+	DCLFTreeLodStart = DCLFTreeLodWindStartOf(a_object);
+	if (DCLFTreeLodStart == 0)
+		return false;
+	TreeWind::Wind = asfloat(DCLFTreeLodWind[0]);
+	TreeWind::Params = asfloat(DCLFTreeLodWind[1]);
+	TreeWind::Shape = asfloat(DCLFTreeLodWind[2]);
+	TreeWind::Detail = asfloat(DCLFTreeLodWind[3]);
+	TreeWind::Gusts = asfloat(DCLFTreeLodWind[4]);
+	return TreeWind::IsEnabled();
+}
+#		endif
 #	endif
 
 #	if defined(EXTENDED_MATERIALS) && defined(EM_TERRAIN_VT) && (defined(LODLANDSCAPE) || defined(LODLANDNOISE)) && !defined(WORLD_MAP)
@@ -207,31 +550,31 @@ float2 GetTreeShiftVector(float4 position, float4 color, float4 treeParams, floa
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #	endif
 
+#	if defined(DCLF_PULLED) || defined(DCLF_PULLED_VERTICES) || defined(LIGHTING_ORG)
+VS_OUTPUT DCLFShade(VS_INPUT input)
+#	else
 VS_OUTPUT main(VS_INPUT input
-#	if defined(FUR_SHELLS) || defined(TREE_INSTANCING)
-	, uint instanceID : SV_InstanceID
-#	endif
-#	if defined(SOFT_BODY_VS) || defined(TREE_WIND_VS)
-	, uint vertexID : SV_VertexID
-#	endif
+#		if defined(FUR_SHELLS) || defined(TREE_INSTANCING)
+	,
+	uint instanceID : SV_InstanceID
+#		endif
+#		if defined(SOFT_BODY_VS) || defined(TREE_WIND_VS)
+	,
+	uint vertexID : SV_VertexID
+#		endif
 )
+#	endif
 {
 	VS_OUTPUT vsout;
 
 #	if defined(TREE_INSTANCING)
 	// One draw covers a batch of trees: each reads the constants the engine wrote for it
 	const TreeInstancing::LightingInstance treeInstance = TreeInstancing::LoadLighting(instanceID);
-	const float3x4 geometryWorld = treeInstance.World;
-	const float3x4 geometryPreviousWorld = treeInstance.PreviousWorld;
-	const float4 geometryTreeParams = treeInstance.TreeParams;
-	const float2 geometryWindTimers = treeInstance.WindTimers;
-	const float3x4 geometryTextureProj = treeInstance.TextureProj;
-#	else
-	const float3x4 geometryWorld = World;
-	const float3x4 geometryPreviousWorld = PreviousWorld;
-	const float4 geometryTreeParams = TreeParams;
-	const float2 geometryWindTimers = WindTimers;
-	const float3x4 geometryTextureProj = TextureProj;
+	const float3x4 World = treeInstance.World;
+	const float3x4 PreviousWorld = treeInstance.PreviousWorld;
+	const float4 TreeParams = treeInstance.TreeParams;
+	const float2 WindTimers = treeInstance.WindTimers;
+	const float3x4 TextureProj = treeInstance.TextureProj;
 #	endif
 
 	precise float4 inputPosition = float4(input.Position.xyz, 1.0);
@@ -241,14 +584,26 @@ VS_OUTPUT main(VS_INPUT input
 		// LOD meshes carry simplified, rounded heights, so where they meet the loaded cells their edge steps away from
 		// the loaded land's. A vertex near the camera takes its height from the LAND data (LodTerrainSnap), so a
 		// boundary vertex on the 128-unit LAND grid lands on the loaded land's edge. The vanilla drop below still sinks
-		// the vertices inside the loaded cells. Utility.hlsl mirrors this for the depth prepass.
+		// the vertices inside the loaded cells. Utility.hlsl mirrors this for the depth prepass; Drawcall Limit Fix's prepass runs this.
 		// shortcut: between LOD edge vertices coarser than the grid the LOD edge stays a chord of the loaded land's;
 		// add a skirt if those slivers show.
-		inputPosition.z += LodTerrainSnap(mul(World, inputPosition).xyz) * rcp(World[2][2]);
+#		if defined(DCLF_BINDLESS)
+		// World is relative to the draw's eye. The world map's variant builds without this block, in the prepass too.
+		const float4 snapEye = float4(BonesPivot.xyz, 1.0);
+#		else
+		const float4 snapEye = LodTerrainEye;
+#		endif
+		inputPosition.z += LodTerrainSnap(mul(World, inputPosition).xyz, snapEye) * rcp(World[2][2]);
 	}
 #	endif
 #	if defined(LODLANDNOISE) || defined(LODLANDSCAPE)
-	inputPosition = LodLandscape::AdjustLodLandscapeVertexPositionMS(inputPosition, float4x4(geometryWorld, float4(0, 0, 0, 1)), HighDetailRange);
+#		if defined(DCLF_BINDLESS)
+	// Drawcall Limit Fix keeps HighDetailRange's centre absolute (EvaluateTechnique): relative here to the draw's eye, as World is,
+	// so the Z-prepass and the colour pass lower the same vertices whichever frame's camera their rows were written with.
+	inputPosition = LodLandscape::AdjustLodLandscapeVertexPositionMS(inputPosition, float4x4(World, float4(0, 0, 0, 1)), HighDetailRange - float4(BonesPivot.xy, 0, 0));
+#		else
+	inputPosition = LodLandscape::AdjustLodLandscapeVertexPositionMS(inputPosition, float4x4(World, float4(0, 0, 0, 1)), HighDetailRange);
+#		endif
 #	endif  // defined(LODLANDNOISE) || defined(LODLANDSCAPE)                                                                   \
 
 	precise float4 previousInputPosition = inputPosition;
@@ -267,7 +622,7 @@ VS_OUTPUT main(VS_INPUT input
 #	endif
 
 #	if defined(TREE_ANIM)
-	precise float2 treeShiftVector = GetTreeShiftVector(input.Position, input.Color, geometryTreeParams, geometryWindTimers);
+	precise float2 treeShiftVector = GetTreeShiftVector(input.Position, input.Color, TreeParams, WindTimers);
 	float3 normal = -1.0.xxx + 2.0.xxx * input.Normal.xyz;
 
 	inputPosition.xyz += normal.xyz * treeShiftVector.x;
@@ -275,8 +630,13 @@ VS_OUTPUT main(VS_INPUT input
 #	endif
 
 #	if defined(TREE_WIND_VS)
+#		if defined(TREE_WIND_ROWS)
+	const uint vertexID = DCLFVertexIndex;
+	if (DCLFTreeLodWindOf(DCLFObjectIndex)) {
+#		else
 	if (TreeWind::IsEnabled()) {
-		float nearScale = TreeWind::GetNearScale(World, input.Position.xyz);
+#		endif
+		precise float nearScale = TreeWind::GetNearScale(World, input.Position.xyz);
 		inputPosition.xy += TreeWind::GetOffset(input.Position.xyz, TreeWind::Wind.x, vertexID, nearScale);
 		previousInputPosition.xy += TreeWind::GetOffset(input.Position.xyz, TreeWind::Wind.y, vertexID, nearScale);
 	}
@@ -285,12 +645,21 @@ VS_OUTPUT main(VS_INPUT input
 #	if defined(SKINNED)
 	precise int4 actualIndices = 765.01.xxxx * input.BoneIndices.xyzw;
 
+#		if defined(DCLF_BINDLESS)
+	float3x4 previousWorldMatrix =
+		Skinned::GetBoneTransformMatrixBindless(DCLFObjects[DCLFObjectIndex].DCLFPreviousBoneOffset, DCLFObjects[DCLFObjectIndex].DCLFBoneRows, actualIndices, PreviousBonesPivot, input.BoneWeights);
+#		else
 	float3x4 previousWorldMatrix =
 		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot, input.BoneWeights);
+#		endif
 	precise float4 previousWorldPosition =
 		float4(mul(previousInputPosition, transpose(previousWorldMatrix)), 1);
 
+#		if defined(DCLF_BINDLESS)
+	float3x4 worldMatrix = Skinned::GetBoneTransformMatrixBindless(DCLFObjects[DCLFObjectIndex].DCLFBoneOffset, DCLFObjects[DCLFObjectIndex].DCLFBoneRows, actualIndices, BonesPivot, input.BoneWeights);
+#		else
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
+#		endif
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
 #		if defined(SOFT_BODY_VS)
@@ -310,18 +679,18 @@ VS_OUTPUT main(VS_INPUT input
 	float4 furRootViewPos = mul(ViewProj, furRootWorldPosition);
 #		endif
 
-	float4 viewPos = mul(ViewProj, worldPosition);
+	DCLF_PRECISE float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
-	precise float4 previousWorldPosition = float4(mul(geometryPreviousWorld, previousInputPosition), 1);
-	precise float4 worldPosition = float4(mul(geometryWorld, inputPosition), 1);
-	precise float4x4 world4x4 = float4x4(geometryWorld[0], geometryWorld[1], geometryWorld[2], float4(0, 0, 0, 1));
-#	if defined(TREE_INSTANCING)
+	precise float4 previousWorldPosition = float4(mul(PreviousWorld, previousInputPosition), 1);
+	precise float4 worldPosition = float4(mul(World, inputPosition), 1);
+	precise float4x4 world4x4 = float4x4(World[0], World[1], World[2], float4(0, 0, 0, 1));
+#		if defined(TREE_INSTANCING)
 	// Same arithmetic as the mul below compiles to, so the depth matches the depth prepass bit for bit
 	precise float4x4 modelView = TreeInstancing::MulRows(ViewProj, world4x4);
-#	else
+#		else
 	precise float4x4 modelView = mul(ViewProj, world4x4);
-#	endif
-	float4 viewPos = mul(modelView, inputPosition);
+#		endif
+	DCLF_PRECISE float4 viewPos = mul(modelView, inputPosition);
 
 #		if defined(FUR_SHELLS)
 	float furDroop = FurShells::GetDroop(furShell);
@@ -332,22 +701,29 @@ VS_OUTPUT main(VS_INPUT input
 #		endif
 #	endif  // SKINNED
 
-	const bool reverseProjection = FrameBuffer::IsReverseProjection(Proj);
 	vsout.Position = viewPos;
-
-#	if defined(LODLANDNOISE) || defined(LODLANDSCAPE)
-	float lodDepthBias = min(1, 1e-4 * max(0, FrameBuffer::ToStandardClipZ(viewPos, reverseProjection) - 70000)) * 0.5;
-	vsout.Position = FrameBuffer::OffsetClipDepth(vsout.Position, lodDepthBias, reverseProjection);
-#	elif defined(REVERSE_Z)
-	vsout.Position = Permutation::OffsetDecalDepth(vsout.Position);
+#	if defined(DCLF_BINDLESS)
+	// A decal's depth toward the eye (DCLFObjects.hlsli, DCLFDecalNudged), on top of the pipeline's depth bias.
+	// The view has no translation, so this entry of the matrix is the projection's: about -near.
+	vsout.Position = DCLFDecalNudged(vsout.Position, DCLFObjectIndex, abs(FrameBuffer::CameraViewProj[2][3]));
 #	endif
 
-	float2 uv = input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy;
+#	if defined(LODLANDNOISE) || defined(LODLANDSCAPE)
+	// Precise like viewPos: Drawcall Limit Fix's Z-prepass and colour pass compile this from two modules, and the colour pass tests
+	// EQUAL against the prepass's depth. Contracted differently in one of them (a fused multiply-add), the distant LOD land's depth
+	// moved by an ulp and its pixels went unshaded.
+	DCLF_PRECISE float lodDepthOffset = min(1, 1e-4 * max(0, viewPos.z - 70000)) * 0.5;
+	DCLF_PRECISE float lodDepth = viewPos.z + lodDepthOffset;
+	vsout.Position.z = lodDepth;
+#	endif
+
+	// Precise like the position: the Z-prepass's alpha test and the colour pass's must sample the same texels.
+	DCLF_PRECISE float2 uv = input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy;
 #	if defined(LANDSCAPE)
 	vsout.TexCoord0.zw = (uv * 0.010416667.xx + LandBlendParams.xy) * float2(1, -1) + float2(0, 1);
 #	elif defined(PROJECTED_UV) && !defined(SKINNED)
-	vsout.TexCoord0.z = mul(geometryTextureProj[0], inputPosition);
-	vsout.TexCoord0.w = mul(geometryTextureProj[1], inputPosition);
+	vsout.TexCoord0.z = mul(TextureProj[0], inputPosition);
+	vsout.TexCoord0.w = mul(TextureProj[1], inputPosition);
 #	endif
 	vsout.TexCoord0.xy = uv;
 
@@ -358,14 +734,22 @@ VS_OUTPUT main(VS_INPUT input
 #	if defined(SKINNED)
 #		if defined(SOFT_BODY_VS)
 	float3x3 boneRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
+#		elif defined(DCLF_BINDLESS)
+	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrixBindless(DCLFObjects[DCLFObjectIndex].DCLFBoneOffset, DCLFObjects[DCLFObjectIndex].DCLFBoneRows, actualIndices, input.BoneWeights);
 #		else
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
 #		endif
 #	endif
 
 #	if !defined(MODELSPACENORMALS)
+#		if defined(LANDSCAPE)
+	// Land vertices store the tangent's x as (x + 1) / 2 (TESObjectLAND::CreateQuadGeometry). Vanilla's shader read it raw.
+	float tangentX = input.Position.w * 2 - 1;
+#		else
+	float tangentX = input.Position.w;
+#		endif
 	float3x3 tbn = float3x3(
-		float3(input.Position.w, input.Normal.w * 2 - 1, input.Bitangent.w * 2 - 1),
+		float3(tangentX, input.Normal.w * 2 - 1, input.Bitangent.w * 2 - 1),
 		input.Bitangent.xyz * 2.0.xxx + -1.0.xxx,
 		input.Normal.xyz * 2.0.xxx + -1.0.xxx);
 	float3x3 tbnTr = transpose(tbn);
@@ -381,9 +765,9 @@ VS_OUTPUT main(VS_INPUT input
 	vsout.TBN1.xyz = worldTbnTr[1];
 	vsout.TBN2.xyz = worldTbnTr[2];
 #		else
-	vsout.TBN0.xyz = mul(tbn, geometryWorld[0].xyz);
-	vsout.TBN1.xyz = mul(tbn, geometryWorld[1].xyz);
-	vsout.TBN2.xyz = mul(tbn, geometryWorld[2].xyz);
+	vsout.TBN0.xyz = mul(tbn, World[0].xyz);
+	vsout.TBN1.xyz = mul(tbn, World[1].xyz);
+	vsout.TBN2.xyz = mul(tbn, World[2].xyz);
 	float3x3 tempTbnTr = transpose(float3x3(vsout.TBN0.xyz, vsout.TBN1.xyz, vsout.TBN2.xyz));
 	tempTbnTr[0] = normalize(tempTbnTr[0]);
 	tempTbnTr[1] = normalize(tempTbnTr[1]);
@@ -408,8 +792,8 @@ VS_OUTPUT main(VS_INPUT input
 	// w carried the vanilla LOD blend ring weight; MTLandLODBlend draws as MTLand (State.cpp), so nothing reads it.
 	vsout.LandBlendWeights2 = float4(input.LandBlendWeights2.xyz, 0.0);
 #	elif defined(PROJECTED_UV) && !defined(SKINNED)
-	float3x3 texProjWorld3x3 = float3x3(geometryWorld[0].xyz, geometryWorld[1].xyz, geometryWorld[2].xyz);
-	vsout.TexProj = mul(texProjWorld3x3, geometryTextureProj[2].xyz);
+	float3x3 texProjWorld3x3 = float3x3(World[0].xyz, World[1].xyz, World[2].xyz);
+	vsout.TexProj = mul(texProjWorld3x3, TextureProj[2].xyz);
 #	endif
 
 #	if defined(EYE)
@@ -427,7 +811,7 @@ VS_OUTPUT main(VS_INPUT input
 #	endif  // VC
 
 	float fogColorParam = min(FogParam.w,
-		exp2(FogParam.z * log2(saturate(length(FrameBuffer::ToStandardClip(viewPos, reverseProjection)) * FogParam.y - FogParam.x))));
+		exp2(FogParam.z * log2(saturate(length(viewPos.xyz) * FogParam.y - FogParam.x))));
 
 	vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogColorParam);
 	vsout.FogParam.w = fogColorParam;
@@ -454,6 +838,166 @@ VS_OUTPUT main(VS_INPUT input
 
 	return vsout;
 }
+
+#	if defined(DCLF_PULLED) || defined(DCLF_PULLED_VERTICES) || defined(LIGHTING_ORG)
+// Drawcall Limit Fix's draws have no input assembly: every vertex stage loads its vertex's attributes itself, decoded as the
+// engine's input layout for the draw's vertex layout has them (VertexInput.cpp, BuildVertexElements; DCLFDrawVertexLayout, set
+// first), then shades them as the input assembler's (DCLFShade). One function for the Z-prepass's build and the colour pass's, so
+// the two compute the same positions (the colour pass tests EQUAL against the prepass's depth). The draw is indexed from the index
+// pool (IndexPool) with no vertex offset, so a_index is the geometry's own vertex index.
+// The attributes read here must match the mask the pipelines check the geometry's layout against (ShaderPrograms.cpp,
+// VertexAttributesOf: Lighting's), or a pipeline is built for a layout that lacks one and draws its defaults.
+VS_INPUT DCLFPulledInput(uint a_index, DCLFStream a_first, DCLFStream a_second)
+{
+	DCLFStreamsAt(a_index, a_first, a_second);
+	VS_INPUT input;
+	input.Position = DCLFPullPosition(a_first, a_second);
+	input.TexCoord0 = DCLFPullHalf2(1, a_first, a_second);
+#		if !defined(MODELSPACENORMALS)
+	input.Normal = DCLFPullUnorm4(3, 0, a_first, a_second);
+	input.Bitangent = DCLFPullUnorm4(4, 0, a_first, a_second);
+#		endif
+#		if defined(VC)
+	input.Color = DCLFPullUnorm4(5, 0, a_first, a_second);
+#			if defined(LANDSCAPE)
+	input.LandBlendWeights1 = DCLFPullUnorm4(7, 0, a_first, a_second);
+	input.LandBlendWeights2 = DCLFPullUnorm4(7, 4, a_first, a_second);
+#			endif
+#		endif
+#		if defined(SKINNED)
+	input.BoneWeights = DCLFPullHalf4(6, a_first, a_second);
+	input.BoneIndices = DCLFPullUnorm4(6, 8, a_first, a_second);
+#		endif
+#		if defined(EYE)
+	input.EyeParameter = DCLFPullFloat(8, a_first, a_second);
+#		endif
+	return input;
+}
+#	endif  // DCLF_PULLED || DCLF_PULLED_VERTICES
+
+#	if defined(DCLF_PULLED)
+// Drawcall Limit Fix's Z-prepass draws with plain indirect draws (MainOpaquePass): one per pipeline, which cannot bind a vertex
+// buffer, or push data, per draw. So this stage reads its draw's sequence (BuildDrawsCS: DrawSequence, at DCLFSequencesAddress
+// plus its instance's stride), and through it the draw's object word, material row and geometry, whose attributes it pulls
+// (DCLFPulledInput).
+// The draw's rows (refs, from its sequence's: the pipeline row's, then the material row's), and the blocks the pulled source reads
+// from them (ShaderPrograms.cpp, PulledLightingSource), before anything reads them.
+void DCLFRowStatics(uint4 a_rows)
+{
+	DCLFPipelineRowAddress = a_rows.xy;
+	DCLFMaterialRowAddress.ref = a_rows.zw;
+	DCLFPerTechniqueStatics();
+	DCLFPerMaterialStatics();
+	DCLFPerGeometryStatics();
+	DCLFPermutationStatics();
+}
+
+VS_OUTPUT DCLFPulledVertex(uint index, uint a_instance)
+{
+	const DeviceRef sequence = DCLFDrawSequence(a_instance);
+	DCLFObjectWord = DCLFSequenceObjectWord(sequence);
+	DCLFRowStatics(DCLFSequenceRows(sequence));  // the pipeline row's ref, the material row's
+	DCLFDrawVertexLayout = DCLFPipelineVertexLayout();
+	const uint4 vertexBuffer = DeviceLoad(uint4, DeviceRefAdd(sequence, 24));  // ref, size, stride
+	const uint4 streamBuffer = DeviceLoad(uint4, DeviceRefAdd(sequence, 40));
+	DCLFStream first, second;
+	first.address = vertexBuffer.xy;
+	first.stride = vertexBuffer.w;
+	second.address = streamBuffer.xy;
+	second.stride = streamBuffer.w;
+	const VS_INPUT input = DCLFPulledInput(index, first, second);
+
+	DCLFVertexObjectStatics();
+#		if defined(TREE_WIND_ROWS)
+	DCLFVertexIndex = index;
+#		endif
+	VS_OUTPUT vsout = DCLFShade(input);
+	// Terrain Blending's depth offset (Utility.hlsl, OFFSET_DEPTH) for a near terrain block's draw into the main depth, pushed per
+	// call in the word a shadow view's vertex layout takes (DrawPipelines.h, kZDrawPushOffsetDepth): 0 for every other Z-prepass call.
+	if (DCLFVertexLayout.x != 0)
+		vsout.Position.z += 10.0;
+	vsout.DCLFDrawInstance = a_instance;
+#		if defined(DCLF_DEPTH_TEX)
+	vsout.DCLFDepthTex = uint2(DCLFMaterialTextureIndex(0), DCLFMaterialSamplerIndex(0));
+#		endif
+	return vsout;
+}
+
+#		if defined(DCLF_DEPTH_ONLY)
+// The Z-prepass's build for a depth pipeline without a pixel stage (DCLF_DEPTH_ONLY): the clip position alone. It is
+// DCLFPulledVertex's, the colour pass's expression to the bit (the colour pass tests EQUAL against it); everything else that
+// computes is compiled away, PreviousWorld, the previous palette, the TBN and the fog with it.
+struct DCLF_DEPTH_VS_OUTPUT
+{
+	float4 Position: SV_POSITION0;
+};
+#			define DCLF_PULLED_VS_OUTPUT DCLF_DEPTH_VS_OUTPUT
+#		elif defined(DCLF_DEPTH_ALPHA)
+#			define DCLF_PULLED_VS_OUTPUT DCLF_DEPTH_ALPHA_VS_OUTPUT
+#		else
+#			define DCLF_PULLED_VS_OUTPUT VS_OUTPUT
+#		endif
+
+// The draw's lookups (its sequence, rows, statics, object and geometry) by each lane's own instance, with no loop keying them on a
+// wave-uniform draw. A wave can hold lanes of several draws, so the material descriptors are indexed with NonUniformResourceIndex
+// (PulledSource.cpp, PulledTexture).
+DCLF_PULLED_VS_OUTPUT main(uint index : SV_VertexID, uint a_instance : SV_InstanceID DCLF_START_INSTANCE_INPUT)
+{
+	DCLF_ADD_START_INSTANCE(a_instance);
+	DCLF_PULLED_VS_OUTPUT vsout;
+#		if defined(DCLF_DEPTH_ONLY)
+	vsout.Position = DCLFPulledVertex(index, a_instance).Position;
+#		elif defined(DCLF_DEPTH_ALPHA)
+	const VS_OUTPUT full = DCLFPulledVertex(index, a_instance);
+	vsout.Position = full.Position;
+	vsout.Surface = float3(full.TexCoord0.xy, full.Color.w);
+	vsout.DCLFDraw = uint4(full.DCLFDepthTex, DCLFObjectWord, a_instance);
+	if (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TVMeshVariation)
+		vsout.DCLFDraw.y |= kDCLFDepthMeshVariation;
+	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::AdditionalAlphaMask)
+		vsout.DCLFDraw.y |= kDCLFDepthAlphaMask;
+#		else
+	vsout = DCLFPulledVertex(index, a_instance);
+#		endif
+	return vsout;
+}
+#	elif defined(DCLF_PULLED_VERTICES)
+// Drawcall Limit Fix's device-generated draws (the colour pass, and the depth variants): one execution set's call switches
+// pipelines per draw, and so vertex layouts, which no input assembly can follow (an execution set's pipelines share their vertex
+// input state). The draw's push data carries its geometry's buffers (DCLFObjects.hlsli, DCLFPushData) and its pipeline row's
+// address, whose row holds the layout; the object statics above keep their initialisers (the object word is pushed too).
+VS_OUTPUT main(uint index : SV_VertexID)
+{
+	DCLFDrawVertexLayout = DCLFPushedVertexLayout();
+	DCLFStream first, second;
+	first.address = DCLFVertexBuffer.xy;
+	first.stride = DCLFVertexStride;
+	second.address = DCLFStreamBuffer.xy;
+	second.stride = DCLFStreamStride;
+#		if defined(TREE_WIND_ROWS)
+	DCLFVertexIndex = index;
+#		endif
+	return DCLFShade(DCLFPulledInput(index, first, second));
+}
+#	elif defined(LIGHTING_ORG)
+// The ORG build's vertex stage: the draw's vertex pulled as the input assembler reads it (its 16-bit index, then its attributes as
+// the engine's input layout for the draw's vertex layout decodes them), then the engine's stage (DCLFShade).
+VS_OUTPUT main(uint a_vertexID : SV_VertexID)
+{
+	DCLFDrawVertexLayout = LightingDraw.VertexLayout;
+	const uint indexNumber = LightingDraw.FirstIndex + a_vertexID;
+	const uint indexWord = DeviceLoad(uint, DeviceRefAdd(LightingDraw.IndexAddress, (indexNumber * 2) & ~3u));
+	const uint index = (indexNumber & 1) ? (indexWord >> 16) : (indexWord & 0xFFFF);
+	DCLFStream first = { LightingDraw.VertexAddress, LightingDraw.VertexStride };
+	DCLFStream second = { DeviceRef(0, 0), 0u };
+	VS_INPUT input = DCLFPulledInput(index, first, second);
+	// A dynamic shape, such as a face or hair, has no position in its vertex buffer (the layout flags it in the second stream, bit 54).
+	// Its draw latches them.
+	[branch] if (((DCLFDrawVertexLayout.y >> 12) & 1u) == 0)
+		input.Position = asfloat(OrgLatch_LightingDraw.Load4(OrgOffset_LightingDraw + LightingDraw.PositionsOffset + index * 16));
+	return DCLFShade(input);
+}
+#	endif  // DCLF_PULLED, DCLF_PULLED_VERTICES, LIGHTING_ORG
 #endif  // VSHADER
 
 #if defined(SOFT_BODY_CURVE)
@@ -528,14 +1072,18 @@ struct PS_OUTPUT
 	float4 Diffuse: SV_Target0;
 	float4 MotionVectors: SV_Target1;
 	float4 NormalGlossiness: SV_Target2;
+#	if defined(NEURAL_RENDERING)
 	// Neural Rendering material category; bound only for forward lighting draws after the deferred pass.
 	float4 Masks2: SV_Target7;
+#	endif
 };
 #endif
 
 #ifdef PSHADER
 
-#	if defined(EXTENDED_MATERIALS) && defined(MULTI_LAYER_PARALLAX) && defined(PROJECTED_UV)
+// The menus' models bind no inner layer beside the projected textures, so they keep the layer without a projection. In the world a
+// material object's projection is a placed static's.
+#	if defined(EXTENDED_MATERIALS) && defined(MULTI_LAYER_PARALLAX) && defined(PROJECTED_UV) && !defined(LIGHTING_ORG)
 #		define PROJECTED_MLP
 #	endif
 
@@ -545,6 +1093,208 @@ static const bool PBRTextures = true;
 static const bool PBRTextures = false;
 #	endif
 
+#	if defined(LIGHTING_ORG)
+// The ORG build reads the same slots from the heap (LIGHTING_SRV, LIGHTING_SAMPLER). The register declarations stay as they are
+// below: Drawcall Limit Fix rewrites those lines for its own builds (PulledSource.cpp).
+LIGHTING_SAMPLER(SamplerState, SampTerrainParallaxSampler, 1)
+
+#	if defined(LANDSCAPE)
+
+LIGHTING_SAMPLER(SamplerState, SampColorSampler, 0)
+
+#		define SampLandColor2Sampler SampColorSampler
+#		define SampLandColor3Sampler SampColorSampler
+#		define SampLandColor4Sampler SampColorSampler
+#		define SampLandColor5Sampler SampColorSampler
+#		define SampLandColor6Sampler SampColorSampler
+#		define SampNormalSampler SampColorSampler
+#		define SampLandNormal2Sampler SampColorSampler
+#		define SampLandNormal3Sampler SampColorSampler
+#		define SampLandNormal4Sampler SampColorSampler
+#		define SampLandNormal5Sampler SampColorSampler
+#		define SampLandNormal6Sampler SampColorSampler
+#		define SampRMAOSSampler SampColorSampler
+#		define SampLandRMAOS2Sampler SampColorSampler
+#		define SampLandRMAOS3Sampler SampColorSampler
+#		define SampLandRMAOS4Sampler SampColorSampler
+#		define SampLandRMAOS5Sampler SampColorSampler
+#		define SampLandRMAOS6Sampler SampColorSampler
+
+#	else
+
+LIGHTING_SAMPLER(SamplerState, SampColorSampler, 0)
+
+#		define SampNormalSampler SampColorSampler
+
+#		if defined(MODELSPACENORMALS) && !defined(LODLANDNOISE)
+LIGHTING_SAMPLER(SamplerState, SampSpecularSampler, 2)
+#		endif
+#		if defined(FACEGEN)
+LIGHTING_SAMPLER(SamplerState, SampTintSampler, 3)
+LIGHTING_SAMPLER(SamplerState, SampDetailSampler, 4)
+#		elif defined(PARALLAX)
+LIGHTING_SAMPLER(SamplerState, SampParallaxSampler, 3)
+#		elif defined(PROJECTED_UV) && !defined(SPARKLE)
+LIGHTING_SAMPLER(SamplerState, SampProjDiffuseSampler, 3)
+#		endif
+
+#		if (defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(SNOW_FLAG) || defined(EYE)) && !defined(FACEGEN)
+LIGHTING_SAMPLER(SamplerState, SampEnvSampler, 4)
+LIGHTING_SAMPLER(SamplerState, SampEnvMaskSampler, 5)
+#		endif
+
+#		if defined(TRUE_PBR) && !defined(FACEGEN)
+LIGHTING_SAMPLER(SamplerState, SampParallaxSampler, 4)
+#		endif
+#		if defined(TRUE_PBR)
+LIGHTING_SAMPLER(SamplerState, SampRMAOSSampler, 5)
+#		endif
+
+LIGHTING_SAMPLER(SamplerState, SampGlowSampler, 6)
+
+#		if defined(MULTI_LAYER_PARALLAX)
+LIGHTING_SAMPLER(SamplerState, SampLayerSampler, 8)
+#		elif defined(PROJECTED_UV) && !defined(SPARKLE)
+LIGHTING_SAMPLER(SamplerState, SampProjNormalSampler, 8)
+#		endif
+
+LIGHTING_SAMPLER(SamplerState, SampBackLightSampler, 9)
+
+#		if defined(PROJECTED_UV)
+LIGHTING_SAMPLER(SamplerState, SampProjDetailSampler, 10)
+#		endif
+
+LIGHTING_SAMPLER(SamplerState, SampCharacterLightProjNoiseSampler, 11)
+LIGHTING_SAMPLER(SamplerState, SampRimSoftLightWorldMapOverlaySampler, 12)
+
+#		if defined(WORLD_MAP) && (defined(LODLANDSCAPE) || defined(LODLANDNOISE))
+LIGHTING_SAMPLER(SamplerState, SampWorldMapOverlaySnowSampler, 13)
+#		endif
+
+#	endif
+
+#	if defined(LOD_LAND_BLEND)
+LIGHTING_SAMPLER(SamplerState, SampLandLodBlend1Sampler, 13)
+LIGHTING_SAMPLER(SamplerState, SampLandLodBlend2Sampler, 15)
+#	elif defined(LODLANDNOISE)
+LIGHTING_SAMPLER(SamplerState, SampLandLodNoiseSampler, 15)
+#	endif
+
+LIGHTING_SAMPLER(SamplerState, SampShadowMaskSampler, 14)
+
+#	if defined(LANDSCAPE)
+
+LIGHTING_SRV(Texture2D<float4>, TexColorSampler, 0)
+LIGHTING_SRV(Texture2D<float4>, TexLandColor2Sampler, 1)
+LIGHTING_SRV(Texture2D<float4>, TexLandColor3Sampler, 2)
+LIGHTING_SRV(Texture2D<float4>, TexLandColor4Sampler, 3)
+LIGHTING_SRV(Texture2D<float4>, TexLandColor5Sampler, 4)
+LIGHTING_SRV(Texture2D<float4>, TexLandColor6Sampler, 5)
+LIGHTING_SRV(Texture2D<float4>, TexNormalSampler, 7)
+LIGHTING_SRV(Texture2D<float4>, TexLandNormal2Sampler, 8)
+LIGHTING_SRV(Texture2D<float4>, TexLandNormal3Sampler, 9)
+LIGHTING_SRV(Texture2D<float4>, TexLandNormal4Sampler, 10)
+LIGHTING_SRV(Texture2D<float4>, TexLandNormal5Sampler, 11)
+LIGHTING_SRV(Texture2D<float4>, TexLandNormal6Sampler, 12)
+
+LIGHTING_SRV(Texture2D<float4>, TexLandTHDisp0Sampler, 92)
+LIGHTING_SRV(Texture2D<float4>, TexLandTHDisp1Sampler, 93)
+LIGHTING_SRV(Texture2D<float4>, TexLandTHDisp2Sampler, 94)
+LIGHTING_SRV(Texture2D<float4>, TexLandTHDisp3Sampler, 95)
+LIGHTING_SRV(Texture2D<float4>, TexLandTHDisp4Sampler, 96)
+LIGHTING_SRV(Texture2D<float4>, TexLandTHDisp5Sampler, 97)
+
+#		if defined(TRUE_PBR)
+
+LIGHTING_SRV(Texture2D<float4>, TexLandDisplacement0Sampler, 80)
+LIGHTING_SRV(Texture2D<float4>, TexLandDisplacement1Sampler, 81)
+LIGHTING_SRV(Texture2D<float4>, TexLandDisplacement2Sampler, 82)
+LIGHTING_SRV(Texture2D<float4>, TexLandDisplacement3Sampler, 83)
+LIGHTING_SRV(Texture2D<float4>, TexLandDisplacement4Sampler, 84)
+LIGHTING_SRV(Texture2D<float4>, TexLandDisplacement5Sampler, 85)
+
+LIGHTING_SRV(Texture2D<float4>, TexRMAOSSampler, 86)
+LIGHTING_SRV(Texture2D<float4>, TexLandRMAOS2Sampler, 87)
+LIGHTING_SRV(Texture2D<float4>, TexLandRMAOS3Sampler, 88)
+LIGHTING_SRV(Texture2D<float4>, TexLandRMAOS4Sampler, 89)
+LIGHTING_SRV(Texture2D<float4>, TexLandRMAOS5Sampler, 90)
+LIGHTING_SRV(Texture2D<float4>, TexLandRMAOS6Sampler, 91)
+
+#		endif
+
+#	else
+
+LIGHTING_SRV(Texture2D<float4>, TexColorSampler, 0)
+LIGHTING_SRV(Texture2D<float4>, TexNormalSampler, 1)  // normal in xyz, glossiness in w if not modelspacenormal
+
+#		if defined(MODELSPACENORMALS) && !defined(LODLANDNOISE)
+LIGHTING_SRV(Texture2D<float4>, TexSpecularSampler, 2)
+#		endif
+#		if defined(FACEGEN)
+LIGHTING_SRV(Texture2D<float4>, TexTintSampler, 3)
+LIGHTING_SRV(Texture2D<float4>, TexDetailSampler, 4)
+#		elif defined(PARALLAX)
+LIGHTING_SRV(Texture2D<float4>, TexParallaxSampler, 3)
+#		elif defined(PROJECTED_UV) && !defined(SPARKLE)
+LIGHTING_SRV(Texture2D<float4>, TexProjDiffuseSampler, 3)
+#		endif
+
+#		if (defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(SNOW_FLAG) || defined(EYE)) && !defined(FACEGEN)
+LIGHTING_SRV(TextureCube<float4>, TexEnvSampler, 4)
+LIGHTING_SRV(Texture2D<float4>, TexEnvMaskSampler, 5)
+#		endif
+
+#		if defined(TRUE_PBR) && !defined(FACEGEN)
+LIGHTING_SRV(Texture2D<float4>, TexParallaxSampler, 4)
+#		endif
+#		if defined(TRUE_PBR)
+LIGHTING_SRV(Texture2D<float4>, TexRMAOSSampler, 5)
+#		endif
+
+LIGHTING_SRV(Texture2D<float4>, TexGlowSampler, 6)
+
+#		if defined(MULTI_LAYER_PARALLAX)
+LIGHTING_SRV(Texture2D<float4>, TexLayerSampler, 8)
+#		elif defined(PROJECTED_UV) && !defined(SPARKLE)
+LIGHTING_SRV(Texture2D<float4>, TexProjNormalSampler, 8)
+#		endif
+
+LIGHTING_SRV(Texture2D<float4>, TexBackLightSampler, 9)
+
+#		if defined(PROJECTED_UV)
+LIGHTING_SRV(Texture2D<float4>, TexProjDetail, 10)
+#		endif
+
+LIGHTING_SRV(Texture2D<float4>, TexCharacterLightProjNoiseSampler, 11)
+#		if defined(DCLF_BINDLESS)
+// The character light's noise under DCLF (DrawPipelines.h: kCharacterLightRegister). The engine binds it at t11, but it is a
+// render target that alternates every frame: the frame record gives it, not the material row. A character-light pass reads it
+// here for both of t11's uses.
+LIGHTING_SRV(Texture2D<float4>, DCLFCharacterLightNoise, 125)
+#		endif
+LIGHTING_SRV(Texture2D<float4>, TexRimSoftLightWorldMapOverlaySampler, 12)
+
+#		if defined(WORLD_MAP) && (defined(LODLANDSCAPE) || defined(LODLANDNOISE))
+LIGHTING_SRV(Texture2D<float4>, TexWorldMapOverlaySnowSampler, 13)
+#		endif
+
+#	endif
+
+#	if defined(LOD_LAND_BLEND)
+LIGHTING_SRV(Texture2D<float4>, TexLandLodBlend1Sampler, 13)
+LIGHTING_SRV(Texture2D<float4>, TexLandLodBlend2Sampler, 15)
+#	elif defined(LODLANDNOISE)
+LIGHTING_SRV(Texture2D<float4>, TexLandLodNoiseSampler, 15)
+#	endif
+
+LIGHTING_SRV(Texture2D<float4>, TexShadowMaskSampler, 14)
+
+#	if defined(SKIN) && defined(CS_SKIN)
+LIGHTING_SRV(Texture2D<float4>, TexSkinExtraSampler, 71)
+LIGHTING_SRV(Texture2D<float4>, TexSkinWetnessSampler, 74)
+LIGHTING_SRV(Texture2D<float4>, TexSkinWetnessNormalSampler, 75)
+#	endif
+#	else
 SamplerState SampTerrainParallaxSampler : register(s1);
 
 #	if defined(LANDSCAPE)
@@ -704,7 +1454,7 @@ Texture2D<float4> TexRMAOSSampler : register(t5);
 Texture2D<float4> TexGlowSampler : register(t6);
 
 #		if defined(PROJECTED_MLP)
-Texture2D<float4> TexLayerSampler : register(t7);  // ExtendedMaterials::SetupMaterial
+Texture2D<float4> TexLayerSampler : register(t7);  // ExtendedMaterials::SetupMaterial, Integrations/ExtendedMaterials/ProjectedMultilayer.cpp
 Texture2D<float4> TexProjNormalSampler : register(t8);
 #		elif defined(MULTI_LAYER_PARALLAX)
 Texture2D<float4> TexLayerSampler : register(t8);
@@ -719,6 +1469,12 @@ Texture2D<float4> TexProjDetail : register(t10);
 #		endif
 
 Texture2D<float4> TexCharacterLightProjNoiseSampler : register(t11);
+#		if defined(DCLF_BINDLESS)
+// The character light's noise under DCLF (DrawPipelines.h: kCharacterLightRegister). The engine binds it at t11, but it is a
+// render target that alternates every frame: the frame record gives it, not the material row. A character-light pass reads it
+// here for both of t11's uses.
+Texture2D<float4> DCLFCharacterLightNoise : register(t125);
+#		endif
 Texture2D<float4> TexRimSoftLightWorldMapOverlaySampler : register(t12);
 
 #		if defined(WORLD_MAP) && (defined(LODLANDSCAPE) || defined(LODLANDNOISE))
@@ -738,7 +1494,71 @@ Texture2D<float4> TexSkinExtraSampler : register(t71);
 Texture2D<float4> TexSkinWetnessSampler : register(t74);
 Texture2D<float4> TexSkinSkSampler : register(t99);
 #	endif
+#	endif  // LIGHTING_ORG
 
+#	if defined(LIGHTING_ORG)
+// The pixel stage's constants, from the draw's latch (LightingOrgDraw).
+static float4 FogColor = LightingDraw.PSTechnique[0];
+static float4 ColourOutputClamp = LightingDraw.PSTechnique[1];
+static float4 VPOSOffset = LightingDraw.PSTechnique[2];
+
+static float4 LODTexParams = LightingDraw.PSMaterial[0];
+#		if !(defined(LANDSCAPE) && defined(TRUE_PBR))
+static float4 TintColor = LightingDraw.PSMaterial[1];
+static float4 EnvmapData = LightingDraw.PSMaterial[2];
+static float4 ParallaxOccData = LightingDraw.PSMaterial[3];
+static float4 SpecularColor = LightingDraw.PSMaterial[4];
+static float4 SparkleParams = LightingDraw.PSMaterial[5];
+static float4 MultiLayerParallaxData = LightingDraw.PSMaterial[6];
+#		else
+static float4 LandscapeTexture1GlintParameters = LightingDraw.PSMaterial[1];
+static float4 LandscapeTexture2GlintParameters = LightingDraw.PSMaterial[2];
+static float4 LandscapeTexture3GlintParameters = LightingDraw.PSMaterial[3];
+static float4 LandscapeTexture4GlintParameters = LightingDraw.PSMaterial[4];
+static float4 LandscapeTexture5GlintParameters = LightingDraw.PSMaterial[5];
+static float4 LandscapeTexture6GlintParameters = LightingDraw.PSMaterial[6];
+#		endif
+static float4 LightingEffectParams = LightingDraw.PSMaterial[7];
+static float4 IBLParams = LightingDraw.PSMaterial[8];
+#		if !defined(TRUE_PBR)
+static float4 LandscapeTexture1to4IsSnow = LightingDraw.PSMaterial[9];
+static float4 LandscapeTexture5to6IsSnow = LightingDraw.PSMaterial[10];
+static float4 LandscapeTexture1to4IsSpecPower = LightingDraw.PSMaterial[11];
+static float4 LandscapeTexture5to6IsSpecPower = LightingDraw.PSMaterial[12];
+static float4 SnowRimLightParameters = LightingDraw.PSMaterial[13];
+#		endif
+#		if defined(TRUE_PBR) && defined(LANDSCAPE)
+static float3 LandscapeTexture2PBRParams = LightingDraw.PSMaterial[9].xyz;
+static float3 LandscapeTexture3PBRParams = LightingDraw.PSMaterial[10].xyz;
+static float3 LandscapeTexture4PBRParams = LightingDraw.PSMaterial[11].xyz;
+static float3 LandscapeTexture5PBRParams = LightingDraw.PSMaterial[12].xyz;
+static float3 LandscapeTexture6PBRParams = LightingDraw.PSMaterial[13].xyz;
+#		endif
+static float4 CharacterLightParams = LightingDraw.PSMaterial[14];
+static uint PBRFlags = asuint(LightingDraw.PSMaterial[15].x);
+static float3 PBRParams1 = LightingDraw.PSMaterial[15].yzw;
+static float4 PBRParams2 = LightingDraw.PSMaterial[16];
+static float4 MaterialObjectRGBScale = LightingDraw.PSMaterial[17];
+
+static float3 DirLightDirection = LightingDraw.PSGeometry[0].xyz;
+static float3 DirLightColor = LightingDraw.PSGeometry[1].xyz;
+static float4 ShadowLightMaskSelect = LightingDraw.PSGeometry[2];
+static float4 MaterialData = LightingDraw.PSGeometry[3];
+static float AlphaTestRef = LightingDraw.PSGeometry[4].x;
+static float3 EmitColor = LightingDraw.PSGeometry[4].yzw;
+static float4 ProjectedUVParams = LightingDraw.PSGeometry[6];
+static float4 SSRParams = LightingDraw.PSGeometry[7];
+static float4 WorldMapOverlayParametersPS = LightingDraw.PSGeometry[8];
+static float4 ProjectedUVParams2 = LightingDraw.PSGeometry[9];
+static float4 ProjectedUVParams3 = LightingDraw.PSGeometry[10];
+static row_major float3x4 DirectionalAmbient = float3x4(LightingDraw.PSGeometry[11], LightingDraw.PSGeometry[12], LightingDraw.PSGeometry[13]);
+static float4 AmbientSpecularTintAndFresnelPower = LightingDraw.PSGeometry[14];
+static float4 PointLightPosition[7] = { LightingDraw.PSGeometry[15], LightingDraw.PSGeometry[16], LightingDraw.PSGeometry[17], LightingDraw.PSGeometry[18],
+	LightingDraw.PSGeometry[19], LightingDraw.PSGeometry[20], LightingDraw.PSGeometry[21] };
+static float4 PointLightColor[7] = { LightingDraw.PSGeometry[22], LightingDraw.PSGeometry[23], LightingDraw.PSGeometry[24], LightingDraw.PSGeometry[25],
+	LightingDraw.PSGeometry[26], LightingDraw.PSGeometry[27], LightingDraw.PSGeometry[28] };
+static float2 NumLightNumShadowLight = LightingDraw.PSGeometry[29].xy;
+#	else
 cbuffer PerTechnique : register(b0)
 {
 	float4 FogColor : packoffset(c0);           // Color in xyz, invFrameBufferRange in w
@@ -792,7 +1612,26 @@ cbuffer PerMaterial : register(b1)
 	float4 MaterialObjectRGBScale : packoffset(c17);  // projected material RGB scale, fuzz roughness (negative uses base roughness)
 };
 
-#	if defined(PBR_MATO)
+#	if defined(PBR_MATO) && defined(DCLF_BINDLESS)
+// The draw's material object, a row of Drawcall Limit Fix's table (Integrations/TruePBR/MaterialObjects.cpp), which its projected
+// colour row's w names. Read where used: a pulled draw's object index is set by its main.
+struct DCLFMaterialObject
+{
+	float3 ColorScale;
+	float Roughness;
+	float SpecularLevel;
+	uint GlintEnabled;
+	uint2 Padding;
+	float4 GlintParameters;
+};
+StructuredBuffer<DCLFMaterialObject> DCLFMaterialObjects : register(t28);
+#		define DCLF_MATERIAL_OBJECT DCLFMaterialObjects[uint(ProjectedUVParams2.w)]
+#		define ProjectedColorScale DCLF_MATERIAL_OBJECT.ColorScale
+#		define ProjectedRoughness DCLF_MATERIAL_OBJECT.Roughness
+#		define ProjectedSpecularLevel DCLF_MATERIAL_OBJECT.SpecularLevel
+#		define ProjectedGlintEnabled DCLF_MATERIAL_OBJECT.GlintEnabled
+#		define ProjectedGlintParameters DCLF_MATERIAL_OBJECT.GlintParameters
+#	elif defined(PBR_MATO)
 cbuffer MaterialObject : register(b8)
 {
 	float3 ProjectedColorScale;
@@ -805,28 +1644,109 @@ cbuffer MaterialObject : register(b8)
 
 cbuffer PerGeometry : register(b2)
 {
+#if !defined(DCLF_BINDLESS)
 	float3 DirLightDirection : packoffset(c0);
 	float3 DirLightColor : packoffset(c1);
+#endif  // !DCLF_BINDLESS
 	float4 ShadowLightMaskSelect : packoffset(c2);
+#if !defined(DCLF_BINDLESS)
 	float4 MaterialData : packoffset(c3);  // envmapLODFade in x, specularLODFade in y, alpha in z
+#endif  // !DCLF_BINDLESS
 	float AlphaTestRef : packoffset(c4);
+#if !defined(DCLF_BINDLESS)
 	float3 EmitColor : packoffset(c4.y);
+#endif  // !DCLF_BINDLESS
+#if !defined(DCLF_BINDLESS)
 	float4 ProjectedUVParams : packoffset(c6);
+#endif  // !DCLF_BINDLESS
 	float4 SSRParams : packoffset(c7);
 	float4 WorldMapOverlayParametersPS : packoffset(c8);
+#if !defined(DCLF_BINDLESS)
 	float4 ProjectedUVParams2 : packoffset(c9);
 	float4 ProjectedUVParams3 : packoffset(c10);  // fProjectedUVDiffuseNormalTilingScale in x, fProjectedUVNormalDetailTilingScale in y, EnableProjectedNormals in w
+#endif  // !DCLF_BINDLESS
+#if !defined(DCLF_BINDLESS)
 	row_major float3x4 DirectionalAmbient : packoffset(c11);
 	float4 AmbientSpecularTintAndFresnelPower : packoffset(c14);  // Fresnel power in z, color in xyz
-	float4 PointLightPosition[7] : packoffset(c15);               // point light radius in w
+#endif  // !DCLF_BINDLESS
+	float4 PointLightPosition[7] : packoffset(c15);  // point light radius in w
 	float4 PointLightColor[7] : packoffset(c22);
 	float2 NumLightNumShadowLight : packoffset(c29);
 };
+#	endif  // LIGHTING_ORG
 
+#if defined(DCLF_BINDLESS)
+// The frame's lighting: the same in every pipeline's PerGeometry block, so Drawcall Limit Fix keeps it in one block
+// of its own for the whole frame (SceneStore::Tables::frameLighting), and a pipeline's block does not change with the
+// sun. No other shader uses b13.
+cbuffer DCLFFrameLighting : register(b13)
+{
+	float3 DirLightDirection : packoffset(c0);
+	float3 DirLightColor : packoffset(c1);
+	row_major float3x4 DirectionalAmbient : packoffset(c2);
+	float4 AmbientSpecularTintAndFresnelPower : packoffset(c5);  // Fresnel power in z, color in xyz
+	// The LOD fades' frame inputs (LodFadeFrame): what BSFadeNode::OnVisible's fade value and GetRenderPasses' fade read.
+	float4 DCLFLodFadeEye : packoffset(c6);          // the main camera's world position, its lodAdjust in w
+	float4 DCLFLodFadeThresholds : packoffset(c7);   // specular start and end, envmap start and end
+	float4 DCLFLodFadeMetric : packoffset(c8);       // metric scale, default scale, the override metric, 1 when overridden
+	float4 DCLFLodFadeDivisors[4] : packoffset(c9);  // per LOD type
+	float4 DCLFLodFadeState : packoffset(c13);       // x: 1 when the engine updates the metric at all (else the property's fades stand)
+	uint4 DCLFViewBits : packoffset(c14);            // x: the view's bits (FrameSlots.h, kViewBitsPixelFrameOffset); 0 for the main view
+	// The extras' pixel input (LightingConstants.h, ExtrasFrame): ProjectedUVParams3, the frame's (the two tilings, 0, the
+	// projected-normals switch).
+	float4 DCLFExtrasProjectedGlobals : packoffset(c16);
+};
+#endif  // DCLF_BINDLESS
+
+#if defined(DCLF_BINDLESS)
+// The object's pixel-stage values are its row of the frame's DCLFPixelObjects (Common/DCLFObjects.hlsli, DCLFPixelObjectRow), written
+// once a frame (Features/Fades' PixelRowsCS) rather than computed per pixel from its records, LOD fade and fade root: they are the
+// draw's. A LOD cross-fade's copy (the object word's bit 30) takes the row's copy alpha.
+#	define DCLF_PS_CROSSFADE_COPY ((DCLFObjectWord & 0x40000000u) != 0)
+#	define DCLF_PIXEL_ROW DCLFPixelObjects[DCLFObjectIndex]
+float4 DCLFPixelMaterialData(DCLFPixelObjectRow a_row)
+{
+	return float4(a_row.MaterialData.xy, DCLF_PS_CROSSFADE_COPY ? a_row.CopyAlpha : a_row.MaterialData.z, a_row.MaterialData.w);
+}
+// ProjectedUV's three pixel parameters are per object too (the property's, plus two globals).
+#	if defined(DCLF_PULLED)
+// A pulled draw's object word is its vertex stage's, which main reads first: these are assigned there (DCLFPixelObjectStatics).
+static float4 MaterialData;
+static float3 EmitColor;
+static float DCLFSSRSpecular;
+static float4 ProjectedUVParams;
+static float4 ProjectedUVParams2;
+static float4 ProjectedUVParams3;
+#	else
+static const DCLFPixelObjectRow DCLFPixelRow = DCLF_PIXEL_ROW;
+static float4 MaterialData = DCLFPixelMaterialData(DCLFPixelRow);
+static float3 EmitColor = DCLFPixelRow.EmitColorSSR.xyz;
+static float DCLFSSRSpecular = DCLFPixelRow.EmitColorSSR.w;
+static float4 ProjectedUVParams = DCLFExtras[DCLFObjects[DCLFObjectIndex].DCLFExtraOffset + 4];
+static float4 ProjectedUVParams2 = DCLFExtras[DCLFObjects[DCLFObjectIndex].DCLFExtraOffset + 5];
+static float4 ProjectedUVParams3 = DCLFExtrasProjectedGlobals;
+#	endif
+#	define DCLF_SSR_SPECULAR DCLFSSRSpecular
+#else
+#	define DCLF_SSR_SPECULAR SSRParams.w
+#endif  // DCLF_BINDLESS
+
+#if defined(DCLF_BINDLESS_DRAW)
+// The reference comes from the per-object record instead of a constant buffer of its own, so that b11
+// stops being part of what makes a draw's binding record unique. Same value, same single read below.
+#	if defined(DCLF_PULLED)
+static float AlphaTestRefRS;  // DCLFPixelObjectStatics
+#	else
+static const float AlphaTestRefRS = DCLFPixelRow.AlphaTestRef;
+#	endif
+#elif defined(LIGHTING_ORG)
+static float AlphaTestRefRS = LightingDraw.AlphaTestRefRS;
+#else
 cbuffer AlphaTestRefBuffer : register(b11)
 {
 	float AlphaTestRefRS : packoffset(c0);
 }
+#endif  // DCLF_BINDLESS_DRAW
 
 float GetSoftLightMultiplier(float angle)
 {
@@ -1040,11 +1960,16 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 // Loaded terrain reads its colour, normal and material from the terrain virtual texture.
 #	if defined(EMAT) && defined(LANDSCAPE) && defined(EM_TERRAIN_VT)
 #		define EM_TERRAIN_VT_LAND
+// Where no page is resident yet the pixel blends the layers itself. Only bindless builds: they take gradients inside a branch.
+#		if defined(DCLF_BINDLESS)
+#			define EM_TERRAIN_VT_DIRECT
+#		endif
 #	endif
 
 // Terrain Blending through the terrain virtual texture: static objects fade into the ground material they stand on.
 // Actors walk over the ground, so skinned meshes keep their own. Skinned tangent-space meshes reach the pixel shader
-// without SKINNED; TerrainBlending flags those, and loose items, TerrainNoBlend per draw.
+// without SKINNED; TerrainBlending flags those, and loose items, TerrainNoBlend per draw,
+// and Drawcall Limit Fix in their object records.
 #	if defined(TERRAIN_BLENDING_OBJECTS) && defined(EM_TERRAIN_VT) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LOD) && !defined(SKINNED)
 #		define EM_TERRAIN_VT_OBJECTS
 // World units above the ground over which an object fades into it.
@@ -1072,6 +1997,15 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 #	endif
 
 #	if defined(EMAT)
+#		if defined(LANDSCAPE) && defined(DCLF_BINDLESS)
+// Terrain Helper's height map flags: per material, so from the draw's material row (the permutation is the pipeline's). Set before
+// anything reads them, from the row: MaterialRowHeader::featureFlags (DrawPipelines.h).
+static uint DCLFTerrainHelperFlags;
+static const uint kDCLFMaterialFeatureFlags = 984;
+#			define TERRAIN_HELPER_FLAGS DCLFTerrainHelperFlags
+#		else
+#			define TERRAIN_HELPER_FLAGS Permutation::ExtraFeatureDescriptor
+#		endif
 #		include "ExtendedMaterials/ExtendedMaterials.hlsli"
 #	endif
 
@@ -1084,6 +2018,12 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 #		if defined(LIGHT_BLEED_FIX)
 #			include "LightBleedFix/LightBleedFix.hlsli"
 #		endif
+#	endif
+
+#	if defined(DCLF_BINDLESS_DRAW) && !defined(LIGHT_LIMIT_FIX) && !defined(LOD) && !defined(DCLF_DEPTH_ONLY)
+// Drawcall Limit Fix without Light Limit Fix: a draw's point lights come from the frame's table, not its pipeline's PerGeometry.
+#		define DCLF_POINT_LIGHTS
+#		include "Common/DCLFPointLights.hlsli"
 #	endif
 
 #	if defined(TREE_ANIM)
@@ -1137,6 +2077,8 @@ bool IsEyeMaterial()
 {
 #	if defined(EYE) || defined(EYE_SHADING)
 	return true;
+#	elif defined(DCLF_BINDLESS)
+	return (DCLFObjects[DCLFObjectIndex].DCLFRecordFlags & 32u) != 0;  // Drawcall Limit Fix, EyeShading::kRecordEye
 #	else
 	return (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
 #	endif
@@ -1166,6 +2108,19 @@ bool HasRimLighting()
 	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::RimLighting);
 }
 
+#	if defined(WETNESS_EFFECTS)
+bool WetnessAttachedToModel()
+{
+	return (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0 || ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) == Permutation::LightingTechnique::TreeAnim;
+}
+
+// A program without parallax evaluates the wall rain first in main, because nothing else is held in registers then
+// (WetnessEffects::GetSurfaceWallRain). A program with parallax needs its offset first.
+#		if !defined(MODELSPACENORMALS) && !(defined(EMAT) && (defined(PARALLAX) || defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE) || defined(TRUE_PBR) || defined(LANDSCAPE)))
+#			define WALL_RAIN_FIRST
+#		endif
+#	endif
+
 bool HasBackLighting()
 {
 	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::BackLighting);
@@ -1193,66 +2148,6 @@ bool UseSkylightingShadowVisibility()
 #		include "SnowCover/SnowCover.hlsli"
 #		define ICE_COVER_LAND_ONLY
 #		include "IceCover/IceCover.hlsli"
-#	endif
-
-#	if defined(WETNESS_EFFECTS)
-/** @brief Whether rain follows the model instead of the world, so it does not slide over animated meshes. */
-bool IsWetnessAttachedToModel()
-{
-#		if defined(LANDSCAPE)
-	return false;
-#		else
-	return (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0 || ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) == Permutation::LightingTechnique::TreeAnim;
-#		endif
-}
-
-/** @brief Whether splashes likely cover the rain flow, from a cheaper occlusion estimate than the lighting uses. */
-bool IsWallRainHidden(float3 worldPosition, float3 vertexNormal)
-{
-#		if defined(SKIN) || defined(HAIR)
-	return false;
-#		else
-	bool hidden = WetnessEffects::GetSplashCoverage(vertexNormal, 1.0) >= 1.0;
-#			if defined(SKYLIGHTING)
-	const float occlusionMargin = 0.25;
-	[branch] if (hidden)
-	{
-		float occlusion = SphericalHarmonics::Unproject(Skylighting::SampleNoBias(worldPosition), float3(0, 0, 1));
-		hidden = occlusion >= WetnessEffects::SPLASH_OCCLUSION_CUTOFF + occlusionMargin;
-	}
-#			endif
-	return hidden;
-#		endif
-}
-
-/**
- * @brief Evaluates the surface rain flow, empty where it cannot show.
- *
- * Call it where few values are live: its registers add to the caller's for every pixel, raining or not.
- */
-WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNormal, bool inWorld, float nearFactor, float2 parallaxOffset)
-{
-	WetnessEffects::WallRainState rainFlow = (WetnessEffects::WallRainState)0;
-#		if defined(WETNESS_RAIN_FLOW)
-	const bool attachToModel = IsWetnessAttachedToModel();
-	// Derivatives are undefined next to pixels that skip the branch below, so take them before it.
-	// Differentiate before adding the camera offset to preserve nearby detail far from the origin.
-	float3 positionDx = ddx(input.WorldPosition.xyz);
-	float3 positionDy = ddy(input.WorldPosition.xyz);
-	float3 rainPositionDx = attachToModel ? ddx(input.ModelPosition.xyz) : positionDx;
-	float3 rainPositionDy = attachToModel ? ddy(input.ModelPosition.xyz) : positionDy;
-	[branch] if (WetnessEffects::GetWallRainFlowBlend(input.WorldPosition.xyz, vertexNormal, inWorld, nearFactor) > 0.0)
-	{
-		float3 rainPosition = attachToModel ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
-		rainPosition += rainPositionDx * parallaxOffset.x + rainPositionDy * parallaxOffset.y;
-		[branch] if (!IsWallRainHidden(input.WorldPosition.xyz, vertexNormal))
-		{
-			rainFlow = WetnessEffects::GetWallRainState(rainPosition, normalize(vertexNormal), positionDx, positionDy, rainPositionDx, rainPositionDy, attachToModel);
-		}
-	}
-#		endif
-	return rainFlow;
-}
 #	endif
 
 #	if defined(CS_HAIR_SHADING)
@@ -1307,6 +2202,10 @@ float SnowBlanketRaise(float2 worldXY)
 #	define LinearSampler SampColorSampler
 
 #	include "Common/ShadowSampling.hlsli"
+#	if defined(DCLF_BINDLESS) && defined(INTERIOR_SUN_WINDOWS)
+// DCLF Lighting reads the window entry maps as frame textures (t34, t40 and t41).
+#		define WINDOW_SHADOW_FRAME_TEXTURES
+#	endif
 #	include "Common/WindowShadow.hlsli"
 
 #	if defined(IBL)
@@ -1322,6 +2221,91 @@ float SnowBlanketRaise(float2 worldXY)
 #	endif
 
 #	include "Common/LightingEval.hlsli"
+
+// Drawcall Limit Fix's colour builds test depth before shading. The colour pass tests EQUAL against DCLF's Z-prepass and writes no
+// depth, so a fragment the test rejects was never visible, and a discard only drops its colour. Without the attribute, a stage that
+// may write memory (the device ref stores, texture streaming's feedback) is tested after shading, and the pass shades all its overdraw.
+// It also keeps hidden fragments out of texture streaming's feedback. A build for a pipeline that writes depth and may drop fragments
+// (DCLF_LATE_DEPTH: sparkle decals, blended terrain, forward draws) keeps the late test, or it would write depth for a dropped fragment.
+#	if defined(DCLF_ORG) && !defined(DCLF_DEPTH_ONLY) && !defined(DCLF_LATE_DEPTH)
+#		define DCLF_EARLY_DEPTH 1
+#	else
+#		define DCLF_EARLY_DEPTH 0
+#	endif
+
+#	if defined(DCLF_TEX_FEEDBACK)
+#		include "Common/DCLFTextureFeedback.hlsli"
+// What this material's surface wants, one value however many textures it samples.
+void DCLFTextureFeedback(float2 a_uv, uint2 a_pixel)
+{
+	const float2 dx = ddx(a_uv), dy = ddy(a_uv);
+	if (!DCLFTextureFeedbackPixel(a_pixel))
+		return;
+	// MaterialRowHeader (DrawPipelines.h, at kMaterialRowHeader 768): the animated row, the slot, the buffer's ref.
+#		if defined(DCLF_PULLED)
+	const uint3 feedback = DCLFRowUint3(DCLFMaterialRowAddress, 768 + 4);
+#		else
+	const DeviceRef row = DCLFMaterialRowRef(DCLFMaterialRowAddress);  // the push data's is the layout's device address
+	const uint3 feedback = DeviceLoad(uint3, DeviceRefAdd(row, 768 + 4), 4);
+#		endif
+	DCLFReportTexture(feedback.yz, feedback.x, dx, dy);
+}
+#	endif
+
+// The surface's alpha from its texture's: scaled by the material's and the vertex's alpha, and under DO_ALPHA_TEST tested, which
+// discards. AdditionalAlphaMask dithers the material's alpha over the screen instead of scaling by it.
+float TestedAlpha(float alpha, float2 position, float vertexAlpha)
+{
+#	if defined(DO_ALPHA_TEST)
+	[branch] if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::AdditionalAlphaMask) != 0)
+	{
+		uint2 alphaMask = position;
+		alphaMask.x = ((alphaMask.x << 2) & 12);
+		alphaMask.x = (alphaMask.y & 3) | (alphaMask.x & ~3);
+		const float maskValues[16] = {
+			0.003922,
+			0.533333,
+			0.133333,
+			0.666667,
+			0.800000,
+			0.266667,
+			0.933333,
+			0.400000,
+			0.200000,
+			0.733333,
+			0.066667,
+			0.600000,
+			0.996078,
+			0.466667,
+			0.866667,
+			0.333333,
+		};
+
+		if (MaterialData.z - maskValues[alphaMask.x] < 0) {
+			discard;
+		}
+	}
+	else
+#	endif  // DO_ALPHA_TEST
+	{
+		alpha *= MaterialData.z;
+	}
+#	if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
+	alpha *= vertexAlpha;
+#	endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
+#	if defined(DO_ALPHA_TEST)
+#		if defined(DEPTH_WRITE_DECALS)
+	if (alpha - 0.0156862754 < 0) {
+		discard;
+	}
+	alpha = saturate(1.05 * alpha);
+#		endif  // DEPTH_WRITE_DECALS
+	if (alpha - AlphaTestRefRS < 0) {
+		discard;
+	}
+#	endif  // DO_ALPHA_TEST
+	return alpha;
+}
 
 #	if defined(TRUE_PBR) || defined(PBR_MATO)
 float3 GetPBRVertexColor(float3 vertexColor)
@@ -1353,7 +2337,7 @@ float3 BlendMultilayerParallax(float4 surface, float2 uv, float3 normalColor, fl
 #		else
 #			define LANDSCAPE_PARALLAX_ENABLED                                 \
 				(SharedData::extendedMaterialSettings.EnableTerrainParallax || \
-					(SharedData::extendedMaterialSettings.EnableParallax && ((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0)))
+					(SharedData::extendedMaterialSettings.EnableParallax && ((TERRAIN_HELPER_FLAGS & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0)))
 #		endif
 #	endif
 
@@ -1377,7 +2361,7 @@ struct LandscapeBlend
 	float4 glint;
 };
 
-#		if !defined(EM_TERRAIN_VT_LAND)
+#		if !defined(EM_TERRAIN_VT_LAND) || defined(EM_TERRAIN_VT_DIRECT)
 /// Blends the six landscape layers (and the seams' borrowed ones) at `uv` with the weights in `input`.
 LandscapeBlend BlendLandscapeLayers(PS_INPUT input, float2 uv, bool landscapeSeams LANDSCAPE_OFFSET_PARAM)
 {
@@ -1434,32 +2418,25 @@ LandscapeBlend BlendLandscapeLayers(PS_INPUT input, float2 uv, bool landscapeSea
 	result.glint = glintParameters;
 	return result;
 }
-#		endif  // !EM_TERRAIN_VT_LAND
+#		endif  // !EM_TERRAIN_VT_LAND || EM_TERRAIN_VT_DIRECT
 #	endif      // LANDSCAPE
 
-#	if defined(LANDSCAPE) && defined(EMAT) && defined(EM_VT_BAKE)
-/// Height of borrowed layer `layer`, sampled as SampleTerrainHeights samples the engine's.
-float BorrowedLayerHeight(uint layer, Texture2D<float4> colorTexture, Texture2D<float4> displacementTexture, float weight, float2 coords, float mipLevel, StochasticOffsets sharedOffset)
+#	if defined(LANDSCAPE) && defined(EMAT) && (defined(EM_VT_BAKE) || defined(EM_TERRAIN_VT_DIRECT))
+/// Height of borrowed layer `layer` from its colour map's alpha; 0 where the height is in a displacement map, which no draw binds.
+float BorrowedLayerHeight(uint layer, Texture2D<float4> colorTexture, float weight, float2 coords, float mipLevel, StochasticOffsets sharedOffset)
 {
 	float height = 0.0;
-	[branch] if (weight > 0.01)
-	{
-		[branch] if (LandscapeSeams::HasFlag(LandscapeSeams::FlagDisplacement, layer))
-		{
-			height = (ExtendedMaterials::TerrainParallaxTexSample(displacementTexture, coords, mipLevel, sharedOffset, layer).x - 0.5) * LandscapeSeams::Data.PBRParams[layer].y;
-		}
 #		if !defined(TRUE_PBR)
-		else
-		{
-			height = ExtendedMaterials::TerrainParallaxTexSample(colorTexture, coords, mipLevel, sharedOffset, layer).w - 0.5;
-		}
-#		endif
+	[branch] if (weight > 0.01 && !LandscapeSeams::HasFlag(LandscapeSeams::FlagDisplacement, layer))
+	{
+		height = ExtendedMaterials::TerrainParallaxTexSample(colorTexture, coords, mipLevel, sharedOffset, layer).w - 0.5;
 	}
+#		endif
 	return height;
-}
+	}
 
 /// Blended landscape height at HeightScale 1; height blending also sharpens the weights (sum 1, the two borrowed layers last).
-float BlendLandscapeHeights(float2 world, float2 coords, float mipLevels[6], StochasticOffsets sharedOffset, inout float4 w1, inout float4 w2)
+float BlendLandscapeHeights(float2 world, uint4 layerIds, float2 coords, float mipLevels[6], StochasticOffsets sharedOffset, inout float4 w1, inout float4 w2)
 {
 	DisplacementParams params[6];
 	[unroll] for (uint i = 0; i < 6; i++)
@@ -1480,15 +2457,15 @@ float BlendLandscapeHeights(float2 world, float2 coords, float mipLevels[6], Sto
 
 	const bool heightBlend = SharedData::extendedMaterialSettings.EnableHeightBlending;
 	if (heightBlend)
-		ExtendedMaterials::ShapeTerrainWeights(world, Permutation::HeightPyramidSlices, w1, w2);
+		ExtendedMaterials::ShapeTerrainWeights(world, layerIds, w1, w2);
 
 	float engineHeights[6];
 	ExtendedMaterials::SampleTerrainHeights(coords, mipLevels, params, 0.0, w1, w2.xy, sharedOffset, engineHeights);
 	float heights[EM_TERRAIN_LAYERS];
 	[unroll] for (uint j = 0; j < 6; j++)
 		heights[j] = engineHeights[j];
-	heights[6] = BorrowedLayerHeight(0, LandscapeSeams::Color0, LandscapeSeams::Displacement0, w2.z, coords, mipLevels[0], sharedOffset);
-	heights[7] = BorrowedLayerHeight(1, LandscapeSeams::Color1, LandscapeSeams::Displacement1, w2.w, coords, mipLevels[0], sharedOffset);
+	heights[6] = BorrowedLayerHeight(0, LANDSCAPE_SEAMS_COLOR(0), w2.z, coords, mipLevels[0], sharedOffset);
+	heights[7] = BorrowedLayerHeight(1, LANDSCAPE_SEAMS_COLOR(1), w2.w, coords, mipLevels[0], sharedOffset);
 
 	float height;
 	if (heightBlend)
@@ -1506,31 +2483,18 @@ struct VTBakeOutput
 	float4 Height: SV_Target3;
 };
 
-/// Extended Materials terrain virtual texture bake (ExtendedMaterials TerrainVT, entry point compiled
-/// with EM_VT_BAKE): the landscape material of the page texel with the same layer blend, Terrain
-/// Variation, height blend and landscape seams as shading uses, stored as TerrainVT documents:
+/// The landscape material at `uv`, with the same layer blend, Terrain Variation, height blend and landscape seams as
+/// shading without pages uses, stored as TerrainVT documents:
 /// albedo (TerrainVT::EncodeAlbedo), tangent-space normal xy * 0.5 + 0.5 with specular power (TerrainVT::EncodeSpecPower) and gloss,
 /// TruePBR RMAOS, and the raw blended height the parallax trace reads (TerrainVT::EncodeHeight).
 /// Albedo carries the vertex tint (colour over its brightest channel), as the LOD background and the LOD
 /// diffuse do; shading keeps only the vertex brightness where the page shows.
-VTBakeOutput TerrainVTBakePS(PS_INPUT input)
+/// @param input Its layer weights normalized together with the seams'.
+VTBakeOutput LandscapePageTexel(PS_INPUT input, float2 uv, bool landscapeSeams)
 {
 	const float2 world = input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy;
-	const bool landscapeSeams = LandscapeSeams::IsActive();
-	[branch] if (landscapeSeams)
-	{
-		LandscapeSeams::Load(world, input.LandBlendWeights1, input.LandBlendWeights2);
-	}
-
 	float4 w1 = input.LandBlendWeights1;
 	float4 w2 = float4(input.LandBlendWeights2.xy, LandscapeSeams::ExtraWeights);
-	const float totalWeight = dot(w1, 1.0) + dot(w2, 1.0);
-	if (totalWeight > 0.0) {
-		w1 /= totalWeight;
-		w2 /= totalWeight;
-	}
-
-	const float2 uv = input.TexCoord0.xy;
 	float mipLevels[6];
 	float maxTexDim;
 	ExtendedMaterials::InitializeTerrainMipLevels(uv, mipLevels, maxTexDim);
@@ -1543,8 +2507,8 @@ VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 	float height = 0.0;
 	[branch] if (LANDSCAPE_PARALLAX_ENABLED)
 	{
-		height = BlendLandscapeHeights(world, uv, mipLevels, sharedOffset, w1, w2);
-	}
+		height = BlendLandscapeHeights(world, LandscapeSeams::LayerIds(landscapeSeams), uv, mipLevels, sharedOffset, w1, w2);
+		}
 	input.LandBlendWeights1 = w1;
 	input.LandBlendWeights2.xy = w2.xy;
 	LandscapeSeams::ExtraWeights = w2.zw;
@@ -1578,19 +2542,88 @@ VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 #		endif
 	return output;
 }
-#	endif
 
+#		if defined(EM_VT_BAKE)
+/// The terrain virtual texture's bake (ExtendedMaterials TerrainVT, entry point compiled with EM_VT_BAKE).
+VTBakeOutput TerrainVTBakePS(PS_INPUT input)
+{
+	const bool landscapeSeams = LandscapeSeams::IsActive();
+	[branch] if (landscapeSeams)
+	{
+		LandscapeSeams::Load(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.LandBlendWeights1, input.LandBlendWeights2);
+	}
+
+	float totalWeight = dot(input.LandBlendWeights1, 1.0) + input.LandBlendWeights2.x + input.LandBlendWeights2.y;
+	if (landscapeSeams) {
+		totalWeight += dot(LandscapeSeams::ExtraWeights, 1.0);
+		if (totalWeight > 0.0)
+			LandscapeSeams::ExtraWeights /= totalWeight;
+	}
+	if (totalWeight > 0.0) {
+		input.LandBlendWeights1 /= totalWeight;
+		input.LandBlendWeights2.xy /= totalWeight;
+	}
+
+	return LandscapePageTexel(input, input.TexCoord0.xy, landscapeSeams);
+}
+#		endif
+
+#		if defined(DCLF_PULLED) && defined(EM_VT_BAKE)
+uint DCLFPackUnorm(float4 value)
+{
+	const uint4 bytes = uint4(round(saturate(value) * 255.0));
+	return bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24);
+}
+
+// Drawcall Limit Fix's terrain bake faces have one R32G32B32A32_UINT target: the four pool slices as RGBA8, a channel each.
+// Albedo's alpha is 255 on every texel land wrote and 0 where the face was only cleared, which the encoder tests
+// (TerrainVTCompress.cs.hlsl).
+uint4 DCLFTerrainBakePS(PS_INPUT input)
+{
+	const VTBakeOutput bake = TerrainVTBakePS(input);
+	return uint4(DCLFPackUnorm(bake.Albedo), DCLFPackUnorm(bake.Normal), DCLFPackUnorm(bake.Rmaos), DCLFPackUnorm(bake.Height));
+}
+#			define DCLF_TERRAIN_BAKE
+#		endif
+#	endif
 
 #	if defined(NIGHT_EYE)
 #		include "NightEye/NightEye.hlsli"
 #	endif
 
-#	if defined(FUR_SHELLS) && !defined(FUR_SHELLS_DEPTH)
+#	if defined(DCLF_PULLED)
+PS_OUTPUT DCLFShadePS(PS_INPUT input, bool frontFace)
+#	else
+#		if DCLF_EARLY_DEPTH
 [earlydepthstencil]
-#	endif
+#		elif defined(FUR_SHELLS) && !defined(FUR_SHELLS_DEPTH)
+[earlydepthstencil]
+#		endif
 PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
+#	endif
 {
 	PS_OUTPUT psout;
+
+#	if defined(EMAT) && defined(LANDSCAPE) && defined(DCLF_BINDLESS) && !defined(DCLF_PULLED)
+	DCLFTerrainHelperFlags = DeviceLoad(uint, DeviceRefAdd(DCLFMaterialRowRef(DCLFMaterialRowAddress), kDCLFMaterialFeatureFlags), 4);  // the push data's is the layout's device address
+#	endif
+
+#	if defined(WALL_RAIN_FIRST)
+	float3 rainNormal = float3(input.TBN0.z, input.TBN1.z, input.TBN2.z);
+	const float rainNearFactor = smoothstep(4096.0 * 2.5, 0.0, mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).z);
+#		if !defined(TREE_ANIM) && !defined(LOD)
+	// As the tangent frame's flip below
+#			if defined(TRUE_PBR)
+	if (!frontFace && !PBR::IsThinSurfaceMaterial(PBRFlags))
+#			else
+	if (!frontFace)
+#			endif
+		rainNormal = lerp(rainNormal, -rainNormal, rainNearFactor);
+#		endif
+	const bool attachWetnessToModel = WetnessAttachedToModel();
+	const WetnessEffects::WallRainState wallRain = WetnessEffects::GetSurfaceWallRain(input.WorldPosition.xyz,
+		attachWetnessToModel ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, normalize(rainNormal), rainNearFactor, attachWetnessToModel, 0.0);
+#	endif
 
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).xyz;
 	float3 viewDirection = -normalize(input.WorldPosition.xyz);
@@ -1614,7 +2647,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	else
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 #	endif
+#	if defined(DCLF_VIEW_MEDIUM)
+	const bool inReflection = false;
+#	else
 	const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
+#	endif
 
 #	if defined(LIGHT_LIMIT_FIX)
 	const float3 worldEyePosition = LightLimitFix::GetWorldEyePosition();
@@ -1695,6 +2732,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float2 uv = input.TexCoord0.xy;
 	float2 uvOriginal = uv;
+#	if defined(DCLF_TEX_FEEDBACK)
+	DCLFTextureFeedback(uv, uint2(input.Position.xy));
+#	endif
 	float2 uvOriginal_ddx = ddx(uvOriginal);
 	float2 uvOriginal_ddy = ddy(uvOriginal);
 
@@ -1720,7 +2760,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if !defined(LANDSCAPE) && (defined(TERRAIN_VARIATION_MESH) || defined(EMAT))
 	StochasticOffsets meshOffset = (StochasticOffsets)0;
 #		if defined(TERRAIN_VARIATION_MESH)
+#			if defined(DCLF_BINDLESS)
+	// Drawcall Limit Fix: per mesh, from the object record's bit 3 (the permutation is the pipeline's), with the menu's setting beside it.
+	const bool applyMeshTV = (DCLFObjects[DCLFObjectIndex].DCLFRecordFlags & 8u) != 0 && SharedData::terrainVariationSettings.enableMeshSupport != 0;
+#			else
 	const bool applyMeshTV = (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TVMeshVariation) != 0;
+#			endif
 	[branch] if (applyMeshTV)
 	{
 		meshOffset = ComputeStochasticOffsetsMesh(uvOriginal, input.Position.xy);
@@ -1801,7 +2846,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	bool snowHeightSampled = false;
 #	endif
 	float snowBuried = 0.0;
-#	if defined(LANDSCAPE)
+#	if defined(LANDSCAPE) && defined(SNOW_COVER)
 	// snow deformation bury amount rides in WorldPosition.w (SnowDeformationDS.hlsl)
 	snowBuried = saturate(input.WorldPosition.w - 1.0);
 #	endif
@@ -1874,7 +2919,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(PARALLAX) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	if (SharedData::extendedMaterialSettings.EnableParallax) {
 		mipLevel = ExtendedMaterials::GetMipLevel(uv, TexParallaxSampler);
-		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, ExtendedMaterials::HeightSourceMeshParallax, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
+		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
 		if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 			MESH_TV_HEIGHT(sh0, TexParallaxSampler, SampParallaxSampler, uv, mipLevel, 0);
 #			if defined(SNOW_COVER)
@@ -1912,7 +2957,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			if (envMaskSample.w > kMaskEpsilon && envMaskSample.w < (1.0 - kMaskEpsilon)) {
 				complexMaterialParallax = true;
 				mipLevel = ExtendedMaterials::GetMipLevel(uv, TexEnvMaskSampler);
-				uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexEnvMaskSampler, SampTerrainParallaxSampler, 3, ExtendedMaterials::HeightSourceMeshEnvMask, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
+				uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexEnvMaskSampler, SampTerrainParallaxSampler, 3, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
 				if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 					MESH_TV_HEIGHT(sh0, TexEnvMaskSampler, SampEnvMaskSampler, uv, mipLevel, 3);
 #			if defined(SNOW_COVER)
@@ -1968,7 +3013,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			displacementParams.HeightScale *= PBRParams1.y;
 		}
 		mipLevel = ExtendedMaterials::GetMipLevel(uv, TexParallaxSampler);
-		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, refractedViewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, ExtendedMaterials::HeightSourceMeshParallax, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
+		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, refractedViewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
 		if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 			MESH_TV_HEIGHT(sh0, TexParallaxSampler, SampParallaxSampler, uv, mipLevel, 0);
 #				if defined(SNOW_COVER)
@@ -2017,8 +3062,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (LANDSCAPE_PARALLAX_ENABLED) {
 		float terrainMaxTexDim = 0.0;
 		ExtendedMaterials::InitializeTerrainMipLevels(uv, mipLevels, terrainMaxTexDim);
+#			if defined(SNOW_COVER)
 		// Buried land has no relief of its own; InitTerrainParallax keeps this scale for every height it reads
 		displacementParams[0].HeightScale *= 1.0 - snowBuried;
+#			endif
 		ExtendedMaterials::InitTerrainParallax(input, uv, displacementParams[0].HeightScale);
 		displacementParams[1] = displacementParams[0];
 		displacementParams[2] = displacementParams[0];
@@ -2037,7 +3084,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if !defined(EM_TERRAIN_VT_LAND)  // the virtual texture bakes the broken-up weights per page
 		if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
 			float4 w2 = float4(input.LandBlendWeights2.xy, LandscapeSeams::ExtraWeights);
-			ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, Permutation::HeightPyramidSlices, input.LandBlendWeights1, w2);
+			ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, LandscapeSeams::LayerIds(landscapeSeams), input.LandBlendWeights1, w2);
 			input.LandBlendWeights2.xy = w2.xy;
 			LandscapeSeams::ExtraWeights = w2.zw;
 		}
@@ -2051,7 +3098,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		weights[5] = input.LandBlendWeights2.y;
 
 		const bool terrainHasDisplacement = ExtendedMaterials::TerrainHasAnyDisplacement() &&
-		                                    ExtendedMaterials::TerrainMaxWeightedHeightScale(input, displacementParams) > 0.01;
+		                          ExtendedMaterials::TerrainMaxWeightedHeightScale(input, displacementParams) > 0.01;
 		const bool doTerrainPom = viewPosition.z < 2048.0 && terrainHasDisplacement;
 		[branch] if (doTerrainPom)
 		{
@@ -2099,8 +3146,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 	wetnessParallaxOffset = WetnessEffects::GetParallaxSampleOffset(uv - uvOriginal, uvOriginal_ddx, uvOriginal_ddy, parallaxSurfaceHeight.y);
 #		endif
-#		if !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
-	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset);
+	const bool wetnessSkinned = (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0;
+#		if !defined(WALL_RAIN_FIRST)
+	const bool attachWetnessToModel = WetnessAttachedToModel();
+#		endif
+#		if !defined(MODELSPACENORMALS) && !defined(WALL_RAIN_FIRST)
+	const WetnessEffects::WallRainState wallRain = WetnessEffects::GetSurfaceWallRain(input.WorldPosition.xyz,
+		attachWetnessToModel ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, vertexNormal, nearFactor, attachWetnessToModel, wetnessParallaxOffset);
 #		endif
 #	endif
 
@@ -2153,8 +3205,26 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	{
 		vtWorld = ExtendedMaterials::TerrainParallaxWorld(uv);
 	}
-	const TerrainVT::Result vt = TerrainVT::Sample(vtWorld, vtDX, vtDY);
-	// Nothing resident yet: neutral grey with the vertex normal; vertex colour applies below as always.
+	TerrainVT::Result vt = TerrainVT::Sample(vtWorld, vtDX, vtDY);
+#			if defined(EM_TERRAIN_VT_DIRECT)
+	// Nothing resident yet: the texel a page would hold here. The whole quad takes the branch when one pixel misses, for the samples' gradients.
+	float miss = vt.hit ? 0.0 : 1.0;
+	miss += abs(ddx_fine(miss));
+	miss += abs(ddy_fine(miss));
+	[branch] if (miss > 0.0)
+	{
+		const float2 extraWeights = LandscapeSeams::ExtraWeights;
+		const VTBakeOutput direct = LandscapePageTexel(input, uv, landscapeSeams);
+		LandscapeSeams::ExtraWeights = extraWeights;
+		if (!vt.hit) {
+			vt.hit = true;
+			vt.albedo = direct.Albedo;
+			vt.normalGloss = direct.Normal;
+			vt.rmaos = direct.Rmaos;
+		}
+	}
+#			endif
+	// Nothing resident without the direct blend: neutral grey with the vertex normal; vertex colour applies below as always.
 	blendedRGB = TerrainVT::DecodeAlbedo(vt.hit ? vt.albedo.rgb + (1.0 - vt.albedo.a) * 0.5 : 0.5);
 	// A baked texel already carries the vertex tint (TerrainVTBakePS): keep only its brightness, the vertex AO.
 	if (vt.hit && vt.albedo.a > 0.5)
@@ -2428,55 +3498,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #			endif
 #		endif
-#		if defined(DO_ALPHA_TEST)
-	[branch] if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::AdditionalAlphaMask) != 0)
-	{
-		uint2 alphaMask = input.Position.xy;
-		alphaMask.x = ((alphaMask.x << 2) & 12);
-		alphaMask.x = (alphaMask.y & 3) | (alphaMask.x & ~3);
-		const float maskValues[16] = {
-			0.003922,
-			0.533333,
-			0.133333,
-			0.666667,
-			0.800000,
-			0.266667,
-			0.933333,
-			0.400000,
-			0.200000,
-			0.733333,
-			0.066667,
-			0.600000,
-			0.996078,
-			0.466667,
-			0.866667,
-			0.333333,
-		};
-
-		float testTmp = 0;
-		if (MaterialData.z - maskValues[alphaMask.x] < 0) {
-			discard;
-		}
-	}
-	else
-#		endif  // defined(DO_ALPHA_TEST)
-	{
-		alpha *= MaterialData.z;
-	}
-#		if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-	alpha *= input.Color.w;
-#		endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-#		if defined(DO_ALPHA_TEST)
-#			if defined(DEPTH_WRITE_DECALS)
-	if (alpha - 0.0156862754 < 0) {
-		discard;
-	}
-	alpha = saturate(1.05 * alpha);
-#			endif  // DEPTH_WRITE_DECALS
-	if (alpha - AlphaTestRefRS < 0) {
-		discard;
-	}
-#		endif  // DO_ALPHA_TEST
+	alpha = TestedAlpha(alpha, input.Position.xy, input.Color.w);
 #	endif
 
 	float4 backLightColor = 0.0;
@@ -2499,8 +3521,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(DCLF_POINT_LIGHTS)
+	// The draw's lights, picked from the frame's table by its shadow mask and bound (Common/DCLFPointLights.hlsli).
+	const DCLFPointLightSelection dclfPointLights = DCLFSelectPointLights(DCLFShadowLightMask(), DCLFPlacements[DCLFObjectIndex].Bound);
+	uint numLights = dclfPointLights.Count;
+	uint numShadowLights = dclfPointLights.ShadowCount;
+#	else
 	uint numLights = min(7, uint(NumLightNumShadowLight.x));
 	uint numShadowLights = min(4, uint(NumLightNumShadowLight.y));
+#	endif
 
 #	if defined(MODELSPACENORMALS) && !defined(SKINNED)
 	float3 worldNormal = normal.xyz;
@@ -2595,12 +3624,30 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float2 baseShadowUV = 1.0.xx;
 	float4 shadowColor = 1.0;
-	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) || inWorld) || numShadowLights > 0) {
+	if ((PixelDescriptor() & Permutation::LightingFlags::DefShadow) && ((PixelDescriptor() & Permutation::LightingFlags::ShadowDir) || inWorld) || numShadowLights > 0) {
 		baseShadowUV = input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy;
 		float2 adjustedShadowUV = baseShadowUV * VPOSOffset.xy + VPOSOffset.zw;
 		float2 shadowUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(adjustedShadowUV);
 		shadowColor = TexShadowMaskSampler.Sample(SampShadowMaskSampler, shadowUV);
 	}
+
+#	if !defined(DEFERRED) && defined(VOLUMETRIC_SHADOWS)
+	// The shadow mask holds the sun's shadow for the depth buffer's surface. A blended draw that takes it (Assume_Shadowmask,
+	// as hair has) draws over another surface, so where it lies well in front of that surface the mask is the other
+	// surface's: a hair fringe in shade over sunlit ground would take the ground's sunlight. There the sun's shadow is
+	// looked up at the fragment itself.
+	[branch] if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows() &&
+				 (PixelDescriptor() & Permutation::LightingFlags::DefShadow) && (PixelDescriptor() & Permutation::LightingFlags::ShadowDir))
+	{
+		// Hair lies a few units off the scalp the mask was made for; a surface further behind is another object.
+		static const float kMaskSurfaceTolerance = 16.0;
+		if (SharedData::GetScreenDepth(screenUV) - viewPosition.z > kMaskSurfaceTolerance) {
+			float fragmentShadow;
+			ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, fragmentShadow);
+			shadowColor.x = fragmentShadow;
+		}
+	}
+#	endif
 
 	float projectedMaterialWeight = 0;
 
@@ -2623,7 +3670,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 projWorldPos = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 	float3 triFaceNormal = normalize(-cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
 	float3 triWeights = Triplanar::GetWeights(tbnTr[2], triFaceNormal);
+#		if defined(DCLF_BINDLESS)
+	float projNoise = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) ?
+	                      Triplanar::Sample(DCLFCharacterLightNoise, SampCharacterLightProjNoiseSampler, projWorldPos, triWeights, ProjectedUVParams.z).x :
+	                      Triplanar::Sample(TexCharacterLightProjNoiseSampler, SampCharacterLightProjNoiseSampler, projWorldPos, triWeights, ProjectedUVParams.z).x;
+#		else
 	float projNoise = Triplanar::Sample(TexCharacterLightProjNoiseSampler, SampCharacterLightProjNoiseSampler, projWorldPos, triWeights, ProjectedUVParams.z).x;
+#		endif
 	float3 texProj = normalize(input.TexProj);
 #		if defined(TREE_ANIM) || defined(LODOBJECTSHD)
 	float vertexAlpha = 1;
@@ -2675,6 +3728,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		projBaseColor *= Color::LinearSRGBToWorking(ProjectedUVParams2.xyz);
 		projBaseColor = max(0, projBaseColor.xyz * projectedScale);
 #				endif
+#			elif defined(ENABLE_LL)
+		// The material object's colour tints the projected texture, which DiffuseToWorking already took to linear, so it scales it
+		// as it is, as in the TRUE_PBR branch. Decoded as sRGB, vanilla's grey tint (about 0.45) would leave the snow at a fifth of
+		// the texture's albedo, far darker than snow-covered land.
+		projBaseColor *= Color::LinearSRGBToWorking(ProjectedUVParams2.xyz);
 #			else
 		projBaseColor *= ColorManagement::SRGBToWorking(ProjectedUVParams2.xyz);
 #			endif
@@ -2730,17 +3788,22 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.xyz = GetWorldMapBaseColor(sampledBaseColor.xyz, baseColor.xyz, projWeight);
 #	endif  // WORLD_MAP
 
-#	if defined(FUR_SHELLS)
+#	if !defined(DCLF_DEPTH_ONLY)
+	// Drawcall Limit Fix's Z-prepass (DCLF_DEPTH_ONLY) needs only the alpha test, and nothing between here
+	// and it changes baseColor.w or discards. Compiling the lighting out here, rather than leaving it to the
+	// optimizer behind the depth-only return, keeps its reads of the per-frame pixel bindings out of the module
+	// even in debug builds (CS_DCLF_SHADER_DEBUG), where DXC keeps them alive for their debug values.
+#		if defined(FUR_SHELLS)
 	if (input.FurShell > 0.0) {
 		worldNormal = FurShells::GetStrandNormal(worldNormal, input.WorldPosition.xyz, input.TexCoord0.xy, furCoverage.StrandOffset);
 		worldNormal = normalize(worldNormal - viewDirection * (min(dot(worldNormal, viewDirection), 0.0) - 1e-3));
 	}
-#	endif
+#		endif
 
-#	if defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
+#		if defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
 	const float visibleRawDepth = SharedData::DepthTexture.Load(int3(input.Position.xy, 0)).x;
 	const float visibleSceneDepth = SharedData::GetScreenDepth(visibleRawDepth);
-#	endif
+#		endif
 #	if defined(EM_TERRAIN_VT_OBJECTS)
 	// The last units above the ground (LAND heights) take the ground's material from the terrain virtual texture, so
 	// the contact shows no seam; noise makes the edge wander rather than trace a contour line.
@@ -2754,8 +3817,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float2 groundFold = -surfaceNormal.xy / (1.0 + saturate(surfaceNormal.z));
 	const float2 groundDX = ddx(input.WorldPosition.xy) + groundFold * ddx(input.WorldPosition.z);
 	const float2 groundDY = ddy(input.WorldPosition.xy) + groundFold * ddy(input.WorldPosition.z);
+#		if defined(DCLF_BINDLESS)
+	const bool keepsOutOfGround = (DCLFObjects[DCLFObjectIndex].DCLFRecordFlags & 16u) != 0;  // Drawcall Limit Fix, kRecordNoGroundBlend
+#		else
+	const bool keepsOutOfGround = (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) != 0;
+#		endif
 	// Menu models are not placed in the world, so CameraPosAdjust gives them no absolute position to find the ground with.
-	[branch] if ((inWorld || inReflection) && SharedData::terrainBlendingSettings.Enabled && (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) == 0)
+	[branch] if ((inWorld || inReflection) && SharedData::terrainBlendingSettings.Enabled && !keepsOutOfGround)
 	{
 		const float3 absolutePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 		float groundZ;
@@ -2766,10 +3834,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			// band would cover a flat rock lying on the ground, so faces within ~8 degrees of the ground get a quarter of
 			// it. Embedded rocks meet the ground on shallow faces (20-30 degrees), which keep the full band.
 			const float band = EM_TERRAIN_OBJECT_BLEND * lerp(1.0, 0.25, smoothstep(0.95, 0.99, dot(surfaceNormal, groundNormal)));
-#		if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 			const float snowRaise = SnowBlanketRaise(absolutePosition.xy);
 			groundZ += snowRaise;
-#		endif
+#			endif
 			const float height = absolutePosition.z - groundZ;
 			const float edgeNoise = Random::ValueNoise2D(absolutePosition.xy * (1.0 / 24.0)) * 0.67 + Random::ValueNoise2D(absolutePosition.xy * (1.0 / 6.0)) * 0.33;
 			const float aboveGround = height - (edgeNoise - 0.5) * band;
@@ -2793,9 +3861,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					baseColor.rgb = lerp(baseColor.rgb, Color::Albedo(TerrainVT::DecodeAlbedo(ground.albedo.rgb / ground.albedo.a)), baseBlend);
 					// The page albedo carries the land's vertex tint in place of the object's.
 					input.Color.rgb = lerp(input.Color.rgb, 1.0, baseBlend);
-#		if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 					snowBuried = blend * saturate(snowRaise * 0.5);  // SnowBuryDepth (SnowDeformationDS.hlsl)
-#		endif
+#			endif
 					// The page normal is tangent space on the land's basis (tangent +x, bitangent +y), rebuilt around the ground normal.
 					const float3 groundTangent = normalize(float3(1.0, 0.0, 0.0) - groundNormal * groundNormal.x);
 					const float2 detailXY = ground.normalGloss.xy * 2.0 - 1.0;
@@ -2821,30 +3889,30 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// depth holds the terrain. Light that part like the terrain it fades into by bending its normal up.
 	[branch] if (SharedData::terrainBlendingSettings.Enabled)
 	{
-#		if defined(LIGHT_LIMIT_FIX)
+#			if defined(LIGHT_LIMIT_FIX)
 		const float visibleDepth = visibleSceneDepth;
-#		else
+#			else
 		const float visibleRawDepth = SharedData::DepthTexture.Load(int3(input.Position.xy, 0)).x;
 		const float visibleDepth = SharedData::GetScreenDepth(visibleRawDepth);
-#		endif
-#		if defined(REVERSE_Z)
+#			endif
+#			if defined(REVERSE_Z)
 		const float buriedDepth = max(SharedData::GetScreenDepth(input.Position.z) - visibleDepth, 0.0);
-#		else
+#			else
 		// Objects read the 16-bit blended depth, so ignore differences within one of its steps.
 		const float depthStep = SharedData::GetScreenDepth(visibleRawDepth + 1.0 / 65535.0) - visibleDepth;
 		const float pixelDepth = SharedData::GetScreenDepth(input.Position.z);
 		const float buriedDepth = max(pixelDepth - visibleDepth - depthStep, 0.0);
-#		endif
+#			endif
 		[branch] if (buriedDepth > 0.0)
 		{
 			// A downward normal passes through zero halfway, so fall back to up there instead of normalizing it
 			const float normalBlend = saturate(buriedDepth / 10.0);
 			const float3 blendedNormal = lerp(worldNormal, float3(0, 0, 1), normalBlend);
 			worldNormal = dot(blendedNormal, blendedNormal) > 1e-6 ? normalize(blendedNormal) : float3(0, 0, 1);
-#		if defined(TREE_SNOW_COVERAGE_NORMAL)
+#			if defined(TREE_SNOW_COVERAGE_NORMAL)
 			const float3 treeSnowBlendedNormal = lerp(treeSnowCoverageNormal, float3(0, 0, 1), normalBlend);
 			treeSnowCoverageNormal = dot(treeSnowBlendedNormal, treeSnowBlendedNormal) > 1e-6 ? normalize(treeSnowBlendedNormal) : float3(0, 0, 1);
-#		endif
+#			endif
 #		if defined(PBR_MATO)
 			baseWorldNormal = projection.normal = worldNormal;
 #		endif
@@ -2854,11 +3922,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(MODELSPACENORMALS)
 	float3 vertexNormal = worldNormal;
-#	endif
-
-	// Landscape waits until its layers are blended: their weights and mips are live before that.
-#	if defined(WETNESS_EFFECTS) && (defined(MODELSPACENORMALS) || defined(LANDSCAPE))
-	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset);
+#		if defined(WETNESS_EFFECTS)
+	const WetnessEffects::WallRainState wallRain = WetnessEffects::GetSurfaceWallRain(input.WorldPosition.xyz,
+		attachWetnessToModel ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, vertexNormal, nearFactor, attachWetnessToModel, wetnessParallaxOffset);
+#		endif
 #	endif
 
 	float3 screenSpaceNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
@@ -2883,16 +3950,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-#	if defined(SOFT_BODY) && defined(SKINNED)
+#		if defined(SOFT_BODY) && defined(SKINNED)
 	// Skin as Subsurface Scattering finds it: the face and skin tint techniques keep the skin mask in the
 	// diffuse alpha. Beast races' fur and scales do not blanch.
 	float contactSkin = 0.0;
-#		if defined(SKIN)
+#			if defined(SKIN)
 	if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace))
 		contactSkin = saturate(baseColor.a);
-#		endif
+#			endif
 	SoftBody::ShadeContact(baseColor.xyz, input.SoftBodyContact, contactSkin);
-#	endif
+#		endif
 
 	MaterialProperties material = (MaterialProperties)0;
 
@@ -2933,11 +4000,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(GLINT)
 	material.Noise = screenNoise;
 	material.GlintScreenSpaceScale = max(1, glintParameters.x);
-#			if defined(SNOW_COVER_GLINT)
+#				if defined(SNOW_COVER_GLINT)
 	material.GlintLogMicrofacetDensity = SnowCover::DisabledGlintDensity;
-#			else
+#				else
 	material.GlintLogMicrofacetDensity = clamp(PBR::Constants::MaxGlintDensity - glintParameters.y, PBR::Constants::MinGlintDensity, PBR::Constants::MaxGlintDensity);
-#			endif
+#				endif
 	material.GlintMicrofacetRoughness = clamp(glintParameters.z, PBR::Constants::MinGlintRoughness, PBR::Constants::MaxGlintRoughness);
 	material.GlintDensityRandomization = clamp(glintParameters.w, PBR::Constants::MinGlintDensityRandomization, PBR::Constants::MaxGlintDensityRandomization);
 #		endif
@@ -3033,7 +4100,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	material.rimSoftLightColor = ColorManagement::TextureToWorking(rimSoftLightColor.xyz);
 	material.backLightColor = ColorManagement::TextureToWorking(backLightColor.xyz);
 
-#		if defined(VANILLA_FRESNEL)
+#			if defined(VANILLA_FRESNEL)
 	// The conversion would turn the whole eye, lashes included, into a mirror.
 	const bool enableVanillaFresnel = SharedData::vanillaFresnelSettings.Enable && !IsEyeMaterial();
 	bool vanillaFresnelRoughness = false;
@@ -3046,15 +4113,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		vanillaFresnelRoughness = true;
 	}
 	material.F0 = max((enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0), material.F0 * SharedData::vanillaFresnelSettings.BaseF0Multiplier);
-#			if defined(EM_LOD_TERRAIN)
+#				if defined(EM_LOD_TERRAIN)
 	// TruePBR pages keep their own F0 and roughness, as TruePBR land skips this conversion.
 	material.F0 = lerp(material.F0, lodPbrF0, lodPbrWeight);
 	if (enableVanillaFresnel)
 		material.Roughness = lerp(material.Roughness, lodPbrRoughness, lodPbrWeight);
-#			endif
+#				endif
 	const float3 baseF0 = material.F0;
-#		endif  // VANILLA_FRESNEL
-#	endif      // TRUE_PBR
+#			endif  // VANILLA_FRESNEL
+#	endif  // TRUE_PBR
 
 #	if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
@@ -3124,13 +4191,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		uint2 envSize;
 		TexEnvSampler.GetDimensions(envSize.x, envSize.y);
 
-#			if defined(EMAT) && !defined(VANILLA_FRESNEL)
+#				if defined(EMAT) && !defined(VANILLA_FRESNEL)
 		if (envSize.x == 1 && envSize.y == 1 || complexMaterial) {
-#			elif defined(VANILLA_FRESNEL)
+#				elif defined(VANILLA_FRESNEL)
 		bool vfStartDynamicCubemapTest = (enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableDynamicCubemapsConversion);
-#				if defined(EMAT)
+#			if defined(EMAT)
 		vfStartDynamicCubemapTest = complexMaterial || vfStartDynamicCubemapTest;
-#				endif
+#					endif
 		if (vfStartDynamicCubemapTest || (envSize.x == 1 && envSize.y == 1)) {
 #			else
 		if (envSize.x == 1 && envSize.y == 1) {
@@ -3153,10 +4220,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			}
 #			endif
 
-#			if defined(VANILLA_FRESNEL)
+#				if defined(VANILLA_FRESNEL)
 			dynamicCubemap = dynamicCubemap || (SharedData::vanillaFresnelSettings.EnableDynamicCubemapsConversion && enableVanillaFresnel);
 			const float originRoughness = material.Roughness;
-#			endif
+#				endif
 
 			if (dynamicCubemap) {
 				float4 envColorBase = TexEnvSampler.SampleLevel(SampEnvSampler, float3(1.0, 0.0, 0.0), 15);
@@ -3168,13 +4235,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				} else {
 					material.F0 = 1.0;
 					material.Roughness = 1.0 / 8.0;
-#			if defined(VANILLA_FRESNEL)
+#				if defined(VANILLA_FRESNEL)
 					if (enableVanillaFresnel) {
 						material.F0 = saturate(TransferFunctions::GameGammaToLinear(envColorBase.rgb) * Math::PI * SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
 						if (vanillaFresnelRoughness)
 							material.Roughness = originRoughness;
 					}
-#			endif
+#				endif
 				}
 
 #			if defined(CREATOR)
@@ -3190,33 +4257,33 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				material.F0 = lerp(material.F0, complexSpecular, complexMaterial);
 #			endif
 
-#			if defined(VANILLA_FRESNEL)
+#				if defined(VANILLA_FRESNEL)
 				if (enableVanillaFresnel) {
 					envMask = saturate(envMask);
-#				if defined(EMAT)
+#					if defined(EMAT)
 					const float maskedF0 = envMask * dot(material.F0, 1.0);
-#				endif
+#					endif
 					material.F0 = max(lerp(HasSpecular() ? baseF0 : 0, material.F0, envMask), SharedData::vanillaFresnelSettings.MinF0);
-#				if defined(EMAT)
+#					if defined(EMAT)
 					if (complexMaterial) {
 						material.Roughness = lerp(originRoughness, material.Roughness, saturate(maskedF0 / max(dot(material.F0, 1.0), 1e-4)));
 					} else {
-#				endif
+#					endif
 						material.Roughness = lerp(originRoughness, material.Roughness, envMask);
 						if (!usingDynamicCubemap) {
 							material.F0 = saturate(material.F0 + envMask * Color::UndoEnbColorPow(material.BaseColor));
 							material.BaseColor = lerp(material.BaseColor, 0, envMask);
 						}
-#				if defined(EMAT)
+#					if defined(EMAT)
 					}
-#				endif
+#					endif
 				}
-#			endif
+#				endif
 			}
 		}
-#		endif
+#			endif
 
-#		if defined(VANILLA_FRESNEL) && !defined(TRUE_PBR)
+#			if defined(VANILLA_FRESNEL) && !defined(TRUE_PBR)
 		vanillaFresnelRoughness = vanillaFresnelRoughness || enableVanillaFresnel;
 #		endif
 
@@ -3233,44 +4300,44 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	endif  // defined (ENVMAP) || defined (MULTI_LAYER_PARALLAX) || defined(EYE)
 
-#	if defined(VANILLA_FRESNEL) && !defined(TRUE_PBR)
-#		if defined(CS_SKIN_SHADING)
+#		if defined(VANILLA_FRESNEL) && !defined(TRUE_PBR)
+#			if defined(CS_SKIN_SHADING)
 	vanillaFresnelRoughness = vanillaFresnelRoughness && !skinEnabled;
-#		endif
-#		if defined(CS_HAIR_SHADING)
+#			endif
+#			if defined(CS_HAIR_SHADING)
 	vanillaFresnelRoughness = vanillaFresnelRoughness && !SharedData::hairSpecularSettings.Enabled;
-#		endif
+#			endif
 	if (vanillaFresnelRoughness)
 		material.Roughness = clamp(material.Roughness * SharedData::vanillaFresnelSettings.RoughnessMultiplier, 0.04, 1.0);
-#	endif
+#		endif
 
-#	if defined(EYE_SHADING)
+#		if defined(EYE_SHADING)
 	EyeShading::ApplyCornea(material);
-#	endif
+#		endif
 
 	{
 		const float specularAAKernel = GetSpecularAAKernel(ddx(vertexNormal), ddy(vertexNormal));
 		bool specularAA = true;
-#	if defined(TRUE_PBR)
+#		if defined(TRUE_PBR)
 		specularAA = !foliageNormals;
-#	endif
-#	if defined(CS_SKIN_SHADING)
+#		endif
+#		if defined(CS_SKIN_SHADING)
 		specularAA = specularAA && !skinEnabled;
-#	endif
-#	if defined(CS_HAIR_SHADING)
+#		endif
+#		if defined(CS_HAIR_SHADING)
 		specularAA = specularAA && !SharedData::hairSpecularSettings.Enabled;
-#	endif
+#		endif
 		if (specularAA) {
 			material.Roughness = FilterSpecularRoughness(material.Roughness, specularAAKernel);
-#	if defined(TRUE_PBR)
+#		if defined(TRUE_PBR)
 			material.CoatRoughness = FilterSpecularRoughness(material.CoatRoughness, specularAAKernel);
-#	elif defined(EYE_SHADING)
+#		elif defined(EYE_SHADING)
 			material.CorneaRoughness = FilterSpecularRoughness(material.CorneaRoughness, specularAAKernel);
-#	else
+#		else
 			const float filteredShininess = FilterSpecularShininess(material.Shininess, specularAAKernel);
 			material.Glossiness *= (filteredShininess + 2.0) / (material.Shininess + 2.0);
 			material.Shininess = filteredShininess;
-#	endif
+#		endif
 		}
 	}
 
@@ -3296,9 +4363,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	[branch] if (inWorld)
 		skylightingSH = Skylighting::Sample(positionMSSkylight, worldNormal
 #			if defined(SKYLIGHTING_SHADOW_VIS)
-			,
-			skylightingShadowVisibility,
-			false
+									  ,
+									  skylightingShadowVisibility,
+									  false
 #			endif
 		);
 #		endif
@@ -3314,27 +4381,27 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float4 waterData = SharedData::GetWaterData(input.WorldPosition.xyz, worldEyePosition);
 	float waterHeight = waterData.w;
 
-#	if defined(SNOW_COVER)
+#		if defined(SNOW_COVER)
 	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
 	float snowFactor = 0;
 	[branch] if (snowActive
-#		if !defined(TREE_ANIM)
+#			if !defined(TREE_ANIM)
 	             && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
-#		endif
+#			endif
 	)
 	{
-#		if defined(SKYLIGHTING)
+#			if defined(SKYLIGHTING)
 		float snowSkyVisibility = (inWorld || inReflection) ? SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1)) : 0;
 		float snowOcclusion = smoothstep(0, SnowCover::SkyVisibilityThreshold, snowSkyVisibility);
-#		else
+#			else
 		float snowSkyVisibility = inWorld || inReflection;
 		float snowOcclusion = inWorld || inReflection;
-#		endif
+#			endif
 
-#		if !defined(TREE_ANIM)
+#			if !defined(TREE_ANIM)
 		bool snowBillboard = false;
-#		endif
-#		if defined(DO_ALPHA_TEST) && defined(LOD_BLENDING) && !defined(TREE_ANIM)  // should only match object lod trees (ultra trees), they have no special define
+#			endif
+#			if defined(DO_ALPHA_TEST) && defined(LOD_BLENDING) && !defined(TREE_ANIM)  // should only match object lod trees (ultra trees), they have no special define
 		float3 snowCardNormal = normalize(cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
 		if (HasSoftLighting()) {
 			float rx;
@@ -3348,55 +4415,55 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				snowOcclusion = 1 - TexColorSampler.SampleGrad(SampColorSampler, uv - float2(0, 2. / ry), snowCardUvDdx, snowCardUvDdy).a;
 			}
 		}
-#		endif
+#			endif
 
-#		if defined(LANDSCAPE)
+#			if defined(LANDSCAPE)
 		float snowLandHeight = 0;  // Blended (raw - 0.5) * HeightScale
-#			if defined(EMAT)
+#				if defined(EMAT)
 		[branch] if (LANDSCAPE_PARALLAX_ENABLED)
 		{
 			if (!COMPUTE_TERRAIN_SHADOW_BASE(snowLandHeight))
 				snowLandHeight = 0;
 		}
+#				endif
 #			endif
-#		endif
 
 		float3 adjustedWorldPos = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 		float snowEnvironment = SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos);
-#		if defined(TRUE_PBR)
-#			if defined(TREE_ANIM)
+#			if defined(TRUE_PBR)
+#				if defined(TREE_ANIM)
 		float disp = 0;
-#			elif defined(LANDSCAPE)
+#				elif defined(LANDSCAPE)
 		float disp = snowLandHeight;
-#			elif defined(EMAT)
+#				elif defined(EMAT)
 		float disp = snowHeightSampled ? (sh0 - 0.5) * displacementParams.HeightScale : 0;
+#				else
+	float disp = 0;
+#				endif
+#			elif defined(LANDSCAPE) && defined(EMAT)
+		float disp = snowLandHeight;
+#			elif defined(EMAT) && !defined(TREE_ANIM)
+		float disp = snowHeightSampled ? (sh0 - 0.5) : 0;
 #			else
 		float disp = 0;
 #			endif
-#		elif defined(LANDSCAPE) && defined(EMAT)
-		float disp = snowLandHeight;
-#		elif defined(EMAT) && !defined(TREE_ANIM)
-		float disp = snowHeightSampled ? (sh0 - 0.5) : 0;
-#		else
-		float disp = 0;
-#		endif
 		float3 snowNormal = worldNormal;
-#		if defined(TREE_ANIM)
+#			if defined(TREE_ANIM)
 		snowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
 		float3 treeSnowNormal = snowNormal;
-#			if defined(TREE_SNOW_COVERAGE_NORMAL)
+#				if defined(TREE_SNOW_COVERAGE_NORMAL)
 		float3 treeCoverNormal = treeSnowCoverageNormal;
 		float3 treeShapeNormal = frontFace ? vertexNormal : -vertexNormal;
-#			else
+#				else
 		float3 treeCoverNormal = worldNormal;
 		float3 treeShapeNormal = vertexNormal;
-#			endif
+#				endif
 		// Needle normal maps alias into speckle under partial cover, so snow follows the branch until the seasonal snow line saturates it
 		snowNormal = normalize(lerp(treeShapeNormal, treeCoverNormal, saturate(snowEnvironment)) + float3(0, 0, SnowCover::FoliageNormalBias));
 		if (SharedData::snowCoverSettings.AffectTreeTint && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoFoliageTint)) {
 			SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 		}
-#		elif defined(DO_ALPHA_TEST)
+#			elif defined(DO_ALPHA_TEST)
 		const bool snowLODTree = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowLODTree) != 0;
 		float3 treeSnowNormal = snowNormal;
 		if (snowLODTree) {
@@ -3406,88 +4473,87 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 			}
 		}
-#		endif
-#		if defined(DO_ALPHA_TEST) && defined(LOD_BLENDING) && !defined(TREE_ANIM)
+#			endif
+#			if defined(DO_ALPHA_TEST) && defined(LOD_BLENDING) && !defined(TREE_ANIM)
 		if (snowBillboard) {
 			snowNormal = normalize(float3(snowCardNormal.xy, abs(snowCardNormal.z) + SnowCover::FoliageNormalBias));
 		}
-#		endif
-#		if defined(LODLANDSCAPE) || defined(LODLANDNOISE)
+#			endif
+#			if defined(LODLANDSCAPE) || defined(LODLANDNOISE)
 		snowNormal = normalize(lerp(snowNormal, float3(0, 0, 1), 0.5));
-#		endif
+#			endif
 		float rooftopLift = 0;
-#		if !defined(LANDSCAPE) && !defined(LOD) && !defined(TREE_ANIM) && !defined(LODLANDSCAPE) && !defined(LODLANDNOISE)
+#			if !defined(LANDSCAPE) && !defined(LOD) && !defined(TREE_ANIM) && !defined(LODLANDSCAPE) && !defined(LODLANDNOISE)
 		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowRooftop) {
 			rooftopLift = SnowCover::GetRooftopLift(input.ModelPosition.z, snowSkyVisibility);
 		}
-#		endif
+#			endif
 		// the cell water misses placed rivers and ponds, they are traced only where their bed lies under them so their snow fades from the waterline down, scaled into the cell water's fade
 		const float snowPlacedWater = IceCover::GetPlacedWater(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, SampColorSampler) - FrameBuffer::CameraPosAdjust.z;
 		const float snowWaterDist = min(input.WorldPosition.z - waterHeight, (input.WorldPosition.z - snowPlacedWater) * ((SnowCover::WaterFadeDepth + SnowCover::WaterFadeHeight) / SnowCover::WaterFadeHeight) + SnowCover::WaterFadeDepth);
-#		if defined(TRUE_PBR)
+#			if defined(TRUE_PBR)
 		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowEnvironment, snowOcclusion, snowWaterDist, length(viewPosition.xyz), rooftopLift, snowBuried);
-#		else
+#			else
 		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowEnvironment, snowOcclusion, snowWaterDist, length(viewPosition.xyz), rooftopLift, snowBuried);
-#		endif
+#			endif
 		if (snowFactor > 0) {
-#		if defined(MODELSPACENORMALS) && !defined(SKINNED)
+#			if defined(MODELSPACENORMALS) && !defined(SKINNED)
 			float3 snowShadingNormal = normalize(ReorientNormal(normalize(worldNormal), snowNormal));
 			worldNormal = normalize(lerp(worldNormal, snowShadingNormal, snowFactor * SnowCover::NormalBlendStrength));
-#		elif defined(TREE_ANIM)
+#			elif defined(TREE_ANIM)
 			worldNormal = normalize(lerp(worldNormal, treeSnowNormal, snowFactor * SnowCover::NormalBlendStrength));
-#		else
-			if (!snowBillboard) {
-#			if defined(DO_ALPHA_TEST)
-				float3 snowShadingNormal = snowLODTree ? treeSnowNormal : normalize(mul(tbn, snowNormal));
 #			else
+			if (!snowBillboard) {
+#				if defined(DO_ALPHA_TEST)
+				float3 snowShadingNormal = snowLODTree ? treeSnowNormal : normalize(mul(tbn, snowNormal));
+#				else
 				float3 snowShadingNormal = normalize(mul(tbn, snowNormal));
-#			endif
+#				endif
 				worldNormal = normalize(lerp(worldNormal, snowShadingNormal, snowFactor * lerp(SnowCover::NormalBlendStrength, 1.0, snowBuried)));
 			}
-#		endif
+#			endif
 		}
 	}
-#		if defined(PBR_MATO)
+#			if defined(PBR_MATO)
 	// Snow buries the projected layer, and its normal reaches the base layer's lighting.
 	projection.weight *= 1.0 - snowFactor;
 	baseWorldNormal = normalize(lerp(baseWorldNormal, worldNormal, snowFactor));
-#		endif
-#		if defined(LODLANDNOISE)
+#			endif
+#			if defined(LODLANDNOISE)
 	if (SnowCover::IsActive()) {
 		material.BaseColor *= lerp(lodLandNoiseScale, 1.0, snowFactor);
 	}
-#		endif
-#	endif  // SNOW_COVER
+#			endif
+#		endif  // SNOW_COVER
 
-#	if defined(LANDSCAPE)
+#		if defined(LANDSCAPE) && defined(SNOW_COVER)
 	[branch] if (input.LandBlendWeights2.z > 0.0)
 	{
 		float packedSnow = saturate(input.LandBlendWeights2.z);
 		material.BaseColor *= lerp(1.0, float3(0.86, 0.89, 0.93), packedSnow);
 		material.Roughness *= lerp(1.0, 0.8, packedSnow);
-#		if !defined(TRUE_PBR)
+#			if !defined(TRUE_PBR)
 		material.Shininess *= lerp(1.0, 1.3, packedSnow);
-#		endif
+#			endif
 	}
 	else if (input.LandBlendWeights2.z < 0.0)
 	{
 		float pressedWet = saturate(-input.LandBlendWeights2.z);
 		material.BaseColor *= lerp(1.0, 0.72, pressedWet);
 		material.Roughness *= lerp(1.0, 0.6, pressedWet);
-#		if !defined(TRUE_PBR)
+#			if !defined(TRUE_PBR)
 		material.Shininess *= lerp(1.0, 1.6, pressedWet);
-#		endif
+#			endif
 	}
-#	endif
-
+#		endif
 
 	// Deferred glint precompute (after Snow Cover so it can override glint params); skip when disabled (density<=1.1), matching the BRDF gate in Common/PBR.hlsli.
-#	if defined(GLINT)
+#		if defined(GLINT)
 	if (material.GlintLogMicrofacetDensity > 1.1) {
 		float glintNoise = Random::R1Modified(float(SharedData::FrameCount), (Random::pcg2d(uint2(input.Position.xy)) / 4294967296.0).x);
 		Glints::PrecomputeGlints(glintNoise, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, material.GlintScreenSpaceScale, material.GlintCache);
 	}
-#	endif
+#		endif
 
 	float waterRoughnessSpecular = 1;
 
@@ -3518,24 +4584,23 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif
 
-	bool wetnessSkinned = (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0;
-#		if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 	if (!wetnessSkinned)
 		rainWetnessAdd = max(rainWetnessAdd, SnowCover::FireMeltWetness * SnowCover::FireMeltWetnessScale);
-#		endif
+#			endif
 #		if defined(DEFERRED)
 	float3 wetnessRipplePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 #		else
 	float3 wetnessRipplePosition = !FrameBuffer::FrameParams.y ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 #		endif
-	if (IsWetnessAttachedToModel())
+	if (attachWetnessToModel)
 		wetnessRipplePosition = input.ModelPosition.xyz;
-#		if defined(SKINNED) || defined(SKIN)
+#			if defined(SKINNED) || defined(SKIN)
 	static const bool enableWetnessPuddleEffects = false;
-#		else
+#			else
 	bool enableWetnessPuddleEffects = !wetnessSkinned;
-#		endif
-#		if defined(WETNESS_RAIN_FLOW)
+#			endif
+#			if defined(WETNESS_RAIN_FLOW)
 	static const bool enableWetnessRainFlowEffects = true;
 #		else
 	static const bool enableWetnessRainFlowEffects = false;
@@ -3547,7 +4612,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (skinEnabled && skinWetness > 0.0f)
 		wetnessBaseNormal = skinWetNormal;
 #		endif
-	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::GetSurfaceWetnessState(input.WorldPosition.xyz, wetnessRipplePosition, wetnessPuddlePosition, wetnessBaseNormal, vertexNormal.xyz, waterHeight, wetnessOcclusion, nearFactor, rainWetnessOverride, rainWetnessAdd, enableWetnessPuddleEffects, enableWetnessRainFlowEffects, wetnessRainFlow, parallaxSurfaceHeight, worldEyePosition.xy - FrameBuffer::CameraPosAdjust.xy);
+	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::GetSurfaceWetnessState(input.WorldPosition.xyz, wetnessRipplePosition, wetnessPuddlePosition, wetnessBaseNormal, vertexNormal.xyz, waterHeight, wetnessOcclusion, nearFactor, rainWetnessOverride, rainWetnessAdd, enableWetnessPuddleEffects, enableWetnessRainFlowEffects, wallRain, parallaxSurfaceHeight, worldEyePosition.xy - FrameBuffer::CameraPosAdjust.xy);
 
 #		if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
@@ -3563,7 +4628,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif
 
-#		if defined(CS_SKIN) && !defined(SKIN) && !defined(EYE)
+#			if defined(CS_SKIN) && !defined(SKIN) && !defined(EYE)
 	[branch] if (Skin::skinGearParams.w > 0.0 && !IsEyeMaterial())
 	{
 		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz).y);
@@ -3576,12 +4641,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			wetnessState.roughness = WetnessEffects::GetSurfaceWetnessRoughness(wetnessState.glossinessSpecular);
 		}
 	}
-#		endif
+#			endif
 
-#		if defined(ENVMAP) || defined(GLOWMAP)
+#			if defined(ENVMAP) || defined(GLOWMAP)
 	if (IsEyeMaterial())  // no water film, as for the EYE technique
 		wetnessState = WetnessEffects::InitSurfaceWetnessState(worldNormal.xyz, 1.0);
-#		endif
+#			endif
 
 	float3 wetnessNormal = wetnessState.normal;
 	waterRoughnessSpecular = wetnessState.roughness;
@@ -3647,31 +4712,46 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Interior Sun mapped windows: the sun reaches a receiver only through an open pane
 	// rasterized into the window entry map of its cascade.
 	float windowVisibility = 1.0;
+#	if defined(DCLF_DRY)
+	const bool hasWindowShadows = false;
+#	else
 	const bool hasWindowShadows = SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive();
+#	endif
+	// Builds without window entry maps (WindowShadow.hlsli) leave the block out. DCLF's reads the sun record's fields one at a time:
+	// DXC's DXIL lowering crashes copying the whole record out of the latched DirectionalShadowLights array.
+#	if defined(WINDOW_SHADOW_RECEIVERS) && !defined(DCLF_DRY)
 	if (hasWindowShadows) {
+#		if defined(DCLF_BINDLESS)
+#			define WINDOW_SUN DirectionalShadowLights[0]
+#			define WINDOW_SUN_PROJ(cascade) (cascade == 0 ? WINDOW_SUN.ShadowProj[0] : WINDOW_SUN.ShadowProj[1])
+#		else
+#			define WINDOW_SUN sun
+#			define WINDOW_SUN_PROJ(cascade) sun.ShadowProj[cascade]
 		DirectionalShadowLightData sun = DirectionalShadowLights[0];
+#		endif
 		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
 		float4 positionAbsWS = float4(input.WorldPosition.xyz + worldEyePosition, 1);
 		windowVisibility = 0.0;
-		[branch] if (depth < sun.EndSplitDistances.y)
+		[branch] if (depth < WINDOW_SUN.EndSplitDistances.y)
 		{
-			uint cascade = uint(depth >= sun.EndSplitDistances.x);
-			bool overlap = cascade == 0 && depth > sun.StartSplitDistances.y;
+			uint cascade = uint(depth >= WINDOW_SUN.EndSplitDistances.x);
+			bool overlap = cascade == 0 && depth > WINDOW_SUN.StartSplitDistances.y;
 			// In the overlap a cascade without window entries yields to the other one.
 			if (overlap && !WindowShadow::Active(0))
 				cascade = 1;
-			windowVisibility = WindowShadow::ActiveVisibility(cascade, mul(sun.ShadowProj[cascade], positionAbsWS).xyz);
+			windowVisibility = WindowShadow::ActiveVisibility(cascade, mul(WINDOW_SUN_PROJ(cascade), positionAbsWS).xyz);
 			// Blend over the cascade overlap so the lattice does not jump as the camera moves.
 			[branch] if (overlap && cascade == 0 && WindowShadow::Active(1))
 			{
-				float farVisibility = WindowShadow::Visibility(1, mul(sun.ShadowProj[1], positionAbsWS).xyz);
-				float blend = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
+				float farVisibility = WindowShadow::Visibility(1, mul(WINDOW_SUN.ShadowProj[1], positionAbsWS).xyz);
+				float blend = smoothstep(WINDOW_SUN.StartSplitDistances.y, WINDOW_SUN.EndSplitDistances.x, depth);
 				windowVisibility = lerp(windowVisibility, farVisibility, blend);
 			}
 		}
-		else if (depth <= sun.DistantEndSplit)
-			windowVisibility = WindowShadow::ActiveVisibility(2, mul(sun.DistantShadowProj, positionAbsWS).xyz);
+		else if (depth <= WINDOW_SUN.DistantEndSplit)
+			windowVisibility = WindowShadow::ActiveVisibility(2, mul(WINDOW_SUN.DistantShadowProj, positionAbsWS).xyz);
 	}
+#	endif  // WINDOW_SHADOW_RECEIVERS
 
 	// The window weights track which shadow terms still lack windowVisibility: the
 	// engine shadowmask already includes it, the VSM and probe terms do not.
@@ -3692,7 +4772,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirFrontContactShadow = 1.0;
 #	endif
 
-	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
+	if ((PixelDescriptor() & Permutation::LightingFlags::DefShadow) && (PixelDescriptor() & Permutation::LightingFlags::ShadowDir)) {
 		dirDetailedShadow *= shadowColor.x;
 		detailedWindowWeight = 1.0;
 
@@ -3705,7 +4785,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	else {
 		dirDetailedShadow = dirVSMDetailedShadow;
 	}
-#	elif defined(EYE) && defined(VOLUMETRIC_SHADOWS)
+#		elif defined(EYE) && defined(VOLUMETRIC_SHADOWS)
 	dirDetailedShadow = min(dirDetailedShadow, dirVSMDetailedShadow);
 	dirSoftShadow = min(dirSoftShadow, dirDetailedShadow);
 #	endif
@@ -3730,23 +4810,23 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			float2 screenSpaceShadows = ScreenSpaceShadows::GetScreenSpaceShadows(input.Position.xyz, screenUV, screenNoise);
 			float contactLightAngle = dirLightAngle;
 			float contactStrength = 1.0;
-#		if defined(CS_SKIN_SHADING)
+#			if defined(CS_SKIN_SHADING)
 			if (skinEnabled) {
 				contactLightAngle = dot(skinShadowNormal, DirLightDirection.xyz);
 				contactStrength = skinData.shadowParams.w;
 			}
-#		endif
-#		if defined(SKINNED) || defined(SKIN) || defined(HAIR)
+#			endif
+#			if defined(SKINNED) || defined(SKIN) || defined(HAIR)
 			screenSpaceShadows.x = lerp(1.0, screenSpaceShadows.x, saturate(4.0 * contactLightAngle) * contactStrength);
-#		endif
+#			endif
 			if (contactLightAngle >= 0.0)
 				dirDetailedShadow *= screenSpaceShadows.x;
 			dirTransmissionContactShadow = dirLightAngle >= 0.0 ? screenSpaceShadows.x : screenSpaceShadows.y;
 		}
 	}
-#	endif
+#		endif
 
-#	if defined(SCREEN_SPACE_SHADOWS) && !defined(DEFERRED) && defined(HAIR)
+#		if defined(SCREEN_SPACE_SHADOWS) && !defined(DEFERRED) && defined(HAIR)
 	if (!SharedData::InInterior && dirLightAngle > 0.0) {
 		const float sceneDepth = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(input.Position.xy, 0)).x);
 		const float fragmentDepth = SharedData::GetScreenDepth(input.Position.z);
@@ -3772,9 +4852,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-#		if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 	const float preParallaxDirShadow = dirDetailedShadow;
-#		endif
+#			endif
 	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
@@ -3783,35 +4863,35 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			dirDetailedShadow *= EVAL_TERRAIN_DIR_SHADOW(sh0, dirLightDirectionTS);
 #		elif defined(PARALLAX)
 		[branch] if (SharedData::extendedMaterialSettings.EnableParallax)
-			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, ExtendedMaterials::HeightSourceMeshParallax, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
+			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #		elif defined(EMAT_ENVMAP)
 		[branch] if (complexMaterialParallax)
-			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexEnvMaskSampler, SampEnvMaskSampler, 3, ExtendedMaterials::HeightSourceMeshEnvMask, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
+			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexEnvMaskSampler, SampEnvMaskSampler, 3, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #		elif defined(TRUE_PBR) && !defined(LODLANDSCAPE) && !defined(FACEGEN)
 		[branch] if (PBRParallax)
-			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, ExtendedMaterials::HeightSourceMeshParallax, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
+			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #		endif  // LANDSCAPE
 	}
-#		if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 	// snow buries the height map, so its relief casts no shadow on the snow layer
 	dirDetailedShadow = lerp(dirDetailedShadow, preParallaxDirShadow, snowFactor);
-#		endif
+#			endif
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
-#	if defined(CS_SKIN_SHADING)
+#		if defined(CS_SKIN_SHADING)
 	[branch] if (skinEnabled && inWorld && !inReflection && skinData.shadowParams.x > 0.0 && dirDetailedShadow > 0.0 && dot(skinShadowNormal, DirLightDirection.xyz) > 0.0)
 	{
 		float4 skinShadowParams = skinData.shadowParams;
 		skinShadowParams.x *= 1.0 - smoothstep(512.0, 1024.0, viewPosition.z);
-#		if defined(MODELSPACENORMALS) && !defined(SKINNED)
+#			if defined(MODELSPACENORMALS) && !defined(SKINNED)
 		const float3x3 skinShadowDecode = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
-#		else
+#			else
 		const float3x3 skinShadowDecode = tbn;
-#		endif
+#			endif
 		[branch] if (skinShadowParams.x > 0.0)
 			dirDetailedShadow *= Skin::NormalMapShadow(TexNormalSampler, SampNormalSampler, uv, skinShadowDecode, skinShadowFrame, DirLightDirection.xyz, skinWorldPerUV, skinUVFootprint, skinShadowParams);
 	}
-#	endif
+#		endif
 
 #	if defined(CS_HAIR_SHADING)
 	if (SharedData::hairSpecularSettings.Enabled) {
@@ -3868,7 +4948,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Directional Lighting
 	DirectContext dirLightContext;
 	DirectLightingOutput dirLightOutput;
-	const bool dirLightVisible = dirDetailedShadow != 0 || dirSoftShadow != 0;
+	// Only these materials read the soft shadow. For any other, sunlight without detailed shadow visibility adds nothing, and leaving
+	// the soft shadow out of the test lets the compiler drop its lookups.
+#	if defined(TRUE_PBR) || defined(PBR_MATO) || defined(CS_HAIR_SHADING) || defined(CS_SKIN_SHADING)
+	const bool readsSoftShadow = true;
+#	else
+	const bool readsSoftShadow = HasSoftLighting() || HasRimLighting() || HasBackLighting();
+#	endif
+	const bool dirLightVisible = dirDetailedShadow != 0 || (readsSoftShadow && dirSoftShadow != 0);
 #	if defined(TRUE_PBR)
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
 	dirLightContext.frontTransmissionVisibility = dirFrontContactShadow;
@@ -3940,11 +5027,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float3 V = dirLightContext.viewDir;
 		// Vanilla Blinn-Phong has no N.L: on LOD land's broad normals a low sun lights wide areas of half-vector-aligned
 		// texels it barely reaches, a fresnel-like glare that grows as the view steepens toward the sun.
-#		if defined(VANILLA_FRESNEL)
+#			if defined(VANILLA_FRESNEL)
 		// Vanilla Fresnel's GGX already includes N.L.
 		if (!(SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX))
-#		endif
-			dirLightOutput.specular *= saturate(dot(N, dirLightContext.lightDir));
+#			endif
+		dirLightOutput.specular *= saturate(dot(N, dirLightContext.lightDir));
 		[branch] if (lodPbrWeight > 0.0)
 		{
 			// TruePBR land's sun lighting (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
@@ -3955,11 +5042,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			const float NdotV = clamp(dot(N, V), EPSILON_DOT_CLAMP, 1.0);
 			const float D = BRDF::D_GGX(roughness, saturate(dot(N, H))) * LightDisk::GGXNormalization(roughness, dirLightContext.lightDisk);
 			const float visibility = BRDF::Vis_SmithJoint(roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
-#		if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 			const float3 pbrF0 = lerp(lodPbrF0, material.F0, snowFactor);
-#		else
+#			else
 			const float3 pbrF0 = lodPbrF0;
-#		endif
+#			endif
 			const float3 F = BRDF::F_Schlick(pbrF0, saturate(dot(V, H)));
 			// Legacy light units, scaled as EvaluateWetnessLighting scales its PBR lobe in legacy shaders.
 			const float3 pbrSpecular = D * visibility * F * dirLightContext.lightColor * dirLightContext.detailedShadow * NdotL * Color::PBRLightingCompensation * Color::PBRLightingScale;
@@ -3982,13 +5069,26 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 	transmissionColor += dirLightOutput.transmission;
 
-#	if !defined(LOD) && !(defined(CUBEMAP_REFLECTIONS) && !defined(LANDSCAPE))
+#		if !defined(LOD) && !(defined(CUBEMAP_REFLECTIONS) && !defined(LANDSCAPE))
 #		if !defined(LIGHT_LIMIT_FIX)
 	[loop] for (uint lightIndex = 0; lightIndex < numLights; lightIndex++)
 	{
-		float3 lightDirection = PointLightPosition[lightIndex].xyz - input.WorldPosition.xyz;
+		// The light's position relative to the eye with its radius in w, its colour, and its shadow mask channel.
+#			if defined(DCLF_POINT_LIGHTS)
+		// The table's positions are absolute, as the object rows: relative to the drawing view's eye, as WorldPosition.
+		const DCLFPointLight dclfPointLight = DCLFPointLightTable[DCLFPointLightIndex(dclfPointLights, lightIndex)];
+		const float4 lightPositionRadius = float4(dclfPointLight.PositionRadius.xyz - FrameBuffer::CameraPosAdjust.xyz, dclfPointLight.PositionRadius.w);
+		const float3 lightSourceColor = dclfPointLight.Color;
+		const uint lightMaskSelect = (dclfPointLight.Flags & kDCLFPointLightShadowChannel) - 1;
+#			else
+		const float4 lightPositionRadius = PointLightPosition[lightIndex];
+		const float3 lightSourceColor = PointLightColor[lightIndex].xyz;
+		const uint lightMaskSelect = ShadowLightMaskSelect[lightIndex];
+#			endif
+
+		float3 lightDirection = lightPositionRadius.xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
-		float intensityFactor = saturate(lightDist / PointLightPosition[lightIndex].w);
+		float intensityFactor = saturate(lightDist / lightPositionRadius.w);
 		if (intensityFactor == 1)
 			continue;
 
@@ -3996,11 +5096,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(ENABLE_LL)
 		intensityMultiplier = pow(intensityMultiplier, TransferFunctions::GAME_GAMMA);
 #			endif
-		float3 lightColor = Color::PointLight(PointLightColor[lightIndex].xyz) * intensityMultiplier;
+		float3 lightColor = Color::PointLight(lightSourceColor) * intensityMultiplier;
 		float lightShadow = 1.f;
-		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) {
+		if (PixelDescriptor() & Permutation::LightingFlags::DefShadow) {
 			if (lightIndex < numShadowLights) {
-				lightShadow *= shadowColor[ShadowLightMaskSelect[lightIndex]];
+				lightShadow *= shadowColor[lightMaskSelect];
 			}
 		}
 		if (lightShadow == 0) {
@@ -4057,7 +5157,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		transmissionColor += pointLightOutput.transmission;
 	}
 
-#		else
+// Drawcall Limit Fix's lean build shades only draws that no light of the frame reaches, so it has no light loop.
+#		elif !defined(DCLF_LEAN)
 
 	uint numClusteredLights = 0;
 	uint totalLightCount = LightLimitFix::NumStrictLights;
@@ -4073,14 +5174,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool localShadowSkinned = true;
 #			else
 	const bool localShadowSkinned = false;
-#			endif
-#			if defined(DEFERRED)
+#				endif
+#				if defined(DEFERRED)
 	const float3 visibleViewPosition = LightLimitFix::GetVisibleSurfacePositionFromDepth(viewPosition, visibleSceneDepth);
 	const float3 localShadowPosition = input.WorldPosition.xyz + FrameBuffer::ViewToWorld(visibleViewPosition - viewPosition, false);
-#			else
+#				else
 	const float3 localShadowPosition = input.WorldPosition.xyz;
-#			endif
-#			if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
+#				endif
+#				if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
 	float contactShadowStrengthScale = 0.0;
 	const uint contactShadowSteps = LightLimitFix::GetContactShadowSteps(viewPosition.z, contactShadowStrengthScale);
 	const float contactShadowBackground = Color::RGBToLuminance(dirLightColor) * saturate(dirLightAngle) * dirDetailedShadow + Color::RGBToLuminance(Color::Ambient(max(0, mul(DirectionalAmbient, float4(worldNormal.xyz, 1.0)))));
@@ -4125,6 +5226,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float lightShadow = localContactShadow;
 		float3 normalizedLightDirection = normalize(lightDirection);
 
+#			if defined(SKIPS_LIGHTS_BEHIND)
+		[branch] if (IsBehindSurface(material, worldNormal.xyz, viewDirection, normalizedLightDirection, lightColor)
+#				if defined(WETNESS_EFFECTS)
+			// A wet surface reflects with a normal of its own.
+			&& waterRoughnessSpecular >= 1
+#				endif
+		)
+			continue;
+#			endif
+
 #			if defined(SKYLIGHTING)
 		if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
 			lightColor *= Skylighting::EvaluateDiffuse(skylightingSH, normalizedLightDirection, Skylighting::GetFadeOutFactor(positionMSSkylight));
@@ -4136,7 +5247,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, localShadowPosition, worldEyePosition, normalizedLightDirection, localShadowSkinned, screenNoise);
 			lightShadow *= shadowComponent;
 		}
-		else if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
+		else if (PixelDescriptor() & Permutation::LightingFlags::DefShadow)
 		{
 			if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 				shadowComponent = shadowColor[light.shadowLightIndex];
@@ -4147,23 +5258,23 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			continue;
 		}
 
-#			if defined(LIGHT_BLEED_FIX)
+#				if defined(LIGHT_BLEED_FIX)
 		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
 		{
 			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, worldEyePosition, SampColorSampler);
 			shadowComponent *= lightBleedVisibility;
 			lightShadow *= lightBleedVisibility;
 		}
-#			endif
+#				endif
 
 		float3 shadowGateNormal = worldNormal.xyz;
-#			if defined(CS_HAIR_SHADING)
+#				if defined(CS_HAIR_SHADING)
 		if (SharedData::hairSpecularSettings.Enabled)
 			shadowGateNormal = vertexNormal.xyz;
-#			endif
+#				endif
 		float lightAngle = dot(shadowGateNormal, normalizedLightDirection.xyz);
 
-#			if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
+#				if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
 		const float contactShadowWeight = LightLimitFix::GetContactShadowLightWeight(Color::RGBToLuminance(lightColor) * lightAngle, contactShadowBackground);
 		[branch] if (contactShadowSteps > 0 && contactShadowWeight > 0.0 && shadowComponent > 0.0 && lightAngle > 0.0 && !(light.lightFlags & LightLimitFix::LightFlags::Simple))
 		{
@@ -4172,7 +5283,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			shadowComponent *= contactShadow;
 			lightShadow *= contactShadow;
 		}
-#			endif
+#				endif
 
 		float3 refractedLightDirection = normalizedLightDirection;
 #			if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
@@ -4195,21 +5306,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			float3 lightDirectionTS = normalize(mul(refractedLightDirection, tbn).xyz);
 #				if defined(PARALLAX)
 			[branch] if (SharedData::extendedMaterialSettings.EnableParallax)
-				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, ExtendedMaterials::HeightSourceMeshParallax, parallaxShadowQuality * ExtendedMaterials::ParallaxPointShadowQualityScale, screenNoise, displacementParams, applyMeshTV, meshOffset);
+				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality * ExtendedMaterials::ParallaxPointShadowQualityScale, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #				elif defined(LANDSCAPE)
 			[branch] if (hasTerrainParallaxShadow)
 				parallaxShadow = lerp(ExtendedMaterials::GetParallaxSoftShadowMultiplierTerrain(input, uv, mipLevels, lightDirectionTS, sh0, terrainDirectionalShadowQuality, screenNoise, displacementParams, sharedOffset), 1.0, parallaxFarFade);
 #				elif defined(EMAT_ENVMAP)
 			[branch] if (complexMaterialParallax)
-				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexEnvMaskSampler, SampEnvMaskSampler, 3, ExtendedMaterials::HeightSourceMeshEnvMask, parallaxShadowQuality * ExtendedMaterials::ParallaxPointShadowQualityScale, screenNoise, displacementParams, applyMeshTV, meshOffset);
+				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexEnvMaskSampler, SampEnvMaskSampler, 3, parallaxShadowQuality * ExtendedMaterials::ParallaxPointShadowQualityScale, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #				elif defined(TRUE_PBR) && !defined(LODLANDSCAPE) && !defined(FACEGEN)
 			[branch] if (PBRParallax)
-				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, ExtendedMaterials::HeightSourceMeshParallax, parallaxShadowQuality * ExtendedMaterials::ParallaxPointShadowQualityScale, screenNoise, displacementParams, applyMeshTV, meshOffset);
+				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality * ExtendedMaterials::ParallaxPointShadowQualityScale, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #				endif
 		}
-#				if defined(SNOW_COVER)
+#					if defined(SNOW_COVER)
 		parallaxShadow = lerp(parallaxShadow, 1.0, snowFactor);
-#				endif
+#					endif
 #			endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
 		DirectContext pointLightContext;
@@ -4367,23 +5478,23 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #	endif  // defined (HAIR)
 
-#	if defined(SNOW_COVER) && !defined(MODELSPACENORMALS)
+#		if defined(SNOW_COVER) && !defined(MODELSPACENORMALS)
 	vertexColor.rgb = snowFactor + (1 - snowFactor) * vertexColor.rgb;
-#	endif
+#		endif
 
-#	if defined(IBL)
+#		if defined(IBL)
 	// Outside the world eyes keep the game's ambient: IBL there makes them glow or go dark against the skin.
 	if (SharedData::iblSettings.EnableIBL && IsEyeball() && !inWorld)
 		directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
-#	endif
+#		endif
 
 	float ambientKept = 1.0;
-#	if !defined(DEFERRED)
+#		if !defined(DEFERRED)
 	// Eyes are alpha blended, so they draw after the composite that gives way to Radiance Cascades' traced light.
 	// Outdoors they keep it whole: skin gets the cut back as traced light, which eyes never receive.
 	if (IsEyeMaterial() && SharedData::InInterior && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient)
 		ambientKept = SharedData::GetAmbientKept(input.WorldPosition.xyz);
-#	endif
+#		endif
 
 	directionalAmbientColor *= ambientKept;
 
@@ -4432,13 +5543,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		GetIndirectLobeWeights(indirectLobeWeights, indirectContext, material,
 			uvOriginal);
 
-#	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
+#		if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
 	// Ambient occlusion as PBR::GetIndirectLobeWeights applies it; a legacy page's AO is 1, which changes nothing.
 	indirectLobeWeights.diffuse *= MultiBounceAO(material.BaseColor, material.AO);
 	indirectLobeWeights.specular *= SpecularOcclusion(saturate(dot(indirectContext.worldNormal, indirectContext.viewDir)), material.Roughness * material.Roughness, material.AO);
-#	endif
+#		endif
 
-#	if defined(CS_SKIN_SHADING) && defined(SSS) && defined(SKIN) && defined(DEFERRED)
+#		if defined(CS_SKIN_SHADING) && defined(SSS) && defined(SKIN) && defined(DEFERRED)
 	const float skinDiffuseAO = skinEnabled ? saturate(Skin::DiffuseAO(material).y) : 1.0;
 #	endif
 
@@ -4448,19 +5559,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	[branch] if (waterRoughnessSpecular < 1)
 	{
 		wetnessReflectance = GetWetnessIndirectLobeWeights(indirectLobeWeights, wetnessNormal, wetnessFilmRoughness, indirectContext);
-#			if defined(TRUE_PBR)
+#				if defined(TRUE_PBR)
 		wetnessReflectance *= SpecularOcclusion(saturate(dot(wetnessNormal, viewDirection)), waterRoughnessSpecular * waterRoughnessSpecular, material.AO);
-#			endif
+#				endif
 	}
 #		else
 	float3 wetnessReflectance = 0.0;
 #		endif
 #	endif
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
-#		if defined(VANILLA_FRESNEL)
+#			if defined(VANILLA_FRESNEL)
 	if (!enableVanillaFresnel)
-#		endif
-		indirectLobeWeights.specular *= envMask;
+#			endif
+	indirectLobeWeights.specular *= envMask;
 #	endif
 
 #	if !defined(TRUE_PBR) && !defined(EM_LOD_TERRAIN)  // LOD land leaves MaterialData at the previous draw's
@@ -4487,9 +5598,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	else
 	color.xyz += diffuseColor * material.BaseColor;
-#		if defined(EFFECTS11)
+#			if defined(EFFECTS11)
 	color.xyz += emitColor * (Color::UndoEnbColorPow(material.BaseColor) - material.BaseColor);
-#		endif
+#			endif
 #	endif
 
 	color.xyz += indirectLobeWeights.diffuse * directionalAmbientColor;
@@ -4530,18 +5641,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(DYNAMIC_CUBEMAPS)
 	if (!dynamicCubemap)
 #		endif
-#		if defined(VANILLA_FRESNEL)
+#			if defined(VANILLA_FRESNEL)
 		if (!(enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableDynamicCubemapsConversion))
-#		endif
-			specularColor += envColor * ColorManagement::SceneToLinear(diffuseColor);
+#			endif
+		specularColor += envColor * ColorManagement::SceneToLinear(diffuseColor);
 	indirectLobeWeights.diffuse += envColor;
 #	endif
 
 #	if defined(EMAT_ENVMAP)
-#		if defined(VANILLA_FRESNEL)
+#			if defined(VANILLA_FRESNEL)
 	if (!(enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableGGX))
-#		endif
-		specularColor *= complexSpecular;
+#			endif
+	specularColor *= complexSpecular;
 #	endif  // defined (EMAT) && defined(ENVMAP)
 
 #	if defined(TRUE_PBR)
@@ -4550,29 +5661,29 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		specularColor *= Color::PBRLightingScale;
 		indirectLobeWeights.diffuse *= Color::PBRLightingScale;
 	}
-#	elif defined(EM_LOD_TERRAIN)
+#		elif defined(EM_LOD_TERRAIN)
 	// The PBR sun specular above already carries the scale.
 	const float lodPbrScale = lerp(1.0, Color::PBRLightingScale, lodPbrWeight);
 	color.xyz *= lodPbrScale;
 	indirectLobeWeights.diffuse *= lodPbrScale;
-#	endif
+#		endif
 
-#	if defined(FUR_SHELLS)
+#		if defined(FUR_SHELLS)
 	// Strands shade each other's sheen as well as their color: occlude specular toward the roots too.
 	specularColor *= furOcclusion;
 	indirectLobeWeights.specular *= furOcclusion;
-#	endif
+#		endif
 
-#	if defined(EYE_SHADING)
+#		if defined(EYE_SHADING)
 	const float eyeOcclusion = EyeShading::GetLidOcclusion(uvOriginal);
 	color.xyz = ColorManagement::SceneColor::ScaleByLinear(color.xyz, eyeOcclusion);
 	specularColor *= eyeOcclusion;
 	indirectLobeWeights.diffuse *= eyeOcclusion;
 	indirectLobeWeights.specular *= eyeOcclusion;
-#	endif
+#		endif
 
-#	if defined(NIGHT_EYE) && !defined(LANDSCAPE)  // land uses the eyeshine mask's slot for Landscape Seams
-#		include "NightEye/LightingPS.hlsli"
+#		if defined(NIGHT_EYE) && !defined(LANDSCAPE)  // land uses the eyeshine mask's slot for Landscape Seams
+#			include "NightEye/LightingPS.hlsli"
 #	endif
 
 	float3 outputAlbedo = indirectLobeWeights.diffuse * vertexColor.xyz;
@@ -4584,7 +5695,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 skylightingAlbedo = outputAlbedo;
 #		if defined(TRUE_PBR)
 	skylightingAlbedo /= Color::PBRLightingScale;
-#		elif defined(EM_LOD_TERRAIN)
+#			elif defined(EM_LOD_TERRAIN)
 	skylightingAlbedo /= lodPbrScale;
 #		endif
 	Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
@@ -4712,7 +5823,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 
 #		if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
-	if (SharedData::PostWaterComposite && inWorld && !inReflection) {
+#			if defined(DCLF_VIEW_MEDIUM)
+	const bool composeMedium = true;
+#			else
+	const bool composeMedium = SharedData::PostWaterComposite && inWorld && !inReflection;
+#			endif
+	if (composeMedium) {
 		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, SampColorSampler);
 		const bool additive = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting) != 0;
 		color.xyz = ColorManagement::SceneColor::ScaleAndAddLinear(color.xyz, medium.transmittance, additive ? 0.0.xxx : medium.luminance);
@@ -4772,6 +5888,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	color.xyz = 0;
 #	endif
 
+#	endif  // !DCLF_DEPTH_ONLY
+
 #	if defined(LANDSCAPE)
 	psout.Diffuse.w = 0;
 #	else
@@ -4788,58 +5906,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 #				endif
 #			endif
-#			if defined(DO_ALPHA_TEST)
-		[branch] if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::AdditionalAlphaMask) != 0)
-		{
-			uint2 alphaMask = input.Position.xy;
-			alphaMask.x = ((alphaMask.x << 2) & 12);
-			alphaMask.x = (alphaMask.y & 3) | (alphaMask.x & ~3);
-			const float maskValues[16] = {
-				0.003922,
-				0.533333,
-				0.133333,
-				0.666667,
-				0.800000,
-				0.266667,
-				0.933333,
-				0.400000,
-				0.200000,
-				0.733333,
-				0.066667,
-				0.600000,
-				0.996078,
-				0.466667,
-				0.866667,
-				0.333333,
-			};
-
-			float testTmp = 0;
-			if (MaterialData.z - maskValues[alphaMask.x] < 0) {
-				discard;
-			}
-		}
-		else
-#			endif  // defined(DO_ALPHA_TEST)
-		{
-			alpha *= MaterialData.z;
-		}
-#			if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-		alpha *= input.Color.w;
-#			endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-#			if defined(DO_ALPHA_TEST)
-#				if defined(DEPTH_WRITE_DECALS)
-		if (alpha - 0.0156862754 < 0) {
-			discard;
-		}
-		alpha = saturate(1.05 * alpha);
-#				endif  // DEPTH_WRITE_DECALS
-		if (alpha - AlphaTestRefRS < 0) {
-			discard;
-		}
-#			endif      // DO_ALPHA_TEST
+		alpha = TestedAlpha(alpha, input.Position.xy, input.Color.w);
 #		endif
 
-#		if defined(ANISOTROPIC_ALPHA)
+#		if !defined(DCLF_DEPTH_ONLY)
+#			if defined(ANISOTROPIC_ALPHA)
 		// Uniform alpha material settings
 		uint AlphaMaterialModel = ExtendedTranslucency::GetMaterialModelFromDescriptor(Permutation::ExtraFeatureDescriptor);
 		float AlphaMaterialReduction = 0.f;
@@ -4860,11 +5931,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				alpha = alpha * (1.0 - AlphaMaterialReduction);
 				[branch] if (AlphaMaterialModel == ExtendedTranslucency::MaterialModel::AnisotropicFabric)
 				{
-#			if defined(SKINNED) || !defined(MODELSPACENORMALS)
+#				if defined(SKINNED) || !defined(MODELSPACENORMALS)
 					alpha = ExtendedTranslucency::GetViewDependentAlphaFabric2D(alpha, viewDirection, tbnTr);
-#			else
+#				else
 					alpha = ExtendedTranslucency::GetViewDependentAlphaFabric1D(alpha, viewDirection, worldNormal.xyz);
-#			endif
+#				endif
 				}
 				else if (AlphaMaterialModel == ExtendedTranslucency::MaterialModel::IsotropicFabric)
 				{
@@ -4878,13 +5949,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				alpha = lerp(alpha, originalAlpha, AlphaMaterialStrength);
 			}
 		}
-#		endif  // ANISOTROPIC_ALPHA
+#			endif  // ANISOTROPIC_ALPHA
 
 		psout.Diffuse.w = alpha;
+#		endif  // !DCLF_DEPTH_ONLY
 	}
 #	endif
 
-#	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG)
+#	if !defined(DCLF_DEPTH_ONLY)
+
+#	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG) && !defined(DCLF_LEAN)
 	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
 		if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 0) {
 			psout.Diffuse.xyz = Color::TurboColormap(LightLimitFix::NumStrictLights >= 7.0);
@@ -4944,12 +6018,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 	// Snapped below the smallest normal R11G11B10_FLOAT value, so the stored amount is nonzero exactly where the AO comes out of the albedo.
 	skinSSSAmount = skinSSSAmount < 6.103515625e-5 ? 0.0 : saturate(skinSSSAmount);
-	psout.Masks = float4(skinSSSAmount, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
-#			if defined(FUR_SHELLS)
+#			if defined(DCLF_BINDLESS)
+	// Drawcall Limit Fix: per actor, from the object record (the permutation is the pipeline's).
+	const bool beastRace = (DCLFObjects[DCLFObjectIndex].DCLFRecordFlags & 1u) != 0;
+#			else
+	const bool beastRace = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace) != 0;
+#			endif
+	psout.Masks = float4(skinSSSAmount, !beastRace, masksZ, psout.Diffuse.w);
+#				if defined(FUR_SHELLS)
 	if (input.FurShell > 0.0)
 		psout.Masks.x = 0;
-#			endif
-#		elif defined(SSS) && defined(TRUE_PBR)
+#				endif
+#			elif defined(SSS) && defined(TRUE_PBR)
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
 	[branch] if ((PBRFlags & PBR::Flags::Subsurface) != 0 && (isFoliage || !isThinSurface))
 	{
@@ -4966,43 +6046,45 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
 	// for pixels that do not write to this RT (sky, water, grass, effects).
 	float masks2AO = vertexAO;
-#		if defined(SSS) && defined(SKIN)
+#			if defined(SSS) && defined(SKIN)
 	[branch] if (psout.Masks.x > 0.0 && psout.Masks.y < 1.5)
 	{
 		// SSS divides the lit colour by this albedo and direct light never got the skin AO, so it comes out here; Masks2.x carries it back.
 		masks2AO = 1.0;
-#			if defined(CS_SKIN_SHADING)
+#				if defined(CS_SKIN_SHADING)
 		masks2AO = saturate(max(skinDiffuseAO, max(psout.Albedo.x, max(psout.Albedo.y, psout.Albedo.z))));
 		psout.Albedo.xyz /= max(masks2AO, EPSILON_DIVISION);
-#			endif
+#				endif
 	}
 #		endif
-
 
 	// Additive layers (e.g. weapon blood sheen) only add light, so keep the normals and glossiness beneath them
 	const bool additiveLighting = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
 	float stochasticBlend = !additiveLighting && (screenNoise * screenNoise) < psout.Diffuse.w ? 1.0 : 0.0;
 	psout.NormalGlossiness.w = stochasticBlend;
-#	endif  // defined(DEFERRED)
+#			if !defined(NEURAL_RENDERING)
+	psout.Masks2 = float4(1.0 - masks2AO, 0, 0, psout.Diffuse.w);
+#	endif
+#		endif  // defined(DEFERRED)
 
+#		if defined(NEURAL_RENDERING)
 	// Material category and object group, packed into the low bits of Masks2 next to vertex AO (stored as 1 - vertexAO so
 	// the cleared 0 means no occlusion). Runs for every lighting draw: forward-sorted geometry such as
 	// hair writes it through the Masks2 binding set up by NeuralRendering.
 	uint neuralRenderingCategory = NeuralRenderingCategories::EverythingElse;
-#	if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
+#			if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
 	neuralRenderingCategory = NeuralRenderingCategories::Skin;
-#	elif defined(HAIR)
+#			elif defined(HAIR)
 	neuralRenderingCategory = NeuralRenderingCategories::Hair;
-#	elif defined(EYE)
+#			elif defined(EYE)
 	neuralRenderingCategory = NeuralRenderingCategories::Eyes;
-#	elif defined(TREE_ANIM)
+#			elif defined(TREE_ANIM)
 	neuralRenderingCategory = NeuralRenderingCategories::Foliage;
-#	elif defined(LANDSCAPE) || defined(LODLANDSCAPE) || defined(LODLANDNOISE)
+#			elif defined(LANDSCAPE) || defined(LODLANDSCAPE) || defined(LODLANDNOISE)
 	neuralRenderingCategory = NeuralRenderingCategories::Landscape;
-#	else
-	// Most eyes render through ENVMAP rather than EYE and are only identifiable at runtime;
-	// State::UpdateLightingShaderPermutation resolves them into ExtraFlags::IsEye.
-	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) {
+#			else
+	// Most eyes render through ENVMAP rather than EYE and are only identifiable at runtime.
+	if (IsEyeMaterial()) {
 		neuralRenderingCategory = NeuralRenderingCategories::Eyes;
 	} else if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHumanoidActor) {
 		// Whatever a humanoid actor's earlier branches did not claim is Equipment: armor, clothing and
@@ -5010,19 +6092,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// NeuralRendering::SetupGeometryCategory.
 		neuralRenderingCategory = NeuralRenderingCategories::Equipment;
 	}
-#		if defined(SKINNED)
+#				if defined(SKINNED)
 	else {
 		neuralRenderingCategory = NeuralRenderingCategories::Skin;  // creature bodies
 	}
-#		endif
-#	endif
-#	if !defined(HAIR)
+#				endif
+#			endif
+#			if !defined(HAIR)
 	// Hairlines, braids and strands are often not authored with the hair-tint shader type, and wigs carry
 	// it without a head part. NeuralRendering resolves both at runtime (SetupGeometryCategory) and that
 	// wins over the technique above.
 	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHair)
 		neuralRenderingCategory = NeuralRenderingCategories::Hair;
-#	endif
+#			endif
 	// Masks2 follows the draw's alpha blend, and lerping packed values scrambles the category bits. Write
 	// a stochastic 0/1 coverage instead, so a pixel holds one surface's AO and category; DecodeColorCS's
 	// tent filter recovers a coverage-weighted mix. Additive layers keep the surface beneath.
@@ -5038,10 +6120,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint neuralRenderingGroup = ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupLow) ? 1u : 0u) |
 	                            ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupHigh) ? 2u : 0u);
 	float neuralRenderingAO = vertexAO;
-#	if defined(DEFERRED)
+#			if defined(DEFERRED)
 	neuralRenderingAO = masks2AO;
-#	endif
+#			endif
 	psout.Masks2 = float4(NeuralRenderingCategories::Pack(1.0 - neuralRenderingAO, neuralRenderingCategory, neuralRenderingGroup), 0, 0, masks2Coverage);
+#		endif  // NEURAL_RENDERING
 
 #	if defined(ENABLE_LL)
 	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
@@ -5056,12 +6139,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float4 normalAndSSR;
 	normalAndSSR.xy = ssrNormal.xy + 0.5.xx;
 	normalAndSSR.z = 0.0;
-	normalAndSSR.w = SSRParams.w * smoothstep(SSRParams.x - 1e-5, SSRParams.y, normal.w);
+	normalAndSSR.w = DCLF_SSR_SPECULAR * smoothstep(SSRParams.x - 1e-5, SSRParams.y, normal.w);
 
 	const bool outputColorToAuxiliaryTarget = SSRParams.z > 1e-5;
 	psout.NormalGlossiness = outputColorToAuxiliaryTarget ? psout.Diffuse : normalAndSSR;
 	psout.MotionVectors = outputColorToAuxiliaryTarget ? float4(1, 0, 0, 1) : float4(screenMotionVector, 0, 1);
 #	endif
+
+#	endif  // !DCLF_DEPTH_ONLY
 
 #	if defined(EMAT)
 #		undef COMPUTE_TERRAIN_SHADOW_BASE
@@ -5069,17 +6154,165 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		undef LANDSCAPE_PARALLAX_ENABLED
 #	endif
 
-	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
-#	if defined(DEFERRED)
-	psout.Specular.rgb = PreExposure::EncodeScene(psout.Specular.rgb);
+#	if defined(DCLF_DEPTH_ONLY)
+	// Drawcall Limit Fix's Z-prepass builds this permutation with DCLF_DEPTH_ONLY: the pass has no render
+	// targets and only needs the depth, so it keeps the alpha test and nothing else - the lighting before it
+	// and the outputs after it are compiled out (see above). That makes the prepass cheap and, more
+	// importantly, keeps the shader from reading the per-frame pixel-stage bindings: they are not bound
+	// while the native depth pass runs.
+	return (PS_OUTPUT)0;
 #	else
+	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
+#		if defined(DEFERRED)
+	psout.Specular.rgb = PreExposure::EncodeScene(psout.Specular.rgb);
+#		else
 	if (outputColorToAuxiliaryTarget)
 		psout.NormalGlossiness.rgb = PreExposure::EncodeScene(psout.NormalGlossiness.rgb);
-#	endif
-#	if defined(FUR_SHELLS_DEPTH)
+#		endif
+#		if defined(LIGHTING_ORG_OPAQUE)
+	// The HDR composite reads the alpha as how much of the scene the interface hides, and an unblended model hides all of it.
+	psout.Diffuse.w = 1.0;
+#		endif
+#		if defined(FUR_SHELLS_DEPTH)
 	psout = (PS_OUTPUT)0;
-#	endif
-
+#		endif
 	return psout;
+#	endif
 }
+#	if defined(DCLF_PULLED)
+#		if !defined(DCLF_BOUND_ROWS)
+// The draw's rows as refs, from its sequence's: the pipeline row's, then the material row's.
+void DCLFSetRows(uint4 a_rows)
+{
+	DCLFPipelineRowAddress = a_rows.xy;
+	DCLFMaterialRowAddress.ref = a_rows.zw;
+}
+#		endif
+// The blocks the pulled source reads from the draw's rows (ShaderPrograms.cpp, PulledLightingSource), before anything reads them.
+void DCLFRowStatics()
+{
+	DCLFPerTechniqueStatics();
+	DCLFPerMaterialStatics();
+	DCLFPerGeometryStatics();
+	DCLFPermutationStatics();
+#		if defined(DCLF_BINDLESS)
+#			if defined(EMAT) && defined(LANDSCAPE)
+	DCLFTerrainHelperFlags = DCLFRowUint(DCLFMaterialRowAddress, kDCLFMaterialFeatureFlags);
+#			endif
+	// A reflection face's draws are reflection draws, as on D3D11: the pipeline row is shared with the main view's.
+	if (DCLFViewBits.x & kDCLFViewReflection)
+		Permutation::ExtraShaderDescriptor |= Permutation::ExtraFlags::InReflection;
+#		endif
+}
+
+#		if defined(DCLF_DEPTH_ALPHA)
+// The Z-prepass's alpha test alone (DCLF_DEPTH_ALPHA): the colour stage's alpha and tests (TestedAlpha), from the draw's values its
+// vertex stage passed and the object's row. A parallax surface's alpha is the texture's at the unshifted coordinates (DCLFShadePS).
+void main(DCLF_DEPTH_ALPHA_VS_OUTPUT input)
+{
+	DCLFDepthTexIndices = input.DCLFDraw.xy & kDCLFDepthIndexMask;
+	DCLFObjectWord = input.DCLFDraw.z;
+	Permutation::PixelShaderDescriptor = (input.DCLFDraw.y & kDCLFDepthAlphaMask) ? Permutation::LightingFlags::AdditionalAlphaMask : 0u;
+	const DCLFPixelObjectRow row = DCLF_PIXEL_ROW;
+	MaterialData = DCLFPixelMaterialData(row);
+	AlphaTestRefRS = row.AlphaTestRef;
+
+	const float2 uv = input.Surface.xy;
+#			if defined(TERRAIN_VARIATION_MESH) && !(defined(EMAT) && defined(PARALLAX))
+	bool meshVariation = (input.DCLFDraw.y & kDCLFDepthMeshVariation) != 0;
+#				if defined(EMAT) && defined(TRUE_PBR) && !defined(FACEGEN)
+	[branch] if (meshVariation)
+	{
+		DCLFSetRows(DCLFSequenceRows(DCLFDrawSequence(input.DCLFDraw.w)));
+		DCLFRowStatics();
+		meshVariation = !(SharedData::extendedMaterialSettings.EnableParallax && (PBRFlags & PBR::Flags::HasDisplacement) != 0);
+	}
+#				endif
+	float alpha;
+	[branch] if (meshVariation)
+	{
+		alpha = StochasticEffectBias(TexColorSampler, SampColorSampler, uv, ComputeStochasticOffsetsMesh(uv, input.Position.xy), SharedData::MipBias).w;
+	}
+	else
+	{
+		alpha = TexColorSampler.SampleBias(SampColorSampler, uv, SharedData::MipBias).w;
+	}
+#			else
+	const float alpha = TexColorSampler.SampleBias(SampColorSampler, uv, SharedData::MipBias).w;
+#			endif
+	TestedAlpha(alpha, input.Position.xy, input.Surface.z);
+}
+#		else
+// The object's values the DCLF_BINDLESS build's statics hold, assigned once this draw's object word is known.
+void DCLFPixelObjectStatics()
+{
+#		if defined(DCLF_BINDLESS)
+	const DCLFPixelObjectRow row = DCLF_PIXEL_ROW;
+	MaterialData = DCLFPixelMaterialData(row);
+	EmitColor = row.EmitColorSSR.xyz;
+	DCLFSSRSpecular = row.EmitColorSSR.w;
+	ProjectedUVParams = DCLFExtras[DCLFObjects[DCLFObjectIndex].DCLFExtraOffset + 4];
+	ProjectedUVParams2 = DCLFExtras[DCLFObjects[DCLFObjectIndex].DCLFExtraOffset + 5];
+	ProjectedUVParams3 = DCLFExtrasProjectedGlobals;
+#			if defined(DCLF_BINDLESS_DRAW)
+	AlphaTestRefRS = row.AlphaTestRef;
+#			endif
+#		endif
+}
+
+// Drawcall Limit Fix's plain draws (DCLF_PULLED): the draw's object word and rows are its sequence's, as its vertex stage read them,
+// by each lane's own instance. A wave can hold quads of several draws, so every texture's and sampler's descriptor index (the
+// material row's, read where used) is NonUniformResourceIndex (DCLF_ROW_INDEX). A quad's four lanes are one primitive's, so one
+// draw's, and their derivatives hold.
+// DCLF_KEYED_DRAWS shades one draw of the wave at a time, so its rows and indices are uniform and are marked so: AMD's and Intel's Vulkan
+// drivers wrap every read marked non-uniform in a loop over the wave's distinct indices, hundreds of them in a terrain stage. Each pass
+// takes at least one lane, so 64 passes are enough for any wave, and the bound keeps a miscompiled exit from losing the device.
+// One call site, and the exit is one compare (AGENTS.md).
+#		if defined(DCLF_TERRAIN_BAKE)
+#			define DCLF_PULLED_OUTPUT uint4
+#			define DCLF_PULLED_SEMANTIC : SV_Target0
+#		else
+#			define DCLF_PULLED_OUTPUT PS_OUTPUT
+#			define DCLF_PULLED_SEMANTIC
+#		endif
+DCLF_PULLED_OUTPUT DCLFPulledPixel(PS_INPUT input, bool frontFace, uint a_instance)
+{
+#		if defined(DCLF_DEPTH_TEX)
+	DCLFDepthTexIndices = input.DCLFDepthTex;
+#		endif
+	const DeviceRef sequence = DCLFDrawSequence(a_instance);
+	DCLFObjectWord = DCLFSequenceObjectWord(sequence);
+#		if !defined(DCLF_BOUND_ROWS)
+	DCLFSetRows(DCLFSequenceRows(sequence));
+#		endif
+	DCLFRowStatics();
+	DCLFPixelObjectStatics();
+#		if defined(DCLF_TERRAIN_BAKE)
+	return DCLFTerrainBakePS(input);
+#		else
+	return DCLFShadePS(input, frontFace);
+#		endif
+}
+
+#		if DCLF_EARLY_DEPTH
+[earlydepthstencil]
+#		endif
+DCLF_PULLED_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace) DCLF_PULLED_SEMANTIC
+{
+#		if defined(DCLF_KEYED_DRAWS)
+	DCLF_PULLED_OUTPUT psout = (DCLF_PULLED_OUTPUT)0;
+	[loop] for (uint pass = 0; pass < 64; ++pass) {
+		const uint drawInstance = WaveReadLaneFirst(input.DCLFDrawInstance);
+		[branch] if (drawInstance == input.DCLFDrawInstance) {
+			psout = DCLFPulledPixel(input, frontFace, drawInstance);
+			break;
+		}
+	}
+	return psout;
+#		else
+	return DCLFPulledPixel(input, frontFace, input.DCLFDrawInstance);
+#		endif
+}
+#		endif  // DCLF_DEPTH_ALPHA
+#	endif  // DCLF_PULLED
 #endif  // PSHADER

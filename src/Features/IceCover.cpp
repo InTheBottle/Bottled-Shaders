@@ -1223,7 +1223,7 @@ bool IceCover::CopyMesh(LandMesh& a_mesh)
 	D3D11_BUFFER_DESC indexDesc{};
 	indexBuffer->GetDesc(&indexDesc);
 	// clib's VertexDesc::GetSize counts every position as full precision, the engine reads the stride from the desc
-	const uint32_t stride = VertexStrideFromDesc(std::bit_cast<uint64_t>(data->vertexDesc));
+	const uint32_t stride = static_cast<uint32_t>((std::bit_cast<uint64_t>(data->vertexDesc) & 0xF) * 4);
 	if (stride == 0) {
 		return false;
 	}

@@ -434,16 +434,6 @@ void RadianceCascades::DrawDebugSection()
 		DrawVoxelStats();
 	}
 	ImGui::Text("%s", ShadersReady() ? T(TKEY("shader_ok"), "Shaders: compiled") : T(TKEY("shader_missing"), "Shaders: failed to compile"));
-
-	static float debugRescale = .3f;
-	ImGui::SliderFloat(T(TKEY("view_resize"), "View Resize"), &debugRescale, 0.f, 1.f);
-	BUFFER_VIEWER_NODE(texIrradianceAO[current ^ 1], debugRescale)
-	BUFFER_VIEWER_NODE(texPacked, debugRescale)
-	BUFFER_VIEWER_NODE(texAO[current ^ 1], debugRescale)
-	BUFFER_VIEWER_NODE(texAORaw, debugRescale)
-	BUFFER_VIEWER_NODE(texRadiance, debugRescale)
-	BUFFER_VIEWER_NODE(texCascade[0], debugRescale)
-	BUFFER_VIEWER_NODE(texCascade[1], debugRescale)
 }
 
 // counted only while this is drawn; the numbers are one or two frames old
@@ -755,13 +745,12 @@ bool RadianceCascades::TracedAOAvailable() const
 bool RadianceCascades::FarLayerActive() const
 {
 	const auto& skylighting = globals::features::skylighting;
-	return settings.FarLayer && farCS && texFar && !Util::IsInterior() &&
-	       skylighting.loaded && skylighting.texProbeArray && skylighting.texShadowVisibility;
+	return settings.FarLayer && farCS && texFar && !Util::IsInterior() && skylighting.loaded;
 }
 
 bool RadianceCascades::TerrainHeightmapReady() const
 {
-	return !Util::IsInterior() && globals::features::terrainShadows.loaded && globals::terrainHeightMap && globals::terrainHeightMap->IsReady() && globals::terrainHeightMap->GetSRV();
+	return !Util::IsInterior() && globals::features::terrainShadows.loaded && globals::terrainHeightMap && globals::terrainHeightMap->IsReady();
 }
 
 bool RadianceCascades::InteriorLayerActive() const
@@ -810,8 +799,8 @@ RadianceCascades::PassCB RadianceCascades::FillConstants(bool traceAmbient)
 {
 	// Dynamic resolution: the engine draws into the top-left of its targets.
 	const float2 fullSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
-	const float2 fullDyn = Util::ConvertToDynamic(fullSize, true);
-	const float2 halfDyn = Util::ConvertToDynamic(float2{ (float)outputSize[0], (float)outputSize[1] }, true);
+	const float2 fullDyn = Util::RenderSize();
+	const float2 halfDyn = float2{ (float)outputSize[0], (float)outputSize[1] } * (fullDyn / fullSize);
 	const auto& projMat = globals::game::frameBufferCached.GetCameraProj();
 
 	PassCB cb{};
@@ -871,9 +860,9 @@ RadianceCascades::PassCB RadianceCascades::FillConstants(bool traceAmbient)
 	const auto& skylighting = globals::features::skylighting;
 	const auto& ibl = globals::features::ibl;
 	cb.AmbientAmount = traceAmbient ? settings.TracedAmbient : 0.0f;
-	if (traceAmbient && skylighting.loaded && skylighting.texProbeArray && !Util::IsInterior())
+	if (traceAmbient && skylighting.loaded && !Util::IsInterior())
 		cb.EnvFlags |= kEnvSkylighting;
-	if (ibl.loaded && ibl.envIBLTexture && ibl.skyIBLTexture)
+	if (ibl.loaded)
 		cb.EnvFlags |= kEnvIBL;
 	return cb;
 }
@@ -916,14 +905,11 @@ void RadianceCascades::Draw()
 	PassCB cb = FillConstants(traceAmbient);
 
 	auto context = globals::d3d::context;
-	const auto& ibl = globals::features::ibl;
-	const auto& physicalSky = globals::features::physicalSky;
-	const bool envIBL = (cb.EnvFlags & kEnvIBL) != 0;
 	ID3D11Buffer* passBuffer = passCB->CB();
 	ID3D11Buffer* sharedBuffers[] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	ID3D11SamplerState* samplers[] = { pointSampler.get(), linearSampler.get() };
-	ID3D11ShaderResourceView* sunTransmittance = physicalSky.loaded && physicalSky.texTrLut ? physicalSky.texTrLut->srv.get() : nullptr;
-	ID3D11ShaderResourceView* iblSRVs[] = { envIBL ? ibl.envIBLTexture->srv.get() : nullptr, envIBL ? ibl.skyIBLTexture->srv.get() : nullptr };
+	ID3D11ShaderResourceView* sunTransmittance = nullptr;
+	ID3D11ShaderResourceView* iblSRVs[] = { nullptr, nullptr };
 	context->CSSetConstantBuffers(1, 1, &passBuffer);
 	context->CSSetConstantBuffers(5, 2, sharedBuffers);
 	context->CSSetSamplers(0, 2, samplers);
@@ -969,8 +955,7 @@ void RadianceCascades::DrawPrep(const PassCB& cb)
 	TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascades - Prep");
 	const Profiler::ScopedPass timing(*globals::profiler, kPassPrep);
 	auto context = globals::d3d::context;
-	const auto& skylighting = globals::features::skylighting;
-	ID3D11ShaderResourceView* skyProbes = skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr;
+	ID3D11ShaderResourceView* skyProbes = nullptr;
 	const uint width = cb.WorkSize[0];
 	const uint height = cb.WorkSize[1];
 	auto* depthNormal = texDepthNormal[current].get();
@@ -1008,9 +993,8 @@ void RadianceCascades::DrawFarLayer(const PassCB& cb)
 {
 	TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascades - Far Layer");
 	const Profiler::ScopedPass timing(*globals::profiler, kPassFar);
-	const auto& skylighting = globals::features::skylighting;
 	passCB->Update(cb);
-	ComputePass(farCS.get(), { skylighting.texProbeArray->srv.get(), skylighting.texShadowVisibility->srv.get(), albedoAverage->SRV(), cb.TerrainBound ? globals::terrainHeightMap->GetSRV() : nullptr }, { texFar->uav.get() }).Dispatch(Groups(farDims[0], 4), Groups(farDims[1], 4), Groups(farDims[2], 4));
+	ComputePass(farCS.get(), { nullptr, nullptr, albedoAverage->SRV(), nullptr }, { texFar->uav.get() }).Dispatch(Groups(farDims[0], 4), Groups(farDims[1], 4), Groups(farDims[2], 4));
 
 	probeSources.farLayer = texFar->srv.get();
 	std::copy(std::begin(farDims), std::end(farDims), probeSources.farDims);
@@ -1041,11 +1025,10 @@ int RadianceCascades::DrawCascades(PassCB& cb, bool traceAmbient)
 	TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascades - Cascades");
 	const Profiler::ScopedPass timing(*globals::profiler, kPassCascades);
 	auto context = globals::d3d::context;
-	const auto& skylighting = globals::features::skylighting;
 
-	ID3D11ShaderResourceView* skyProbes = (cb.EnvFlags & kEnvSkylighting) != 0 ? skylighting.texProbeArray->srv.get() : nullptr;
+	ID3D11ShaderResourceView* skyProbes = nullptr;
 	ID3D11ShaderResourceView* farLayer = cb.FarEnabled ? texFar->srv.get() : nullptr;
-	ID3D11ShaderResourceView* zenith = cb.FarEnabled && skylighting.texZenithOcclusion ? skylighting.texZenithOcclusion->srv.get() : nullptr;
+	ID3D11ShaderResourceView* zenith = nullptr;
 	std::array<ID3D11ShaderResourceView*, 4> voxelSRVs{};
 	ID3D11Buffer* voxelCB = nullptr;
 	if (cb.InteriorCover > 0.0f) {

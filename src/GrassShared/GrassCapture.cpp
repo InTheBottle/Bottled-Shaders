@@ -1,0 +1,490 @@
+#include "GrassCapture.h"
+#include "Snapshot/EngineReads.h"
+
+#include "Features/GrassLighting.h"
+#include "GrassMeshLibrary.h"
+#include "TruePBR.h"
+#include "TruePBR/BSLightingShaderMaterialPBR.h"
+#include "Utils/NativeHooks.h"
+#include "Utils/VersionedRelocation.h"
+
+#include <thread>
+
+namespace GrassShared
+{
+	namespace
+	{
+		// Set before the hooks go in, then only read.
+		Sink sink;
+
+		// Every hook hands its event to the sink under this lock, so it sees one order of a shape's lifecycle: a group's
+		// removal is handed on before a later group can reuse its index. Recursive, in case an engine call made under it reaches
+		// another hook.
+		std::recursive_mutex lifecycleMutex;
+
+		// Under lifecycleMutex: the grass shapes met so far, with each group handed on, by index. An index the engine used again holds
+		// another group, so the group itself is remembered as well.
+		using HandedOn = std::unordered_map<uint32_t, const void*>;
+		std::unordered_map<RE::BSMultiStreamInstanceTriShape*, HandedOn> grassShapes;
+		// Set by the queued producers (DoneAddingInstances' queued chunks, the queued GID buffer and file adds), taken by the attach.
+		std::atomic<bool> pendingAttach{ false };
+
+		std::atomic<uint64_t> nextSeq{ 1 };
+		std::atomic<RE::BSShader*> grassShader{ nullptr };
+
+		// Set while this thread runs one of the engine's group adds (AddGroup, the GID buffer and file loaders, their queued forms).
+		thread_local bool inGroupAdd = false;
+
+		/** @brief Marks the engine's group add on this thread, restoring the outer state when nested. */
+		template <class F>
+		decltype(auto) WithGroupAdd(F&& add)
+		{
+			struct Scope
+			{
+				bool previous = std::exchange(inGroupAdd, true);
+				~Scope() { inGroupAdd = previous; }
+			} scope;
+			return add();
+		}
+
+		uint64_t TakeSeq() { return nextSeq.fetch_add(1, std::memory_order_relaxed); }
+
+		bool IsGrassProperty(const RE::BSShaderProperty* prop)
+		{
+			return prop && prop->GetRTTI() == globals::rtti::BSGrassShaderPropertyRTTI.get();
+		}
+
+		/** @brief The engine's lock over a shape's instance groups. */
+		class EngineGroupLock
+		{
+		public:
+			EngineGroupLock()
+			{
+				while (_InterlockedCompareExchange(word.get(), 1, 0))
+					std::this_thread::yield();
+			}
+			~EngineGroupLock() { _InterlockedExchange(word.get(), 0); }
+			EngineGroupLock(const EngineGroupLock&) = delete;
+			EngineGroupLock& operator=(const EngineGroupLock&) = delete;
+
+		private:
+			inline static REL::Relocation<volatile long*> word{ REL::RelocationID(524610, 411250) };
+		};
+
+		/** @brief Reads TruePBR's grass material, which SetupGrassMaterial interned when it set kMenuScreen. */
+		void ReadPbr(AddEvent::Pbr& out, RE::BSShaderMaterial* material)
+		{
+			const auto* pbr = static_cast<const BSLightingShaderMaterialPBR*>(material);
+			const auto& defaults = CS_ENGINE_READ(GraphicsState, CapturePoint, globals::game::graphicsState)->GetRuntimeData();
+			const RE::NiSourceTexture* white = defaults.defaultTextureWhite.get();
+			const RE::NiSourceTexture* black = defaults.defaultTextureBlack.get();
+
+			out.normal = pbr->normalTexture.get();
+			out.rmaos = pbr->rmaosTexture.get();
+			out.features0 = (pbr->featuresTexture0 && pbr->featuresTexture0.get() != white) ? pbr->featuresTexture0.get() : nullptr;
+			out.features1 = (pbr->featuresTexture1 && pbr->featuresTexture1.get() != white) ? pbr->featuresTexture1.get() : nullptr;
+			out.emissive = (pbr->emissiveTexture && pbr->emissiveTexture.get() != black) ? pbr->emissiveTexture.get() : nullptr;
+
+			const auto constants = TruePBR::GetGrassPBRConstants(pbr);
+			out.flags = constants.flags;
+			std::copy_n(constants.params1, 3, out.params1);
+			std::copy_n(constants.params2, 4, out.params2);
+			std::copy_n(constants.params3, 4, out.params3);
+			std::copy_n(constants.params4, 4, out.params4);
+			out.fuzzRoughness = constants.params5[0];
+		}
+
+		/** @brief Chooses a grass type's wind class from its GRAS record and model bounds. */
+		GrassWindClass ClassifyWind(const RE::GrassParam* param, const RE::BSMultiStreamInstanceTriShape* shape)
+		{
+			if (!param || !shape)
+				return GrassWindClass::kNormal;
+
+			// Canopy height from the model bounds, as Grass Lighting estimates it (negative = no reliable estimate).
+			const auto& bound = shape->GetModelData().modelBound;
+			const float canopyHeight = std::abs(GrassLighting::GetCanopyHeight(bound.center.z, bound.radius));
+
+			if (const auto* grass = RE::TESForm::LookupByID<RE::TESGrass>(param->grassFormID)) {
+				using State = RE::TESGrass::GRASS_WATER_STATE;
+				const auto state = grass->data.underwater.get();
+				const float waterDistance = static_cast<float>(grass->data.distanceFromWaterLevel);
+
+				// Plants placed only under water. "Both" types also grow on dry land, so they keep the air wind.
+				// A shallow plant ("at most N below") that is taller than N reaches out of the water and keeps the air wind too.
+				// "At least N below" plants are deep-water kelp and river-bed grass, often taller than N, so they get no height check.
+				if (state == State::kBelowOnlyAtLeast)
+					return GrassWindClass::kUnderwater;
+				if (state == State::kBelowOnlyAtMost && canopyHeight <= waterDistance)
+					return GrassWindClass::kUnderwater;
+			}
+
+			// Authors freeze ground cover (leaf litter, needles, debris, pebbles) with a near-zero wave period, which stops the vanilla wave.
+			// Tall plants with a low wave period (lupins, tall flowers) still sway.
+			constexpr float kStillWavePeriod = 20.0f;
+			constexpr float kStillMaxCanopy = 45.0f;
+			if (param->wavePeriod < kStillWavePeriod && canopyHeight < kStillMaxCanopy)
+				return GrassWindClass::kStill;
+
+			return GrassWindClass::kNormal;
+		}
+
+		/**
+		 * @brief Reads one group's records and the shape's state now, under the engine's group lock, and hands it to the sink. A group
+		 * it cannot read is reported to the sink as dropped. An index without a group is left for the scan that finds one there.
+		 */
+		void CaptureGroup(RE::BSMultiStreamInstanceTriShape* shape, uint32_t index, AddEvent::Source source)
+		{
+			auto& geometry = shape->GetGeometryRuntimeData();
+			auto* prop = static_cast<RE::BSGrassShaderProperty*>(geometry.shaderProperty.get());
+			const uint64_t descVal = *reinterpret_cast<const uint64_t*>(&geometry.vertexDesc);
+
+			EngineGroupLock engineLock;
+			const auto& groups = shape->GetMultiStreamTrishapeRuntimeData().instanceGroups;
+			const auto* group = index < groups.size() ? groups[index] : nullptr;
+			if (!group)
+				return;
+			grassShapes[shape].insert_or_assign(index, group);
+			if (!group->instanceCount)
+				return;
+			const auto* vertexBuffer = group->vertexBuffer;
+			const uint32_t count = group->instanceCount;
+			// The engine writes the width's low 32 bits only (the field is 64): the rest can be anything.
+			const uint32_t stride = vertexBuffer ? static_cast<uint32_t>(vertexBuffer->byteWidth) / count : 0;
+
+			auto* tex = prop->GetBaseTexture();
+			auto* material = prop->material;
+			auto* rendererData = geometry.rendererData;
+			if (!vertexBuffer || !vertexBuffer->m_data || stride != kGrassStride || !tex || !material ||
+				material->GetType() != RE::BSShaderMaterial::Type::kLighting || !rendererData || !rendererData->vertexBuffer || !rendererData->indexBuffer) {
+				sink.dropped(shape->name.c_str() ? shape->name.c_str() : "",
+					std::format("a group of {} byte records (expected {}), texture {}, material {}, mesh {}, vertex layout {:016X}", stride, kGrassStride, tex != nullptr,
+						material && material->GetType() == RE::BSShaderMaterial::Type::kLighting, rendererData && rendererData->vertexBuffer && rendererData->indexBuffer, descVal));
+				return;
+			}
+
+			AddEvent e;
+			e.seq = TakeSeq();
+			e.shape = shape;
+			e.group = index;
+			e.records = static_cast<const uint8_t*>(vertexBuffer->m_data);
+			e.count = count;
+			e.vertexDesc = descVal;
+			e.origin = shape->world.translate;
+			RE::NiPoint3 windDirection{ shape->world.rotate.entry[1][0], shape->world.rotate.entry[1][1], shape->world.rotate.entry[1][2] };
+			windDirection.Unitize();
+			e.windDirection[0] = windDirection.x;
+			e.windDirection[1] = windDirection.y;
+			e.property = prop;
+			e.material = material;
+			e.diffuse = tex;
+			e.meshKey = rendererData;
+			e.vertexBuffer = reinterpret_cast<ID3D11Buffer*>(rendererData->vertexBuffer);
+			e.indexBuffer = reinterpret_cast<ID3D11Buffer*>(rendererData->indexBuffer);
+			e.triangleCount = (uint32_t)shape->GetTrishapeRuntimeData().triangleCount;
+			e.vertexCount = (uint32_t)shape->GetTrishapeRuntimeData().vertexCount;
+			e.modelBound = shape->GetModelData().modelBound;
+			e.wavePeriod = prop->GetGrassRuntimeData().wavePeriod;
+			e.wind = WindOf(shape);
+			e.clampMode = (uint32_t)static_cast<RE::BSLightingShaderMaterialBase*>(material)->textureClampMode;
+			// A plugin can swap the material and leave TruePBR's flag set.
+			e.pbr = prop->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) && IsMaterialOfType<BSLightingShaderMaterialPBR>(material);
+			e.sphereNormal = prop->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting);
+			e.twoSided = prop->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided);
+			e.uniformScale = prop->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kUniformScale);
+			if (const auto* alpha = geometry.alphaProperty.get())
+				e.alphaRef = static_cast<float>(static_cast<int>(static_cast<float>(alpha->alphaThreshold) * prop->alpha)) / 255.0f;
+			if (e.pbr)
+				ReadPbr(e.pbrData, material);
+			e.source = source;
+
+			sink.add(e);
+		}
+
+		/** @brief Hands a group the engine added to the sink. */
+		void AddedGroup(RE::BSMultiStreamInstanceTriShape* shape, uint32_t index, AddEvent::Source source)
+		{
+			if (!shape || index == UINT32_MAX || !IsGrassProperty(shape->GetGeometryRuntimeData().shaderProperty.get()))
+				return;
+
+			std::scoped_lock lock(lifecycleMutex);
+			CaptureGroup(shape, index, source);
+		}
+
+		/**
+		 * @brief Under lifecycleMutex: brings what was handed on of a grass shape in line with the groups the engine holds. A group that
+		 * left without RemoveGroup is taken back, and one that was not handed on is.
+		 */
+		void MatchGroups(RE::BSMultiStreamInstanceTriShape* shape, HandedOn& handedOn, AddEvent::Source source)
+		{
+			std::vector<uint32_t> gone, added;
+			{
+				EngineGroupLock engineLock;
+				const auto& groups = shape->GetMultiStreamTrishapeRuntimeData().instanceGroups;
+				for (const auto& [index, group] : handedOn)
+					if (index >= groups.size() || groups[index] != group)
+						gone.push_back(index);
+				for (uint32_t index = 0; index < groups.size(); ++index)
+					if (const auto it = handedOn.find(index); groups[index] && (it == handedOn.end() || it->second != groups[index]))
+						added.push_back(index);
+			}
+			for (const uint32_t index : gone) {
+				handedOn.erase(index);
+				sink.removeGroup(shape, index, TakeSeq());
+			}
+			for (const uint32_t index : added)
+				CaptureGroup(shape, index, source);
+		}
+
+		/** @brief After the engine attached its queued groups: hands on every grass shape's group not handed on yet. */
+		void AttachedGroups()
+		{
+			std::scoped_lock lock(lifecycleMutex);
+			for (auto& [shape, handedOn] : grassShapes)
+				MatchGroups(shape, handedOn, AddEvent::Source::Queued);
+		}
+
+		struct Hooks
+		{
+			struct BSMultiStreamInstanceTriShape_dtor
+			{
+				static void thunk(RE::BSMultiStreamInstanceTriShape* This)
+				{
+					{
+						std::scoped_lock lock(lifecycleMutex);
+						sink.remove(This, TakeSeq());
+						// Forgotten here, before the address can be reused, so a later shape at it resolves its own mesh.
+						ForgetMesh(This);
+						grassShapes.erase(This);
+					}
+					func(This);
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			// BSShaderResourceManager's vertex buffer, as a group add makes one for the group's records. Grass and tree LOD groups are drawn
+			// from DCLF's copy of them, so the group keeps the records only: the engine accepts a null GPU
+			// buffer, and frees both CPU allocations.
+			struct CreateGroupBuffer
+			{
+				static RE::BSGraphics::VertexBuffer* thunk(void* manager, std::uint32_t byteWidth, void* data, std::uint64_t vertexDesc)
+				{
+					if (!inGroupAdd || !data)
+						return func(manager, byteWidth, data, vertexDesc);
+
+					auto* vertexBuffer = static_cast<RE::BSGraphics::VertexBuffer*>(RE::malloc(sizeof(RE::BSGraphics::VertexBuffer)));
+					void* copy = RE::malloc(byteWidth);
+					std::memcpy(copy, data, byteWidth);
+					vertexBuffer->buffer = nullptr;
+					vertexBuffer->m_data = copy;
+					vertexBuffer->byteWidth = byteWidth;
+					return vertexBuffer;
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			// DoneAddingInstances adds each chunk of generated instances through this virtual, which returns the group index.
+			struct AddGroup
+			{
+				static std::uint32_t thunk(RE::BSMultiStreamInstanceTriShape* shape, std::uint32_t count, std::uint16_t* instanceData, std::uint32_t instanceShorts, float boundPadding)
+				{
+					const auto index = WithGroupAdd([&] { return func(shape, count, instanceData, instanceShorts, boundPadding); });
+					AddedGroup(shape, index, AddEvent::Source::Runtime);
+					return index;
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			// Generated grass: each chunk through AddGroup, or (while the engine queues, outside grass cache generation) onto the attach
+			// queue, which AttachQueuedGroups drains.
+			struct DoneAddingInstances
+			{
+				static void thunk(RE::BSMultiStreamInstanceTriShape* shape, RE::BSTArray<std::uint32_t>& groupIndices)
+				{
+					pendingAttach.store(true, std::memory_order_release);
+					WithGroupAdd([&] { func(shape, groupIndices); });
+					pendingAttach.store(true, std::memory_order_release);
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			// Vanilla grass shapes are shared by every cell in a 12x12 block, so a cell unload removes its groups here.
+			struct RemoveGroup
+			{
+				static void thunk(RE::BSMultiStreamInstanceTriShape* shape, std::uint32_t index)
+				{
+					std::scoped_lock lock(lifecycleMutex);
+					func(shape, index);
+					if (index == UINT32_MAX)
+						return;
+					if (const auto it = grassShapes.find(shape); it != grassShapes.end())
+						it->second.erase(index);
+					sink.removeGroup(shape, index, TakeSeq());
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			struct AddGroupGIDBuffer
+			{
+				static std::uint32_t thunk(RE::BSMultiStreamInstanceTriShape* a1, RE::BSMultiStreamInstanceTriShape::GroupHeader* a2, std::uint16_t* a3)
+				{
+					const auto index = WithGroupAdd([&] { return func(a1, a2, a3); });
+					AddedGroup(a1, index, AddEvent::Source::GidBuffer);
+					return index;
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			struct AddQueuedGroupGIDBuffer
+			{
+				static void thunk(RE::BSMultiStreamInstanceTriShape* shape, RE::BSMultiStreamInstanceTriShape::GroupHeader* header, std::uint16_t* instanceData, RE::BSTArray<std::uint32_t>& groupIndices)
+				{
+					pendingAttach.store(true, std::memory_order_release);
+					WithGroupAdd([&] { func(shape, header, instanceData, groupIndices); });
+					pendingAttach.store(true, std::memory_order_release);
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			struct AddQueuedGroupGIDFile
+			{
+				static void thunk(RE::BSMultiStreamInstanceTriShape* shape, RE::BSStream* stream, RE::BSTArray<std::uint32_t>& groupIndices)
+				{
+					pendingAttach.store(true, std::memory_order_release);
+					WithGroupAdd([&] { func(shape, stream, groupIndices); });
+					pendingAttach.store(true, std::memory_order_release);
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			// The engine's drain of its attach queue: each queued group into a free slot of its shape's groups, without AddGroup.
+			struct AttachQueuedGroups
+			{
+				static void thunk()
+				{
+					const bool pending = pendingAttach.exchange(false, std::memory_order_acq_rel);
+					func();
+					// Work queued during the attach stays pending for the next one as well.
+					if (pending || pendingAttach.load(std::memory_order_acquire))
+						AttachedGroups();
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			struct AddGroupGIDFile
+			{
+				static void thunk(RE::BSMultiStreamInstanceTriShape* a1, RE::BSStream* a2)
+				{
+					WithGroupAdd([&] { func(a1, a2); });
+					// The file loader does not return a group index.
+					if (!a1 || !IsGrassProperty(a1->GetGeometryRuntimeData().shaderProperty.get()))
+						return;
+					std::scoped_lock lock(lifecycleMutex);
+					MatchGroups(a1, grassShapes[a1], AddEvent::Source::GidFile);
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			struct LoadGrassType
+			{
+				static RE::BSMultiStreamInstanceTriShape* thunk(RE::BGSGrassManager* grassManager, RE::GrassParam* a_param, uint32_t CellXDivided, uint32_t CellYDivided, uint64_t* typeKey, RE::BSFixedString* modelPath)
+				{
+					auto* shape = func(grassManager, a_param, CellXDivided, CellYDivided, typeKey, modelPath);
+
+					if (shape && modelPath && modelPath->c_str() && *modelPath->c_str()) {
+						std::scoped_lock lock(lifecycleMutex);
+						// The engine hands every cell of a 12x12 block the same shape: only its first naming is news.
+						const bool named = RecordMesh(shape, &MeshLibrary().RegisterMesh(modelPath->c_str()));
+						if (named)
+							RecordWind(shape, { ClassifyWind(a_param, shape), ::GrassMeshLibrary::NeedsBasePin(shape) });
+						// The groups it holds at its first naming are handed on again, now with the mesh and wind recorded above.
+						if (named && IsGrassProperty(shape->GetGeometryRuntimeData().shaderProperty.get())) {
+							auto& handedOn = grassShapes[shape];
+							handedOn.clear();
+							MatchGroups(shape, handedOn, AddEvent::Source::Runtime);
+						}
+					}
+
+					return shape;
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			// An observer only: records the grass shader once, and leaves the passes as TruePBR's hook of the same slot set them.
+			struct BSGrassShaderProperty_GetRenderPasses
+			{
+				static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty* property, RE::BSGeometry* geometry, std::uint32_t renderFlags, RE::BSShaderAccumulator* accumulator)
+				{
+					auto* renderPasses = func(property, geometry, renderFlags, accumulator);
+					if (renderPasses && !grassShader.load(std::memory_order_relaxed)) {
+						for (auto* pass = renderPasses->head; pass != nullptr; pass = pass->next) {
+							if (pass->shader && pass->shader->shaderType == RE::BSShader::Type::Grass) {
+								grassShader.store(pass->shader, std::memory_order_relaxed);
+								break;
+							}
+						}
+					}
+					return renderPasses;
+				}
+				static inline REL::Relocation<decltype(thunk)> func;
+			};
+
+			static void Install()
+			{
+				// Every call site must still be a CALL rel32 (another plugin's hook there is chained onto); one patched inline would be
+				// written over with a bogus original. A host that cannot run without them checked them first (CaptureCallSites).
+				const auto sites = CaptureCallSites();
+				for (const auto& site : sites)
+					if (*reinterpret_cast<const std::uint8_t*>(site.address) != 0xE8) {
+						logger::error("[GRASS SHARED] {} is not a call (another plugin patched it inline); the capture hooks are not installed", site.name);
+						return;
+					}
+
+				stl::write_vfunc<0x0, BSMultiStreamInstanceTriShape_dtor>(RE::VTABLE_BSMultiStreamInstanceTriShape[0]);
+				stl::write_vfunc<0x1E, CreateGroupBuffer>(RE::VTABLE_BSShaderResourceManager[0]);
+				stl::write_vfunc<0x3A, DoneAddingInstances>(RE::VTABLE_BSMultiStreamInstanceTriShape[0]);
+				stl::write_vfunc<0x3C, AddGroup>(RE::VTABLE_BSMultiStreamInstanceTriShape[0]);
+				stl::write_vfunc<0x3D, RemoveGroup>(RE::VTABLE_BSMultiStreamInstanceTriShape[0]);
+				stl::write_vfunc<0x2A, BSGrassShaderProperty_GetRenderPasses>(RE::VTABLE_BSGrassShaderProperty[0]);
+				NativeHooks::NotNeeded<BSGrassShaderProperty_GetRenderPasses>("the grass draws read the engine's grass shader global first");
+
+				// Queued groups (generated grass, queued cache groups) get their slots when the engine drains its attach queue.
+				stl::write_thunk_call<AddQueuedGroupGIDBuffer>(sites[0].address);
+				stl::write_thunk_call<AddQueuedGroupGIDFile>(sites[1].address);
+				stl::detour_thunk<AttachQueuedGroups>(REL::RelocationID(74603, 76335));
+
+				// Loaded cache groups.
+				stl::write_thunk_call<AddGroupGIDBuffer>(sites[2].address);
+				stl::write_thunk_call<AddGroupGIDFile>(sites[3].address);
+
+				// Record each grass type's source .nif path alongside its shape.
+				// NGIO can call the loader outside the engine's grass tasks.
+				stl::detour_thunk<LoadGrassType>(REL::RelocationID(15214, 15383));
+
+				logger::info("[GRASS SHARED] Installed capture hooks");
+			}
+		};
+	}
+
+	void InstallCapture(const Sink& a_sink)
+	{
+		sink = a_sink;
+		Hooks::Install();
+	}
+
+	std::array<CallSite, 4> CaptureCallSites()
+	{
+		return { {
+			{ "the grass cache's queued GID buffer add", REL::RelocationID(15205, 15373).address() + Util::VersionedRelocation::Select(0x7FF, 0x756, 0x768) },
+			{ "the grass cache's queued GID file add", REL::RelocationID(15206, 15374).address() + REL::Relocate(0x394, 0x384) },
+			{ "the grass cache's GID buffer add", REL::RelocationID(15205, 15373).address() + Util::VersionedRelocation::Select(0x806, 0x75D, 0x76F) },
+			{ "the grass cache's GID file add", REL::RelocationID(15206, 15374).address() + REL::Relocate(0x39B, 0x38B) },
+		} };
+	}
+
+	bool CaptureDetourAttached() { return Hooks::AttachQueuedGroups::func.address() != 0; }
+
+	RE::BSShader* GrassShader()
+	{
+		return grassShader.load(std::memory_order_relaxed);
+	}
+}

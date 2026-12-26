@@ -1,8 +1,22 @@
-#include "CSEditor/EditorWindow.h"
+#include "Compat/Compat.h"
+#include "Compat/ImprovedCamera.h"
+#include "Compat/LocalMapUpgrade.h"
+#include "Compat/SimpleDualSheath.h"
 #include "Deferred.h"
+#include "Diagnostics/Sections/RadeonPanel.h"
+#include "Diagnostics/Sections/Recovery.h"
+#include "Diagnostics/Sections/Sections.h"
+#include "Features/DrawcallLimitFix.h"
+#include "Features/GraphicsAPI.h"
+#include "Features/RenderDoc.h"
 #include "Features/Upscaling.h"
+#include "Features/RemoteControl/GpuCountersTrace.h"
+#include "Diagnostics/RefWatch.h"
+#include "Diagnostics/Sections/IntelPanel.h"
+#include "EngineZones.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
+#include "D3DX9MathUpgrade.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
 #include "Integrity.h"
@@ -10,11 +24,38 @@
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
+#include "RenderGraph/Native/Native.h"
+#include "RenderGraph/Native/RenderThread.h"
+#include "EnginePorts/Tripwire/Tripwire.h"
+#include "RenderGraph/Fatal.h"
+#include "RenderGraph/FrameAnchors.h"
+#include "RenderGraph/Mode.h"
+#include "RenderGraph/Testing/OrgCommands.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
-
+#include "Utils/LogTee.h"
+#include "Utils/MenuState.h"
+#include "CrashDump.h"
+#include "HangWatchdog.h"
+#include "Scheduling/EngineJobs.h"
+#include "Testing/CaptureTest.h"
+#include "Testing/ChainHookTest.h"
+#include "Testing/MenuUnderlay.h"
+#include "Simulation/Lane/Lane.h"
+#include "Simulation/Lane/Physics.h"
+#include "Simulation/Publication.h"
+#include "Simulation/Step.h"
+#include "Scheduling/TaskFramework.h"
+#include "Testing/LodCoverage.h"
+#include "Testing/PageHeapReads.h"
+#include "Testing/Testing.h"
+#include "Utils/Switches.h"
+#include "Utils/UProfWindow.h"
+#include "Snapshot/Publication.h"
+#include "Wind.h"
+#include "CSEditor/EditorWindow.h"
 #include <fstream>
 #include <spdlog/sinks/ostream_sink.h>
 
@@ -57,9 +98,43 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 #ifndef NDEBUG
 	while (!REX::W32::IsDebuggerPresent()) {};
 #endif
+	Diagnostics::Sections::Recovery::AtLoad();
 	InitializeLog();
-	logger::info("Loaded {} {}", Plugin::NAME, Plugin::VERSION.string());
-	SKSE::Init(a_skse, false);
+	// SKSE loads plugins on the game's main thread, the one that renders: the render graph's anchors run only there.
+	FrameAnchors::LatchMainThread();
+	CrashDump::Start();
+	logger::info("Loaded {} {} (build {})", Plugin::NAME, Plugin::VERSION.string(), Plugin::BUILD_DESCRIBE);
+	// VR's engine loop was never checked against the render graph, which is the only renderer. Before anything of CS's is installed.
+	if (REL::Module::IsVR())
+		RenderGraph::Fatal("Skyrim VR", "Community Shaders has no renderer for this game",
+			{ .what = T("ui.fatal.vr", "This version of Community Shaders does not support Skyrim VR."),
+				.advice = T("ui.fatal.vr_advice", "Turn Community Shaders off in your mod manager, or install an older version that supports Skyrim VR.") });
+	// CommunityShaders.env, then the test configuration, before anything reads a switch.
+	Switches::ApplyEnvironmentFile();
+	Testing::LoadConfig();
+	Testing::InstallPageHeapReads();
+#ifdef CS_RELEASE_PROFILE
+	// Test builds turn crash diagnostics on unless something already set DXVK_DEBUG: device faults, GPU checkpoints and CS's
+	// crash markers name the GPU work that was running when a device is lost.
+	if (!Switches::IsSet("DXVK_DEBUG"))
+		Switches::Set("DXVK_DEBUG", "hang");
+#endif
+	// The graphics API (Vulkan or DirectX 12): sets CS_ORG_NATIVE_BACKEND for it.
+	GraphicsAPI::ApplyAtBoot();
+	// Every mode question reads what this works out from those switches.
+	RenderGraph::Mode::Resolve();
+	// A switch that turns off what the renderer needs stops the game here.
+	RenderGraph::Engine::Native::ApplySwitches();
+	// The AMD GPU capture's tool listens before the device exists, and its profile mode sets the debug label switches.
+	Diagnostics::Sections::Radeon::Launch();
+	// The Intel GPU capture's counters and pipeline statistics are enabled when the device is created.
+	Diagnostics::Sections::Intel::Launch();
+	SKSE::Init(a_skse, { .log = false });
+	// The log's sinks go behind the fan-out sink, so a diagnostic capture can copy the lines it logs (Utils/LogTee.h).
+	Util::LogTee::Install();
+	Testing::InstallLogWatcher();
+	Testing::InstallLodCoverage();
+	GraphicsAPI::LogBoot();
 	logger::info("{} {} | branch: {} | describe: {} | hash: {}{}",
 		Plugin::DISPLAY_NAME,
 		Util::GetFormattedVersion(Plugin::VERSION),
@@ -67,7 +142,9 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 		Plugin::BUILD_DESCRIBE,
 		Plugin::BUILD_HASH.empty() ? "unknown" : Plugin::BUILD_HASH,
 		Plugin::BUILD_DIRTY ? " (dirty)" : "");
-	SKSE::AllocTrampoline(1 << 11);
+	// Every write_call/write_branch stub (14 bytes) comes from this block; 1 KiB ran out at about 73 hooks. DCLF's
+	// switch events take about 400 bytes of it for their patched stores' stubs.
+	SKSE::AllocTrampoline(1 << 12);
 	return Load();
 }
 
@@ -90,6 +167,9 @@ SKSE_PLUGIN_QUERY(const SKSE::QueryInterface*, SKSE::PluginInfo* pluginInfo)
 
 void MessageHandler(SKSE::MessagingInterface::Message* message)
 {
+	// The test runner's milestones (kPostPostLoad's comes after the features').
+	if (message->type != SKSE::MessagingInterface::kPostPostLoad)
+		Testing::OnSkseMessage(message->type);
 	switch (message->type) {
 	case SKSE::MessagingInterface::kPreLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
@@ -99,25 +179,63 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
 			break;
 		}
+	case SKSE::MessagingInterface::kPostLoad:
+		{
+			// First, before anything can use the scheduler: every plugin is loaded, so SSETaskSchedulingFramework's copies elect the one that runs
+			// it and takes over Skyrim's job lists, before Main's init makes the JobThreads.
+			if (errors.empty())
+				Scheduling::TaskFramework::Connect();
+			else
+				Scheduling::TaskFramework::ElectOnly();
+			// Every SKSE plugin is loaded: the other mods CS works around.
+			Compat::Detect();
+			Compat::LocalMapUpgrade::Listen();
+			// Every plugin is loaded: SceneWriterFramework's copies elect the one that patches the engine's scene writers.
+			if (errors.empty() && globals::features::drawcallLimitFix.loaded)
+				globals::features::drawcallLimitFix.PostLoad();
+			break;
+		}
 	case SKSE::MessagingInterface::kPostPostLoad:
 		{
 			if (errors.empty()) {
+				// Tripwire handles: self-test and report only (CS_ORG_TRIPWIRE_SELFTEST, CS_ORG_TRIPWIRE_LOG); no engine hooks.
+				RenderGraph::Engine::Tripwire::Start();
+				// uProf profiling windows (CS_UPROF_WINDOW); nothing unless the switch names a zone.
+				UProfWindow::Install();
+				// The render graph's test commands (org:). Not in Release builds.
+				RenderGraph::TestSupport::Install();
 				Deferred::Hooks::Install();
 				Hooks::Install();
 				Util::EditorIDCache::Install();
 				EngineFix::InstallOnPostPostLoadFixes();
 				FrameAnnotations::OnPostPostLoad();
 
-				globals::state->flatWorldMapLoaded = GetModuleHandleW(L"FlatMapMarkersSSE.dll") != nullptr;
+				globals::state->flatWorldMapLoaded = Compat::IsLoaded(Compat::Mod::FlatMapMarkers);
 				if (globals::state->flatWorldMapLoaded)
 					logger::info("FlatMapMarkersSSE detected, world map effects are disabled while the paper map is open");
 
 				auto shaderCache = globals::shaderCache;
 
+				// The shared wind is a service, not a feature: its capture runs whatever features are loaded.
+				Snapshot::RegisterCapture(&Wind::Capture);
+
+				// The diagnostic capture, whatever features load: a capture of a session one could not start is the most useful.
+				Diagnostics::Sections::Install();
+				DrawcallLimitFix::InstallCaptureSections();
+				Testing::CaptureTest::Install();
+
 				// Run feature PostPostLoad() first so features can disable themselves if needed
 				Feature::ForEachLoadedFeature("PostPostLoad", [](Feature* feature) { feature->PostPostLoad(); });
-
-				shaderCache->RemoveLegacyDiskCache();
+				RenderGraph::Engine::Native::RenderThread::InstallFrameCamera();
+				Compat::ImprovedCamera::Install();
+				// Mods whose scene writes DCLF's mirror would miss, once DCLF subscribed to SceneWriterFramework.
+				if (globals::features::drawcallLimitFix.loaded)
+					Compat::SimpleDualSheath::Install();
+				// DCLF draws the world, so a DCLF that did not load is a startup error.
+				if (!globals::features::drawcallLimitFix.loaded)
+					RenderGraph::Engine::Native::RequireDclf("its feature did not load (see its line above)");
+				// The test runner, once DCLF's switches and commands are registered.
+				Testing::OnSkseMessage(message->type);
 
 				if (shaderCache->UseFileWatcher())
 					shaderCache->StartFileWatcher();
@@ -127,14 +245,25 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		}
 	case SKSE::MessagingInterface::kDataLoaded:
 		{
+			CrashDump::KeepFilter();
 			for (auto it = errors.begin(); it != errors.end(); ++it) {
 				auto& errorMessage = *it;
 				RE::DebugMessageBox(std::format("{}\n{}, will disable all hooks and features", Plugin::DISPLAY_NAME, errorMessage).c_str());
 			}
 
 			if (errors.empty()) {
+				// Catch d3dx9 math importers that loaded after our plugin-load sweep.
+				D3DX9MathUpgrade::Sweep("data loaded");
+				RenderGraph::Engine::Native::ReportEngineFields("game data loaded");
+				// Code off the main thread reads which menus are open from these flags, never the UI's menu map.
+				Util::MenuState::Watch();
 				globals::OnDataLoaded();
-				State::RegisterSceneTransitions();
+				// The render thread's watchdog, from the first Present after the data loaded (HangWatchdog.h).
+				HangWatchdog::Start();
+				Scheduling::EngineJobs::OnDataLoaded(*Scheduling::TaskFramework::Get().engineJobs);
+				Simulation::Lane::OnDataLoaded();
+				Diagnostics::RefWatch::Install();
+				Simulation::Physics::OnDataLoaded();
 				UnifiedPresetCatalog::GetSingleton().ShowStartupConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
@@ -146,19 +275,19 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					std::this_thread::sleep_for(100ms);
 				}
 
-				// The boot compile pass is over.
-				shaderCache->SetBackgroundCompilation(true);
+				// DCLF's startup pipeline step, once the shader compile has put the stages in the store. The main menu does not wait
+				// for it: its builds go on in the background, and a load holds its world until the step ends (DCLF's load hold).
+				if (!globals::game::quitGame)
+					globals::features::drawcallLimitFix.StartPipelinePrecompile();
 
 				if (globals::game::quitGame) {
 					logger::info("Game was closed, skipping feature DataLoaded methods");
 					break;
 				}
 
-				if (shaderCache->IsDiskCache()) {
-					shaderCache->TrimDiskCache();
-				}
-
 				Feature::ForEachLoadedFeature("DataLoaded", [](Feature* feature) { feature->DataLoaded(); });
+				// Last, so its call-site zones chain onto every hook already written at those sites.
+				EngineZones::Install();
 
 				NativeMenu::Register();
 			}
@@ -173,6 +302,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameLoaded", [](Feature* feature) { feature->GameLoaded(); });
+			GpuCounters::Trace::OnGameLoaded();
 			break;
 		}
 	}
@@ -227,6 +357,8 @@ bool Load()
 		L"Data/SKSE/Plugins/NativeMeshLightFlickerFix.dll",
 		L"Data/SKSE/Plugins/DripSim.dll",
 		L"Data/SKSE/Plugins/DripSimRain.dll",
+		L"Data/SKSE/Plugins/FasterTextures.dll",
+		L"Data/SKSE/Plugins/TextureDownscaler.dll",
 		L"Data/SKSE/Plugins/FasterLighting.dll"
 	};
 
@@ -268,6 +400,8 @@ bool Load()
 		errors.push_back(errorMessage);
 	};
 
+	Scheduling::TaskFramework::Prepare();
+
 	if (!LoadLibrary(L"Data/SKSE/Plugins/EngineFixes.dll")) {
 		pushMissingDllError(stl::utf16_to_utf8(L"Data/SKSE/Plugins/EngineFixes.dll").value_or("<unicode conversion error>"s));
 	}
@@ -282,7 +416,19 @@ bool Load()
 	}
 
 	if (errors.empty()) {
+		// RenderDoc patches the D3D imports, so load it before capturing the IAT originals.
+		globals::features::renderDoc.Load();
 		Hooks::InstallEarlyHooks();
+		// Test builds: stand-ins for other plugins' hooks, written before CS's own (CS_TEST_CHAIN_HOOK).
+		Testing::ChainHookTest::Install();
+		// Test builds: a stand-in for a plugin that draws under the main menu's movie (CS_TEST_MENU_UNDERLAY).
+		Testing::MenuUnderlay::Install();
+		// Test runs: the test commands' engine hooks.
+		Testing::InstallCommandHooks();
+		// With the simulation lane or without it, as the setting says.
+		Simulation::Install();
+		Simulation::Publication::Install();
+		DrawcallLimitFix::InstallPublishers();
 		logger::info("Calling feature Load methods");
 		Feature::ForEachLoadedFeature("Load", [](Feature* feature) { feature->Load(); });
 	}

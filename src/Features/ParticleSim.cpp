@@ -882,7 +882,7 @@ namespace
 			if (!a_tes->GetLandHeight(probes[i], heights[i]) || !std::isfinite(heights[i]))
 				return false;
 		}
-		o_slope = { (heights[1] - heights[0]) / (2.0f * kLandSlopeProbe), (heights[3] - heights[2]) / (2.0f * kLandSlopeProbe) };
+		o_slope = float2{ (heights[1] - heights[0]) / (2.0f * kLandSlopeProbe), (heights[3] - heights[2]) / (2.0f * kLandSlopeProbe) };
 		const float slopeLength = std::sqrt(o_slope.x * o_slope.x + o_slope.y * o_slope.y);
 		if (slopeLength > kMaxLandSlope) {
 			o_slope.x *= kMaxLandSlope / slopeLength;
@@ -1268,7 +1268,7 @@ bool ParticleSim::PrepareWaterDye()
 		context->ClearUnorderedAccessViewFloat(dyeTextures[0]->uav.get(), clearDye);
 		context->ClearUnorderedAccessViewFloat(dyeTextures[1]->uav.get(), clearDye);
 		const auto& frame = globals::game::frameBufferCached.data;
-		dyeCentre = { std::round(frame.CameraPosAdjust.x / kDyeSnap) * kDyeSnap, std::round(frame.CameraPosAdjust.y / kDyeSnap) * kDyeSnap };
+		dyeCentre = float2{ std::round(frame.CameraPosAdjust.x / kDyeSnap) * kDyeSnap, std::round(frame.CameraPosAdjust.y / kDyeSnap) * kDyeSnap };
 		dyeCurrent = 0;
 		dyeActive = true;
 	} else if (!wanted) {
@@ -1313,7 +1313,7 @@ void ParticleSim::UpdateWaterDye(float a_deltaTime)
 		if (data.BlobCount >= kMaxDyeLeaks)
 			break;
 		const float amount = leak.rate * a_deltaTime * (1.0f - (simulationTime - leak.start) / leak.duration);
-		data.Blobs[data.BlobCount++] = { leak.position.x, leak.position.y, leak.radius, leak.green ? -amount : amount };
+		data.Blobs[data.BlobCount++] = float4{ leak.position.x, leak.position.y, leak.radius, leak.green ? -amount : amount };
 	}
 	dyeConstants->Update(data);
 
@@ -1424,7 +1424,7 @@ void ParticleSim::GetFireGrade(float& o_brightness, float& o_saturation, float4&
 	o_brightness = settings.FireBrightness;
 	o_saturation = settings.FireSaturation;
 	auto toLinear = [](float a_value) { return std::pow(std::clamp(a_value, 0.0f, 1.0f), 2.2f); };
-	o_tint = { toLinear(settings.FireTint.x), toLinear(settings.FireTint.y), toLinear(settings.FireTint.z), 0.0f };
+	o_tint = float4{ toLinear(settings.FireTint.x), toLinear(settings.FireTint.y), toLinear(settings.FireTint.z), 0.0f };
 }
 
 void ParticleSim::BuildFireBases()
@@ -1637,11 +1637,11 @@ bool ParticleSim::BuildEvent(const PendingFootstep& a_pending, const RE::NiPoint
 
 	eventSeed = eventSeed * 1664525u + 1013904223u;
 
-	a_event.Position = { footPosition.x, footPosition.y, footPosition.z };
+	a_event.Position = float3{ footPosition.x, footPosition.y, footPosition.z };
 	a_event.FirstSlot = ReserveSlots(kSlotsPerEvent);
-	a_event.Velocity = { velocity.x, velocity.y, velocity.z };
+	a_event.Velocity = float3{ velocity.x, velocity.y, velocity.z };
 	a_event.Surface = static_cast<uint>(surface);
-	a_event.Forward = { forward.x, forward.y };
+	a_event.Forward = float2{ forward.x, forward.y };
 	a_event.Strength = strength;
 	a_event.Scale = scale;
 	a_event.Seed = eventSeed;
@@ -1789,9 +1789,9 @@ void ParticleSim::BuildAmbientEvents(const RE::NiPoint3& a_cameraPosition, float
 		eventSeed = eventSeed * 1664525u + 1013904223u;
 
 		SpawnEvent ambientEvent{};
-		ambientEvent.Position = { point.x, point.y, point.z };
+		ambientEvent.Position = float3{ point.x, point.y, point.z };
 		ambientEvent.Surface = static_cast<uint>(ClassifyMaterial(tes->GetLandMaterialType(point)));
-		ambientEvent.Forward = { windDirection.x, windDirection.y };
+		ambientEvent.Forward = float2{ windDirection.x, windDirection.y };
 		ambientEvent.Strength = windStrength;
 		ambientEvent.Scale = 1.0f;
 		ambientEvent.Seed = eventSeed;
@@ -1893,9 +1893,9 @@ void ParticleSim::BuildDriftEvents(const RE::NiPoint3& a_cameraPosition, float a
 
 		eventSeed = eventSeed * 1664525u + 1013904223u;
 		SpawnEvent driftEvent{};
-		driftEvent.Position = { point.x, point.y, point.z };
+		driftEvent.Position = float3{ point.x, point.y, point.z };
 		driftEvent.FirstSlot = ReserveSlots(count);
-		driftEvent.Forward = { windDirection.x, windDirection.y };
+		driftEvent.Forward = float2{ windDirection.x, windDirection.y };
 		driftEvent.Strength = settings.SnowDriftIntensity;
 		driftEvent.Scale = 1.0f;
 		driftEvent.Seed = eventSeed;
@@ -1997,9 +1997,9 @@ void ParticleSim::BuildFireflyEvents(const RE::NiPoint3& a_cameraPosition, float
 
 		eventSeed = eventSeed * 1664525u + 1013904223u;
 		SpawnEvent fireflyEvent{};
-		fireflyEvent.Position = { point.x, point.y, point.z };
+		fireflyEvent.Position = float3{ point.x, point.y, point.z };
 		fireflyEvent.Surface = static_cast<uint>(ClassifyMaterial(tes->GetLandMaterialType(point)));
-		fireflyEvent.Forward = { 1.0f, 0.0f };
+		fireflyEvent.Forward = float2{ 1.0f, 0.0f };
 		fireflyEvent.Strength = windStrength;
 		fireflyEvent.Scale = 1.0f;
 		fireflyEvent.Seed = eventSeed;
@@ -2116,11 +2116,11 @@ void ParticleSim::BuildWadeEvents(const RE::NiPoint3& a_cameraPosition, float a_
 				front.z = frontLandZ;
 
 			SpawnEvent wadeEvent{};
-			wadeEvent.Position = { front.x, front.y, front.z };
+			wadeEvent.Position = float3{ front.x, front.y, front.z };
 			wadeEvent.FirstSlot = ReserveSlots(slots);
-			wadeEvent.Velocity = { directionX * speed, directionY * speed, 0.0f };
+			wadeEvent.Velocity = float3{ directionX * speed, directionY * speed, 0.0f };
 			wadeEvent.Surface = static_cast<uint>(Surface::Snow);
-			wadeEvent.Forward = { directionX, directionY };
+			wadeEvent.Forward = float2{ directionX, directionY };
 			wadeEvent.Strength = strength;
 			wadeEvent.Scale = scale;
 			wadeEvent.Seed = eventSeed;
@@ -2211,10 +2211,10 @@ void ParticleSim::UpdateActorBreath(RE::Actor* a_actor, const RE::NiPoint3& a_ca
 	eventSeed = eventSeed * 1664525u + 1013904223u;
 
 	SpawnEvent breathEvent{};
-	breathEvent.Position = { mouth.x, mouth.y, mouth.z };
+	breathEvent.Position = float3{ mouth.x, mouth.y, mouth.z };
 	breathEvent.FirstSlot = ReserveSlots(kBreathSlots);
-	breathEvent.Velocity = { velocity.x, velocity.y, velocity.z };
-	breathEvent.Forward = { forward.x, forward.y };
+	breathEvent.Velocity = float3{ velocity.x, velocity.y, velocity.z };
+	breathEvent.Forward = float2{ forward.x, forward.y };
 	breathEvent.Strength = settings.BreathIntensity * (1.0f + 0.3f * exertion);
 	breathEvent.Scale = scale;
 	breathEvent.Seed = eventSeed;
@@ -2623,12 +2623,16 @@ void ParticleSim::BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	const float pollenActivity = precipitation ? 0.0f : day * season * (1.0f - smoothstep(0.5f, 0.85f, windStrength));
 	const float gnatActivity = precipitation ? 0.0f : gnatHours * season * (1.0f - smoothstep(0.55f, 0.85f, windStrength));
 	const auto forced = [this](LeafKind a_kind) { return leafOverride == static_cast<uint32_t>(a_kind); };
-	const float butterflyActivity = forced(LeafKind::Butterfly) ? 1.0f : precipitation ? 0.0f : smoothstep(7.0f, 9.0f, hour) * (1.0f - smoothstep(17.0f, 19.0f, hour)) * season * (1.0f - smoothstep(0.4f, 0.7f, windStrength));
-	const float dragonflyActivity = forced(LeafKind::Dragonfly) ? 1.0f : precipitation ? 0.0f : smoothstep(8.0f, 10.0f, hour) * (1.0f - smoothstep(17.5f, 19.5f, hour)) * season * (1.0f - smoothstep(0.5f, 0.8f, windStrength));
+	const float butterflyActivity = forced(LeafKind::Butterfly) ? 1.0f : precipitation ? 0.0f :
+	                                                                                     smoothstep(7.0f, 9.0f, hour) * (1.0f - smoothstep(17.0f, 19.0f, hour)) * season * (1.0f - smoothstep(0.4f, 0.7f, windStrength));
+	const float dragonflyActivity = forced(LeafKind::Dragonfly) ? 1.0f : precipitation ? 0.0f :
+	                                                                                     smoothstep(8.0f, 10.0f, hour) * (1.0f - smoothstep(17.5f, 19.5f, hour)) * season * (1.0f - smoothstep(0.5f, 0.8f, windStrength));
 	const float night = std::max(smoothstep(19.5f, 21.0f, hour), 1.0f - smoothstep(3.5f, 5.0f, hour));
-	const float mothActivity = forced(LeafKind::Moth) ? 1.0f : precipitation ? 0.0f : night * (0.25f + 0.75f * season) * (1.0f - smoothstep(0.5f, 0.8f, windStrength));
+	const float mothActivity = forced(LeafKind::Moth) ? 1.0f : precipitation ? 0.0f :
+	                                                                           night * (0.25f + 0.75f * season) * (1.0f - smoothstep(0.5f, 0.8f, windStrength));
 	const float batHours = std::max(smoothstep(18.0f, 19.0f, hour) * (1.0f - smoothstep(22.0f, 23.5f, hour)), 0.6f * smoothstep(4.0f, 5.0f, hour) * (1.0f - smoothstep(6.0f, 7.0f, hour)));
-	const float batActivity = forced(LeafKind::Bat) ? 1.0f : precipitation ? 0.0f : batHours * (0.4f + 0.6f * season) * (1.0f - smoothstep(0.6f, 0.85f, windStrength));
+	const float batActivity = forced(LeafKind::Bat) ? 1.0f : precipitation ? 0.0f :
+	                                                                         batHours * (0.4f + 0.6f * season) * (1.0f - smoothstep(0.6f, 0.85f, windStrength));
 	const float birdActivity = precipitation ? 0.0f : smoothstep(5.0f, 6.5f, hour) * (1.0f - smoothstep(19.5f, 21.0f, hour)) * (0.6f + 0.4f * dusk) * (0.5f + 0.5f * season) * (1.0f - smoothstep(0.8f, 1.0f, windStrength));
 
 	auto random = [this]() {
@@ -2714,9 +2718,9 @@ void ParticleSim::BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_
 
 		eventSeed = eventSeed * 1664525u + 1013904223u;
 		SpawnEvent lifeEvent{};
-		lifeEvent.Position = { point.x, point.y, point.z };
+		lifeEvent.Position = float3{ point.x, point.y, point.z };
 		lifeEvent.Surface = static_cast<uint>(ClassifyMaterial(tes->GetLandMaterialType(point)));
-		lifeEvent.Forward = { 1.0f, 0.0f };
+		lifeEvent.Forward = float2{ 1.0f, 0.0f };
 		lifeEvent.Strength = windStrength;
 		lifeEvent.Scale = 1.0f;
 		lifeEvent.Seed = eventSeed;
@@ -2795,9 +2799,9 @@ void ParticleSim::BuildMoteEvents(const RE::NiPoint3& a_cameraPosition, float a_
 
 		eventSeed = eventSeed * 1664525u + 1013904223u;
 		SpawnEvent moteEvent{};
-		moteEvent.Position = { a_cameraPosition.x + std::cos(angle) * distance, a_cameraPosition.y + std::sin(angle) * distance, floorZ };
+		moteEvent.Position = float3{ a_cameraPosition.x + std::cos(angle) * distance, a_cameraPosition.y + std::sin(angle) * distance, floorZ };
 		moteEvent.Surface = static_cast<uint>(Surface::Hard);
-		moteEvent.Forward = { 1.0f, 0.0f };
+		moteEvent.Forward = float2{ 1.0f, 0.0f };
 		moteEvent.Scale = 1.0f;
 		moteEvent.Seed = eventSeed;
 		moteEvent.Clearance = kMoteHover;
@@ -2805,7 +2809,7 @@ void ParticleSim::BuildMoteEvents(const RE::NiPoint3& a_cameraPosition, float a_
 		moteEvent.LeafCount = kMoteCluster;
 		moteEvent.LeafKind = static_cast<uint32_t>(LeafKind::Mote);
 		moteEvent.WaterZ = kNoWater;
-		moteEvent.LandSlope = { 0.0f, 0.0f };
+		moteEvent.LandSlope = float2{ 0.0f, 0.0f };
 		moteEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
 		frameEvents.push_back(moteEvent);
 		lastLeafTime = simulationTime;
@@ -2865,9 +2869,9 @@ void ParticleSim::BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_d
 
 	eventSeed = eventSeed * 1664525u + 1013904223u;
 	SpawnEvent batEvent{};
-	batEvent.Position = { point.x, point.y, point.z };
+	batEvent.Position = float3{ point.x, point.y, point.z };
 	batEvent.Surface = static_cast<uint>(Surface::Hard);
-	batEvent.Forward = { 1.0f, 0.0f };
+	batEvent.Forward = float2{ 1.0f, 0.0f };
 	batEvent.Strength = 1.0f;
 	batEvent.Scale = 1.0f;
 	batEvent.Seed = eventSeed;
@@ -2875,7 +2879,7 @@ void ParticleSim::BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_d
 	batEvent.LeafCount = count;
 	batEvent.LeafKind = static_cast<uint32_t>(LeafKind::Bat);
 	batEvent.WaterZ = kNoWater;
-	batEvent.LandSlope = { 0.0f, 0.0f };
+	batEvent.LandSlope = float2{ 0.0f, 0.0f };
 	batEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
 	frameEvents.push_back(batEvent);
 	lastLeafTime = simulationTime;
@@ -3080,9 +3084,9 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 
 		eventSeed = eventSeed * 1664525u + 1013904223u;
 		SpawnEvent emberEvent{};
-		emberEvent.Position = { source.x, source.y, source.z };
+		emberEvent.Position = float3{ source.x, source.y, source.z };
 		emberEvent.Surface = static_cast<uint>(Surface::Hard);
-		emberEvent.Forward = { 1.0f, 0.0f };
+		emberEvent.Forward = float2{ 1.0f, 0.0f };
 		emberEvent.Strength = crackle ? 0.8f : 0.2f;
 		emberEvent.Scale = 1.0f;
 		emberEvent.Seed = eventSeed;
@@ -3091,7 +3095,7 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 		emberEvent.LeafCount = count;
 		emberEvent.LeafKind = static_cast<uint32_t>(LeafKind::Ember);
 		emberEvent.WaterZ = kNoWater;
-		emberEvent.LandSlope = { 0.0f, 0.0f };
+		emberEvent.LandSlope = float2{ 0.0f, 0.0f };
 		emberEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
 		frameEvents.push_back(emberEvent);
 		lastLeafTime = simulationTime;
@@ -3263,7 +3267,7 @@ void ParticleSim::BuildCloudSprites()
 			const auto& band = kCloudBands[model.band >= 0 ? static_cast<size_t>(model.band) : std::min(static_cast<size_t>(random() * 6.0f), kCloudBands.size() - 1)];
 
 			CloudSprite sprite{};
-			sprite.Position = { world.x, world.y, world.z };
+			sprite.Position = float3{ world.x, world.y, world.z };
 			sprite.HalfWidth = halfWidth * (0.85f + 0.25f * random());
 			sprite.HalfHeight = halfHeight * (0.9f + 0.15f * random());
 			sprite.BandTop = band[0];
@@ -3274,7 +3278,7 @@ void ParticleSim::BuildCloudSprites()
 			sprite.Seed = random();
 			sprite.Softness = halfHeight * 0.3f;
 			const float yaw = alongYaw + (random() - 0.5f) * 0.7f;
-			sprite.Along = { std::cos(yaw), std::sin(yaw) };
+			sprite.Along = float2{ std::cos(yaw), std::sin(yaw) };
 			sprite.HalfDepth = sprite.HalfWidth * (0.6f + 0.25f * random());
 			sprite.Shade = 1.0f;
 			cloudSprites.push_back(sprite);
@@ -3370,7 +3374,7 @@ void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_
 		sprite.Kind = 1;
 		sprite.HalfHeight = 60.0f + 60.0f * random();
 		sprite.HalfWidth = 900.0f + 1100.0f * random();
-		sprite.Position = { point.x, point.y, waterHeight };
+		sprite.Position = float3{ point.x, point.y, waterHeight };
 		sprite.Seed = random();
 		const float speed = (4.0f + 10.0f * wind) * (0.7f + 0.6f * random());
 		patch.velocity = RE::NiPoint3{ mistWind.x, mistWind.y, 0.0f } * speed;
@@ -3504,7 +3508,7 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		puff.opacity = (0.28f + 0.12f * random()) * std::min(0.5f + size, 1.0f);
 		puff.baseZ = source.z;
 		puff.velocity = { (random() - 0.5f) * 12.0f, (random() - 0.5f) * 12.0f, (40.0f + 30.0f * random()) * (0.6f + 0.4f * size) };
-		sprite.Position = { source.x + (random() - 0.5f) * source.w * 0.6f, source.y + (random() - 0.5f) * source.w * 0.6f, source.z + source.w * 2.0f + 10.0f };
+		sprite.Position = float3{ source.x + (random() - 0.5f) * source.w * 0.6f, source.y + (random() - 0.5f) * source.w * 0.6f, source.z + source.w * 2.0f + 10.0f };
 		sprite.Kind = 2;
 		puff.originX = source.x;
 		puff.originY = source.y;
@@ -3521,7 +3525,7 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		sprite.Softness = puff.radius * 0.4f;
 		sprite.Shade = 0.42f + 0.14f * random();
 		const float yaw = random() * 6.2831853f;
-		sprite.Along = { std::cos(yaw), std::sin(yaw) };
+		sprite.Along = float2{ std::cos(yaw), std::sin(yaw) };
 		smokePuffs.push_back(puff);
 	}
 }
@@ -3623,7 +3627,7 @@ void ParticleSim::RenderClouds(const RE::NiPoint3& a_cameraPosition)
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
 	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const float2 resolution = Util::RenderSize();
 	auto frameData = BuildFrameData(0.0f, 0);
 	frameData.RenderHeight = resolution.y;
 	frameConstants->Update(frameData);
@@ -3715,9 +3719,9 @@ void ParticleSim::BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_
 
 	eventSeed = eventSeed * 1664525u + 1013904223u;
 	SpawnEvent birdEvent{};
-	birdEvent.Position = { point.x, point.y, point.z };
+	birdEvent.Position = float3{ point.x, point.y, point.z };
 	birdEvent.Surface = static_cast<uint>(Surface::Hard);
-	birdEvent.Forward = { std::cos(heading), std::sin(heading) };
+	birdEvent.Forward = float2{ std::cos(heading), std::sin(heading) };
 	birdEvent.Strength = 1.0f;
 	birdEvent.Scale = 1.0f;
 	birdEvent.Seed = eventSeed;
@@ -3727,7 +3731,7 @@ void ParticleSim::BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	birdEvent.LeafCount = count;
 	birdEvent.LeafKind = static_cast<uint32_t>(LeafKind::Bird);
 	birdEvent.WaterZ = kNoWater;
-	birdEvent.LandSlope = { 0.0f, 0.0f };
+	birdEvent.LandSlope = float2{ 0.0f, 0.0f };
 	birdEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
 	frameEvents.push_back(birdEvent);
 	lastLeafTime = simulationTime;
@@ -3798,9 +3802,9 @@ void ParticleSim::BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_
 
 	eventSeed = eventSeed * 1664525u + 1013904223u;
 	SpawnEvent mothEvent{};
-	mothEvent.Position = { light.x, light.y, light.z };
+	mothEvent.Position = float3{ light.x, light.y, light.z };
 	mothEvent.Surface = static_cast<uint>(Surface::Hard);
-	mothEvent.Forward = { 1.0f, 0.0f };
+	mothEvent.Forward = float2{ 1.0f, 0.0f };
 	mothEvent.Strength = a_windStrength;
 	mothEvent.Scale = 1.0f;
 	mothEvent.Seed = eventSeed;
@@ -3810,7 +3814,7 @@ void ParticleSim::BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	mothEvent.LeafCount = count;
 	mothEvent.LeafKind = static_cast<uint32_t>(LeafKind::Moth);
 	mothEvent.WaterZ = kNoWater;
-	mothEvent.LandSlope = { 0.0f, 0.0f };
+	mothEvent.LandSlope = float2{ 0.0f, 0.0f };
 	mothEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
 	frameEvents.push_back(mothEvent);
 	lastLeafTime = simulationTime;
@@ -3869,7 +3873,7 @@ ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a
 			if (auto& fog = sceneNode->GetRuntimeData().fogProperty) {
 				const float range = fog->farDistance - fog->nearDistance;
 				if (range > 1.0f && std::isfinite(range)) {
-					data.FogParams = { fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
+					data.FogParams = float4{ fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
 					data.FogNearColor = ToFloat4(fog->nearColor);
 					data.FogFarColor = ToFloat4(fog->farColor);
 					auto sky = globals::game::sky;
@@ -3911,10 +3915,10 @@ ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a
 	data.MoverCount = static_cast<uint>(std::min<size_t>(movers.size(), kMaxMovers));
 	for (uint i = 0; i < data.MoverCount; ++i) {
 		const auto& mover = movers[i];
-		data.Movers[i * 2] = { mover.position.x, mover.position.y, mover.position.z, mover.radius };
-		data.Movers[i * 2 + 1] = { mover.velocity.x, mover.velocity.y, mover.velocity.z, mover.height };
+		data.Movers[i * 2] = float4{ mover.position.x, mover.position.y, mover.position.z, mover.radius };
+		data.Movers[i * 2 + 1] = float4{ mover.velocity.x, mover.velocity.y, mover.velocity.z, mover.height };
 	}
-	data.FireflyParams = { settings.FireflyBrightness, settings.EmberBrightness, 0.0f, 0.0f };
+	data.FireflyParams = float4{ settings.FireflyBrightness, settings.EmberBrightness, 0.0f, 0.0f };
 
 	if (settings.ForceIntensity > 0.0f && !forces.empty()) {
 		std::array<const ForceField*, kMaxForceSources> nearest{};
@@ -3930,15 +3934,15 @@ ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a
 		for (uint32_t i = 0; i < count; ++i) {
 			const auto& field = *nearest[i];
 			const float remaining = 1.0f - std::clamp(field.age / std::max(field.lifetime, 1e-3f), 0.0f, 1.0f);
-			data.Forces[i * 2] = { field.position.x, field.position.y, field.position.z, field.radius };
-			data.Forces[i * 2 + 1] = { field.direction.x, field.direction.y, field.direction.z, field.strength * settings.ForceIntensity * remaining * remaining };
+			data.Forces[i * 2] = float4{ field.position.x, field.position.y, field.position.z, field.radius };
+			data.Forces[i * 2 + 1] = float4{ field.direction.x, field.direction.y, field.direction.z, field.strength * settings.ForceIntensity * remaining * remaining };
 		}
 		data.ForceParams.x = static_cast<float>(count);
 	}
 
 	if (globals::game::sky && !(data.FrameFlags & kFrameFlagInterior)) {
 		const auto& ambientWind = Wind::Get();
-		data.Wind = { ambientWind.direction.x * ambientWind.speed * 60.0f, ambientWind.direction.y * ambientWind.speed * 60.0f };
+		data.Wind = float2{ ambientWind.direction.x * ambientWind.speed * 60.0f, ambientWind.direction.y * ambientWind.speed * 60.0f };
 	}
 
 	return data;
@@ -3980,7 +3984,7 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	}
 
 	auto state = globals::state;
-	if (!state || !state->inWorld || !globals::shaderCache->IsEnabled())
+	if (!state || !state->inWorld)
 		return;
 	if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
 		return;
@@ -4227,7 +4231,7 @@ void ParticleSim::CompositeWBOIT()
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
 	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const float2 resolution = Util::RenderSize();
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
@@ -4271,7 +4275,6 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 		return;
 
 	auto& snowCover = globals::features::snowCover;
-	auto& skylighting = globals::features::skylighting;
 	const uint32_t eventCount = static_cast<uint32_t>(frameEvents.size());
 
 	PipelineBackup backup;
@@ -4291,7 +4294,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
 	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const float2 resolution = Util::RenderSize();
 
 	if (a_clear) {
 		dyeEndTime = -1000.0f;
@@ -4310,10 +4313,10 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 		frameData.FieldTile[0] = surface.fieldTileX;
 		frameData.FieldTile[1] = surface.fieldTileY;
 	}
-	frameData.SurfaceParams = { SnowDeformation::kBlanketCell, SnowDeformation::kCellSize, static_cast<float>(SnowDeformation::kTileTexels), static_cast<float>(SnowDeformation::kWindowTiles) };
+	frameData.SurfaceParams = float4{ SnowDeformation::kBlanketCell, SnowDeformation::kCellSize, static_cast<float>(SnowDeformation::kTileTexels), static_cast<float>(SnowDeformation::kWindowTiles) };
 	frameData.SurfaceMasks[0] = static_cast<uint32_t>(SnowDeformation::kBlanketTexels - 1);
 	frameData.SurfaceMasks[1] = SnowDeformation::kTexels - 1;
-	frameData.WadeCounts = { kWadePowder, kWadeClods };
+	frameData.WadeCounts = float2{ kWadePowder, kWadeClods };
 	frameData.FireflyParams.z = static_cast<float>(UploadSmokeOccluders(context));
 	frameConstants->Update(frameData);
 
@@ -4345,7 +4348,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 			REX::W32::AsReal(normalRoughness.SRV),
 			snowCover.loaded ? snowCover.views[6].get() : nullptr,
 			eventBuffer->srv.get(),
-			skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr,
+			nullptr,
 			surface.blanket,
 			surface.field
 		};
@@ -4357,7 +4360,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 		context->CSSetShaderResources(0, kCSResourceSlots, nullResources);
 	}
 
-	ID3D11ShaderResourceView* zenithOcclusion = skylighting.loaded && skylighting.texZenithOcclusion ? skylighting.texZenithOcclusion->srv.get() : nullptr;
+	ID3D11ShaderResourceView* zenithOcclusion = nullptr;
 	context->CSSetShaderResources(1, 1, &zenithOcclusion);
 	context->CSSetShader(simulateCS.get(), nullptr, 0);
 	context->Dispatch(kMaxBuffered / 64, 1, 1);

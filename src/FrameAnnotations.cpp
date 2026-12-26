@@ -1,6 +1,7 @@
 #include "FrameAnnotations.h"
+#include "Snapshot/EngineReads.h"
 
-#include "ShaderCache.h"
+#include "GpuEventTimers.h"
 #include "State.h"
 #include "Util.h"
 
@@ -30,14 +31,13 @@ namespace FrameAnnotations
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
-			if (globals::state->AnnotateDraws()) {
+			if (GeometryEventsEnabled()) {
 				uint32_t descriptor = 0;
-				if (globals::game::currentPixelShader && *globals::game::currentPixelShader) {
-					descriptor = (*globals::game::currentPixelShader)->id;
+				if (CS_ENGINE_READ(Shaders, CapturePoint, globals::game::currentPixelShader) && *CS_ENGINE_READ(Shaders, CapturePoint, globals::game::currentPixelShader)) {
+					descriptor = (*CS_ENGINE_READ(Shaders, CapturePoint, globals::game::currentPixelShader))->id;
 				}
-				const std::string diskPath = Util::WStringToString(globals::shaderCache->GetShaderDiskPath(SIE::ShaderClass::Pixel, *shader, descriptor));
-				const std::string passName = std::format("[{}:{:X}] ({:X}) <{}> {} -> {}", magic_enum::enum_name(ShaderType), descriptor, pass->passEnum,
-					pass->accumulationHint, pass->geometry->name.c_str(), diskPath);
+				const std::string passName = std::format("[{}:{:X}] ({:X}) <{}> {}", magic_enum::enum_name(ShaderType), descriptor, pass->passEnum,
+					pass->accumulationHint, pass->geometry->name.c_str());
 				globals::state->BeginPerfEvent(passName);
 			}
 
@@ -54,7 +54,7 @@ namespace FrameAnnotations
 		{
 			func(shader, pass, renderFlags);
 
-			if (globals::state->AnnotateDraws()) {
+			if (GeometryEventsEnabled()) {
 				globals::state->EndPerfEvent();
 			}
 		}
@@ -266,7 +266,7 @@ namespace FrameAnnotations
 
 	struct Main_RenderPlayerView
 	{
-		static void thunk(void* a1, bool a2, bool a3)
+		static void thunk(void* a1, std::uint32_t a2, bool a3)
 		{
 			globals::state->BeginPerfEvent("Player View");
 
@@ -340,10 +340,21 @@ namespace FrameAnnotations
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	namespace
+	{
+		bool hooksInstalled = false;
+	}
+
+	bool GeometryEventsEnabled()
+	{
+		return hooksInstalled && globals::state->AnnotateDraws() && !GpuEventTimers::Requested();
+	}
+
 	void OnPostPostLoad()
 	{
 		if (!globals::state->frameAnnotations)
 			return;
+		hooksInstalled = true;
 
 		stl::detour_thunk<Main_RenderShadowmasks>(REL::RelocationID(100422, 107140));
 
@@ -958,7 +969,7 @@ namespace FrameAnnotations
 		if (!globals::state->frameAnnotations)
 			return;
 
-		auto renderer = globals::game::renderer;
+		auto renderer = CS_ENGINE_READ(Renderer, Other, globals::game::renderer);
 
 		for (size_t renderTargetIndex = 0;
 			renderTargetIndex < RE::RENDER_TARGETS::kTOTAL; ++renderTargetIndex) {

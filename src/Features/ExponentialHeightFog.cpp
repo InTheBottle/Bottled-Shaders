@@ -1,22 +1,23 @@
 #include "ExponentialHeightFog.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameCamera.h"
+#include "Snapshot/Publication.h"
 
-#include "Deferred.h"
-#include "Features/CloudShadows.h"
+#include "Features/DrawcallLimitFix/Features/Shadows/Native/LightSet.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/ExponentialHeightFog/ORGExponentialHeightFog.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/PhysicalSky.h"
-#include "Features/Skylighting.h"
-#include "Features/TerrainShadows.h"
 #include "Features/ViewAtmosphere.h"
+#include "Features/ViewAtmosphere/ORGViewAtmosphere.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "State.h"
-#include "TerrainHeightMap.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Utils/GpuBlock.h"
 
 #include <numbers>
 
@@ -95,26 +96,13 @@ namespace
 	constexpr float kMinimumFogPower = 0.01f;
 	constexpr float kMinimumFogTransmittance = 0.0001f;
 	constexpr float kReferenceOpacityFraction = 0.5f;
-	constexpr float kMaximumWeatherHistoryChange = 0.1f;
 	constexpr float kAnalyticalExtinctionScale = 0.001f * std::numbers::ln2_v<float> * std::numbers::ln2_v<float>;
 	constexpr float4 kFallbackFogColor{ 0.85f, 0.88f, 0.92f, 1.0f };
 
 	constexpr float kMinDistanceHazeFadeDistance = 1.0f;
 	constexpr float kMaxDistanceHazeDistance = 200000.0f;
 
-	// Valley mist: peak extinction-scale density in a hollow, how deep a hollow must be for full mist, and how fast it follows the hour and weather.
-	constexpr float kValleyMistDensity = 0.6f;
-	constexpr float kValleyMistDepth = 1500.0f;
-	constexpr float kValleyMistResponseSeconds = 60.0f;
-	constexpr float kValleyMistRainHours = 3.0f;
 	constexpr float kMaxValleyMistThickness = 6000.0f;
-
-	std::vector<std::pair<const char*, const char*>> ValleyMistDefines(std::vector<std::pair<const char*, const char*>> a_defines)
-	{
-		if (globals::features::terrainShadows.loaded)
-			a_defines.emplace_back("VALLEY_MIST", "");
-		return a_defines;
-	}
 
 	constexpr float kMapHeightLimit = 60000.0f;
 	constexpr float kMapHazeFalloff = 0.15f;
@@ -144,7 +132,8 @@ namespace
 		return std::isfinite(a_value) ? std::clamp(a_value, a_min, a_max) : a_default;
 	}
 
-	void ClampFollowAndHazeSettings(ExponentialHeightFog::Settings& a_settings)
+	template <class T>
+	void ClampFollowAndHazeSettings(T& a_settings)
 	{
 		const ExponentialHeightFog::Settings defaults{};
 		a_settings.vanillaFogStrength = ClampFinite(a_settings.vanillaFogStrength, 0.0f, 4.0f, defaults.vanillaFogStrength);
@@ -195,8 +184,6 @@ namespace
 
 	float MapWeatherFogginess(const RE::Sky* a_sky)
 	{
-		if (!a_sky)
-			return 0.0f;
 		const float current = WeatherFogginess(a_sky->currentWeather);
 		if (!a_sky->lastWeather)
 			return current;
@@ -204,21 +191,16 @@ namespace
 		return std::lerp(WeatherFogginess(a_sky->lastWeather), current, pct);
 	}
 
-	float4 MapFogColor(const RE::Sky* a_sky)
+	float4 MapFogColor(const ExponentialHeightFog::Block& a_sky)
 	{
-		if (!a_sky)
-			return kFallbackFogColor;
-		const float4 fogFar = SanitizeColor(a_sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogFar)], kFallbackFogColor);
-		const float4 horizon = SanitizeColor(a_sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kHorizon)], kFallbackFogColor);
-		return float4{ std::lerp(fogFar.x, horizon.x, kMapHorizonColorBlend), std::lerp(fogFar.y, horizon.y, kMapHorizonColorBlend),
-			std::lerp(fogFar.z, horizon.z, kMapHorizonColorBlend), 1.0f };
+		return float4{ std::lerp(a_sky.fogFarColor.x, a_sky.horizonColor.x, kMapHorizonColorBlend), std::lerp(a_sky.fogFarColor.y, a_sky.horizonColor.y, kMapHorizonColorBlend),
+			std::lerp(a_sky.fogFarColor.z, a_sky.horizonColor.z, kMapHorizonColorBlend), 1.0f };
 	}
 
-	void ApplyMapFog(ExponentialHeightFog::Settings& a_data, ExponentialHeightFog::MapFogSettings a_map)
+	void ApplyMapFog(ExponentialHeightFog::GpuSettings& a_data, ExponentialHeightFog::MapFogSettings a_map, const ExponentialHeightFog::Block& a_sky)
 	{
 		ClampMapFogSettings(a_map);
-		const auto* sky = globals::game::sky;
-		const float weather = MapWeatherFogginess(sky) * a_map.weatherInfluence;
+		const float weather = a_sky.weatherFogginess * a_map.weatherInfluence;
 
 		a_data.useVanillaFogSettings = 0;
 		a_data.disableVanillaFog = 1;
@@ -242,7 +224,7 @@ namespace
 		a_data.distanceHazeStartDistance = kMapHorizonHazeStart;
 		a_data.distanceHazeFadeDistance = kMapHorizonHazeFade;
 
-		float4 color = MapFogColor(sky);
+		float4 color = MapFogColor(a_sky);
 		color.x *= a_map.brightness;
 		color.y *= a_map.brightness;
 		color.z *= a_map.brightness;
@@ -250,7 +232,7 @@ namespace
 		a_data.fogInscatteringColor = color;
 	}
 
-	void ApplyInteriorFog(ExponentialHeightFog::Settings& a_data)
+	void ApplyInteriorFog(ExponentialHeightFog::GpuSettings& a_data)
 	{
 		if (!Util::IsInterior())
 			return;
@@ -277,45 +259,6 @@ namespace
 		}
 	}
 
-	bool CanReuseFogHistory(const ExponentialHeightFog::Settings& current, const ExponentialHeightFog::Settings& previous)
-	{
-		using Settings = ExponentialHeightFog::Settings;
-		if (current.useVanillaFogSettings != previous.useVanillaFogSettings)
-			return false;
-		for (const auto field : {
-				 &Settings::vanillaFogStrength, &Settings::fogLightingInfluence,
-				 &Settings::fogDensity, &Settings::fogHeight, &Settings::fogHeightFalloff,
-				 &Settings::fogDensity2, &Settings::fogHeight2, &Settings::fogHeightFalloff2,
-				 &Settings::volumetricFogStartDistance,
-				 &Settings::volumetricFogNearFadeInDistance, &Settings::volumetricFogExtinctionScale }) {
-			const float value = current.*field;
-			const float previousValue = previous.*field;
-			if (std::abs(value - previousValue) > kMaximumWeatherHistoryChange * std::max(std::abs(value), std::abs(previousValue)))
-				return false;
-		}
-		if (current.useVanillaFogSettings) {
-			if (std::abs(current.vanillaFogDensity - previous.vanillaFogDensity) >
-				kMaximumWeatherHistoryChange * std::max(current.vanillaFogDensity, previous.vanillaFogDensity))
-				return false;
-			auto weatherHistoryMatches = [](float value, float previousValue) {
-				return std::abs(value - previousValue) <= kMaximumWeatherHistoryChange * std::max({ 1.0f, std::abs(value), std::abs(previousValue) });
-			};
-			for (const auto field : { &Settings::vanillaFogNear, &Settings::vanillaFogFar, &Settings::vanillaFogMaxOpacity, &Settings::vanillaFogPower }) {
-				if (!weatherHistoryMatches(current.*field, previous.*field))
-					return false;
-			}
-			for (const auto field : { &Settings::vanillaFogNearColor, &Settings::vanillaFogFarColor }) {
-				const auto& color = current.*field;
-				const auto& previousColor = previous.*field;
-				if (!weatherHistoryMatches(color.x, previousColor.x) ||
-					!weatherHistoryMatches(color.y, previousColor.y) ||
-					!weatherHistoryMatches(color.z, previousColor.z))
-					return false;
-			}
-		}
-		return true;
-	}
-
 	float Halton(uint32_t a_index, uint32_t a_base)
 	{
 		float result = 0.0f;
@@ -328,6 +271,42 @@ namespace
 		}
 		return result;
 	}
+}
+
+ExponentialHeightFog::ExponentialHeightFog()
+{
+	settings.enabled.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.enabled"));
+	settings.volumetricFogEnabled.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.volumetricFogEnabled"));
+	settings.useSkyIBL.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.useSkyIBL"));
+	settings.useDynamicCubemaps.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.useDynamicCubemaps"));
+	settings.fogDensity.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.fogDensity"));
+	settings.fogDensity2.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.fogDensity2"));
+	settings.useVanillaFogSettings.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.useVanillaFogSettings"));
+	settings.volumetricFogExtinctionScale.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.volumetricFogExtinctionScale"));
+}
+
+void ExponentialHeightFog::PostPostLoad()
+{
+	Snapshot::RegisterCapture(&ExponentialHeightFog::Capture);
+}
+
+void ExponentialHeightFog::Capture(Snapshot::Builder& a_builder)
+{
+	if (!globals::features::exponentialHeightFog.loaded)
+		return;
+	Block block{};
+	if (const auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky)) {
+		const bool unbounded = sky->fogNear == std::numeric_limits<float>::infinity() || sky->fogFar == std::numeric_limits<float>::infinity();
+		block.fogNear = std::max(std::isfinite(sky->fogNear) ? sky->fogNear : 0.0f, 0.0f);
+		block.fogFar = std::max(std::isfinite(sky->fogFar) ? sky->fogFar : block.fogNear + kMinimumFogRange, block.fogNear + kMinimumFogRange);
+		block.fogPower = std::max(std::isfinite(sky->fogPower) ? sky->fogPower : 1.0f, kMinimumFogPower);
+		block.fogClamp = unbounded ? 0.0f : std::clamp(std::isfinite(sky->fogClamp) ? sky->fogClamp : 0.0f, 0.0f, 1.0f - kMinimumFogTransmittance);
+		block.fogNearColor = SanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogNear)], kFallbackFogColor);
+		block.fogFarColor = SanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogFar)], kFallbackFogColor);
+		block.horizonColor = SanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kHorizon)], kFallbackFogColor);
+		block.weatherFogginess = MapWeatherFogginess(sky);
+	}
+	a_builder.Set(block);
 }
 
 void ExponentialHeightFog::RestoreDefaultSettings()
@@ -376,129 +355,107 @@ void ExponentialHeightFog::MigrateLegacySettings(json& o_json)
 	o_json.erase("disableInWorldMap");
 }
 
-ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
+namespace
 {
-	Settings data = settings;
+	using FogCpu = ExponentialHeightFog::Settings;
+	using FogGpu = ExponentialHeightFog::GpuSettings;
+
+	// Every GPU field comes from the setting of the same name.
+	using FogGpuBlock = CS::GpuBlock<FogGpu,
+		CS::GpuField<&FogCpu::enabled, &FogGpu::enabled>,
+		CS::GpuField<&FogCpu::useDynamicCubemaps, &FogGpu::useDynamicCubemaps>,
+		CS::GpuField<&FogCpu::startDistance, &FogGpu::startDistance>,
+		CS::GpuField<&FogCpu::fogHeight, &FogGpu::fogHeight>,
+		CS::GpuField<&FogCpu::fogHeightFalloff, &FogGpu::fogHeightFalloff>,
+		CS::GpuField<&FogCpu::fogDensity, &FogGpu::fogDensity>,
+		CS::GpuField<&FogCpu::fogHeight2, &FogGpu::fogHeight2>,
+		CS::GpuField<&FogCpu::fogHeightFalloff2, &FogGpu::fogHeightFalloff2>,
+		CS::GpuField<&FogCpu::fogDensity2, &FogGpu::fogDensity2>,
+		CS::GpuField<&FogCpu::directionalInscatteringMultiplier, &FogGpu::directionalInscatteringMultiplier>,
+		CS::GpuField<&FogCpu::directionalInscatteringAnisotropy, &FogGpu::directionalInscatteringAnisotropy>,
+		CS::GpuField<&FogCpu::useSkyIBL, &FogGpu::useSkyIBL>,
+		CS::GpuColour<&FogCpu::inscatteringTint, &FogGpu::inscatteringTint>,
+		CS::GpuField<&FogCpu::cubemapMipLevel, &FogGpu::cubemapMipLevel>,
+		CS::GpuField<&FogCpu::sunlightAttenuationAmount, &FogGpu::sunlightAttenuationAmount>,
+		CS::GpuField<&FogCpu::respectVanillaFogFade, &FogGpu::respectVanillaFogFade>,
+		CS::GpuField<&FogCpu::disableVanillaFog, &FogGpu::disableVanillaFog>,
+		CS::GpuColour<&FogCpu::fogInscatteringColor, &FogGpu::fogInscatteringColor>,
+		CS::GpuField<&FogCpu::originalFogColorAmount, &FogGpu::originalFogColorAmount>,
+		CS::GpuField<&FogCpu::volumetricFogEnabled, &FogGpu::volumetricFogEnabled>,
+		CS::GpuField<&FogCpu::volumetricFogStartDistance, &FogGpu::volumetricFogStartDistance>,
+		CS::GpuField<&FogCpu::volumetricFogNearFadeInDistance, &FogGpu::volumetricFogNearFadeInDistance>,
+		CS::GpuColour<&FogCpu::volumetricFogAlbedo, &FogGpu::volumetricFogAlbedo>,
+		CS::GpuColour<&FogCpu::volumetricFogEmissive, &FogGpu::volumetricFogEmissive>,
+		CS::GpuField<&FogCpu::volumetricDirectionalScatteringIntensity, &FogGpu::volumetricDirectionalScatteringIntensity>,
+		CS::GpuField<&FogCpu::volumetricSkyLightingIntensity, &FogGpu::volumetricSkyLightingIntensity>,
+		CS::GpuField<&FogCpu::volumetricFogScatteringDistribution, &FogGpu::volumetricFogScatteringDistribution>,
+		CS::GpuField<&FogCpu::volumetricFogExtinctionScale, &FogGpu::volumetricFogExtinctionScale>,
+		CS::GpuField<&FogCpu::volumetricLocalLightScatteringIntensity, &FogGpu::volumetricLocalLightScatteringIntensity>,
+		CS::GpuField<&FogCpu::volumetricFogNoiseScale, &FogGpu::volumetricFogNoiseScale>,
+		CS::GpuField<&FogCpu::volumetricFogNoiseThreshold, &FogGpu::volumetricFogNoiseThreshold>,
+		CS::GpuField<&FogCpu::volumetricFogNoiseVelocity, &FogGpu::volumetricFogNoiseVelocity>,
+		CS::GpuColour<&FogCpu::originalFogColorOverride, &FogGpu::originalFogColorOverride>,
+		CS::GpuField<&FogCpu::useVanillaFogSettings, &FogGpu::useVanillaFogSettings>,
+		CS::GpuField<&FogCpu::vanillaFogStrength, &FogGpu::vanillaFogStrength>,
+		CS::GpuField<&FogCpu::fogLightingInfluence, &FogGpu::fogLightingInfluence>,
+		CS::GpuField<&FogCpu::distanceHazeMaxOpacity, &FogGpu::distanceHazeMaxOpacity>,
+		CS::GpuField<&FogCpu::distanceHazeStartDistance, &FogGpu::distanceHazeStartDistance>,
+		CS::GpuField<&FogCpu::distanceHazeFadeDistance, &FogGpu::distanceHazeFadeDistance>,
+		CS::GpuField<&FogCpu::interiorFogStrength, &FogGpu::interiorFogStrength>,
+		CS::GpuField<&FogCpu::interiorFogBrightness, &FogGpu::interiorFogBrightness>,
+		CS::GpuField<&FogCpu::interiorFogTint, &FogGpu::interiorFogTint>>;
+}
+
+ExponentialHeightFog::GpuSettings ExponentialHeightFog::GetCommonBufferData() const
+{
+	GpuSettings data = FogGpuBlock::Fill(settings, [](float* a_colour) { globals::features::linearLighting.SRGBToWorking(a_colour); });
 	data.volumetricDirectionalScatteringIntensity *= globals::features::interiorSun.GetVolumetricIntensity();
 	ClampFollowAndHazeSettings(data);
-	auto& linearLighting = globals::features::linearLighting;
-	linearLighting.SRGBToWorking(&data.inscatteringTint.x);
-	linearLighting.SRGBToWorking(&data.fogInscatteringColor.x);
-	linearLighting.SRGBToWorking(&data.originalFogColorOverride.x);
-	linearLighting.SRGBToWorking(&data.volumetricFogAlbedo.x);
-	linearLighting.SRGBToWorking(&data.volumetricFogEmissive.x);
-	data.vanillaFogDensity = 0.0f;
+
+	const auto& orgFog = ORGExponentialHeightFog::Get();
+	if (orgFog.IsActive() && !orgFog.Readable() && !ORGViewAtmosphere::Get().SharedVolumeActive())
+		data.volumetricFogEnabled = 0;
 
 	if (IsSuppressed()) {
 		data.enabled = 0;
 		data.disableVanillaFog = 0;
 		return data;
 	}
+	const auto* captured = Snapshot::CurrentBlock<Block>();
+	const Block sky = captured ? *captured : Block{};
 	if (globals::state->isMapMenuOpen) {
-		ApplyMapFog(data, mapFog);
+		ApplyMapFog(data, mapFog, sky);
 		return data;
 	}
 	data.useVanillaFogSettings = FollowsVanillaFog();
 
-	const auto* sky = globals::game::sky;
-	const bool hasUnboundedFogRange = sky && (sky->fogNear == std::numeric_limits<float>::infinity() || sky->fogFar == std::numeric_limits<float>::infinity());
-	const float fogNear = sky ? std::max(std::isfinite(sky->fogNear) ? sky->fogNear : 0.0f, 0.0f) : 0.0f;
-	const float fogFar = sky ? std::max(std::isfinite(sky->fogFar) ? sky->fogFar : fogNear + kMinimumFogRange, fogNear + kMinimumFogRange) : Settings{}.vanillaFogFar;
-	const float fogPower = sky ? std::max(std::isfinite(sky->fogPower) ? sky->fogPower : 1.0f, kMinimumFogPower) : 1.0f;
-	const float fogClamp = sky && !hasUnboundedFogRange ? std::clamp(std::isfinite(sky->fogClamp) ? sky->fogClamp : 0.0f, 0.0f, 1.0f - kMinimumFogTransmittance) : 0.0f;
-
-	data.vanillaFogNear = fogNear;
-	data.vanillaFogFar = fogFar;
-	data.vanillaFogMaxOpacity = fogClamp;
-	data.vanillaFogPower = fogPower;
-	data.vanillaFogNearColor = kFallbackFogColor;
-	data.vanillaFogFarColor = kFallbackFogColor;
-	if (sky) {
-		data.vanillaFogFarColor = SanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogFar)], kFallbackFogColor);
-		data.vanillaFogNearColor = SanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogNear)], kFallbackFogColor);
-		const auto& tint = settings.originalFogColorOverride;
-		const float tintLuminance = 0.2126f * tint.x + 0.7152f * tint.y + 0.0722f * tint.z;
-		if (data.useVanillaFogSettings && !Util::IsInterior() && tint.w > 0.0f && tintLuminance > 0.0f) {
-			for (auto* target : { &data.vanillaFogNearColor, &data.vanillaFogFarColor }) {
-				const float scale = (0.2126f * target->x + 0.7152f * target->y + 0.0722f * target->z) / tintLuminance;
-				target->x = std::lerp(target->x, tint.x * scale, tint.w);
-				target->y = std::lerp(target->y, tint.y * scale, tint.w);
-				target->z = std::lerp(target->z, tint.z * scale, tint.w);
-			}
+	data.vanillaFogNear = sky.fogNear;
+	data.vanillaFogFar = sky.fogFar;
+	data.vanillaFogMaxOpacity = sky.fogClamp;
+	data.vanillaFogPower = sky.fogPower;
+	data.vanillaFogNearColor = sky.fogNearColor;
+	data.vanillaFogFarColor = sky.fogFarColor;
+	const auto& tint = settings.originalFogColorOverride;
+	const float tintLuminance = 0.2126f * tint.x + 0.7152f * tint.y + 0.0722f * tint.z;
+	if (data.useVanillaFogSettings && tint.w > 0.0f && tintLuminance > 0.0f) {
+		for (auto* target : { &data.vanillaFogNearColor, &data.vanillaFogFarColor }) {
+			const float scale = (0.2126f * target->x + 0.7152f * target->y + 0.0722f * target->z) / tintLuminance;
+			target->x = std::lerp(target->x, tint.x * scale, tint.w);
+			target->y = std::lerp(target->y, tint.y * scale, tint.w);
+			target->z = std::lerp(target->z, tint.z * scale, tint.w);
 		}
 	}
 	ApplyInteriorFog(data);
-	FillValleyMist(data);
 	if (!data.useVanillaFogSettings)
 		return data;
 
 	data.disableVanillaFog = 1;
-	data.startDistance = fogNear;
+	data.startDistance = sky.fogNear;
 	const float targetOpacity = data.vanillaFogMaxOpacity * kReferenceOpacityFraction;
-	const float normalizedReference = std::pow(targetOpacity, 1.0f / fogPower);
-	const float referenceDistance = std::max((fogFar - fogNear) * normalizedReference, kMinimumFogRange);
+	const float normalizedReference = std::pow(targetOpacity, 1.0f / sky.fogPower);
+	const float referenceDistance = std::max((sky.fogFar - sky.fogNear) * normalizedReference, kMinimumFogRange);
 	data.vanillaFogDensity = -std::log(std::max(1.0f - targetOpacity, kMinimumFogTransmittance)) / (referenceDistance * kAnalyticalExtinctionScale);
 	return data;
-}
-
-bool ExponentialHeightFog::IsValleyMistReady() const
-{
-	return valleyMist.enabled && globals::features::terrainShadows.loaded && globals::terrainHeightMap && globals::terrainHeightMap->IsReady() &&
-	       globals::terrainHeightMap->GetSRV() && !Util::IsInterior();
-}
-
-void ExponentialHeightFog::FillValleyMist(Settings& a_data) const
-{
-	a_data.valleyMistDensity = 0.0f;
-	if (valleyMistLevel <= 0.0f || !IsValleyMistReady())
-		return;
-	a_data.valleyMistDensity = kValleyMistDensity * valleyMistLevel;
-	a_data.valleyMistThickness = valleyMist.thickness;
-	a_data.valleyMistDepth = kValleyMistDepth;
-	a_data.valleyMistHeightRange = globals::terrainHeightMap->GetPosRange();
-}
-
-void ExponentialHeightFog::UpdateValleyMist()
-{
-	auto* sky = globals::game::sky;
-	auto* calendar = RE::Calendar::GetSingleton();
-	if (!settings.enabled || !settings.volumetricFogEnabled || !IsValleyMistReady() || !sky || !calendar || sky->mode.get() != RE::Sky::Mode::kFull) {
-		valleyMistLevel = 0.0f;
-		valleyMistRecentRain = 0.0f;
-		valleyMistLastHours = -1.0f;
-		valleyMistTarget = 0.0f;
-		return;
-	}
-
-	auto smoothstep = [](float a_edge0, float a_edge1, float a_value) {
-		const float t = std::clamp((a_value - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
-		return t * t * (3.0f - 2.0f * t);
-	};
-	using Flag = RE::TESWeather::WeatherDataFlag;
-	const bool raining = sky->currentWeather && sky->currentWeather->data.flags.any(Flag::kRainy);
-	const float rainNow = raining ? std::clamp(sky->currentWeatherPct, 0.0f, 1.0f) : 0.0f;
-
-	// Game time drives the drying, so a wait or fast travel jumps it; a clock jump of over a day starts dry.
-	const float hours = calendar->GetHoursPassed();
-	const float elapsed = valleyMistLastHours < 0.0f ? 0.0f : hours - valleyMistLastHours;
-	valleyMistLastHours = hours;
-	if (elapsed < 0.0f || elapsed > 24.0f)
-		valleyMistRecentRain = 0.0f;
-	valleyMistRecentRain = std::max(rainNow, valleyMistRecentRain * std::exp(-std::max(elapsed, 0.0f) / kValleyMistRainHours));
-
-	// Cold still air pools in hollows overnight and lingers past sunrise; wet ground after rain feeds it.
-	const float hour = calendar->GetHour();
-	const float dawn = smoothstep(3.0f, 5.0f, hour) * (1.0f - smoothstep(8.0f, 10.5f, hour));
-	const float night = 0.4f * std::max(smoothstep(21.0f, 24.0f, hour), 1.0f - smoothstep(0.0f, 3.0f, hour));
-	const float afterRain = valleyMist.afterRain * 0.6f * valleyMistRecentRain * (1.0f - rainNow);
-	const float calm = 1.0f - smoothstep(0.3f, 0.8f, std::clamp(sky->windSpeed, 0.0f, 1.0f));
-	const float target = valleyMist.amount * std::min(std::max(dawn, night) + afterRain, 1.5f) * calm;
-	valleyMistTarget = target;
-
-	const float deltaTime = std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, 0.1f);
-	valleyMistLevel += (target - valleyMistLevel) * (elapsed > 1.0f ? 1.0f : 1.0f - std::exp(-deltaTime / kValleyMistResponseSeconds));
-	if (valleyMistLevel < 1e-4f && target <= 0.0f)
-		valleyMistLevel = 0.0f;
 }
 
 bool ExponentialHeightFog::IsSuppressed() const
@@ -508,12 +465,12 @@ bool ExponentialHeightFog::IsSuppressed() const
 
 bool ExponentialHeightFog::FollowsVanillaFog() const
 {
-	return settings.useVanillaFogSettings && !Util::IsInterior();
+	return settings.useVanillaFogSettings.Adopted() && !Util::IsInterior();
 }
 
 void ExponentialHeightFog::DrawSettings()
 {
-	ImGui::Checkbox(T(TKEY("enable_exp_height_fog"), "Enable Exponential Height Fog"), (bool*)&settings.enabled);
+	Util::Checkbox(T(TKEY("enable_exp_height_fog"), "Enable Exponential Height Fog"), settings.enabled);
 	if (!ImGui::BeginTabBar("##ExponentialHeightFogTabs"))
 		return;
 
@@ -561,6 +518,8 @@ void ExponentialHeightFog::DrawMapFogSettings()
 	ImGui::SliderFloat(T(TKEY("map_fog_brightness"), "Fog Brightness"), &mapFog.brightness, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 
 	ImGui::SeparatorText(T(TKEY("map_weather_colour"), "Weather Colour"));
+	ImGui::TextWrapped("%s", T("feature.no_render_graph_port", "Not available in the Vulkan renderer yet. Your settings are kept."));
+	Util::DisableGuard noPort(true);
 	ImGui::SliderFloat(T(TKEY("map_weather_desaturation"), "Desaturation"), &mapFog.weatherDesaturation, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("map_weather_desaturation_tooltip"), "Drains colour from the map in overcast, rainy, snowy and foggy weather. Clear weather is untouched."));
@@ -574,7 +533,7 @@ void ExponentialHeightFog::DrawMapFogSettings()
 
 void ExponentialHeightFog::DrawHeightFogSettings()
 {
-	ImGui::Checkbox(T(TKEY("use_vanilla_fog_settings"), "Follow Vanilla Fog"), (bool*)&settings.useVanillaFogSettings);
+	Util::Checkbox(T(TKEY("use_vanilla_fog_settings"), "Follow Vanilla Fog"), settings.useVanillaFogSettings);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("use_vanilla_fog_settings_tooltip"), "Derives fog density, start distance, and colors from the active weather while keeping exponential height falloff. Weather Fog Strength scales density. Replaces vanilla distance fog. Exteriors only: interiors always use the manual height fog."));
 	}
@@ -599,7 +558,7 @@ void ExponentialHeightFog::DrawHeightFogSettings()
 
 	ImGui::SeparatorText(T(TKEY("density_height"), "Density and Height"));
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
-	ImGui::SliderFloat(T(TKEY("fog_density"), "Fog Density"), &settings.fogDensity, 0.0f, 1.0f, "%.3f");
+	Util::SliderFloat(T(TKEY("fog_density"), "Fog Density"), settings.fogDensity, 0.0f, 1.0f, "%.3f");
 	ImGui::SliderFloat(T(TKEY("start_distance"), "Start Distance"), &settings.startDistance, 0.0f, 100000.0f, "%.1f");
 	ImGui::EndDisabled();
 	ImGui::SliderFloat(T(TKEY("fog_height"), "Fog Height"), &settings.fogHeight, -22000.0f, 22000.0f, "%.1f");
@@ -616,12 +575,12 @@ void ExponentialHeightFog::DrawHeightFogSettings()
 		secondLayerTip();
 		ImGui::SliderFloat(T(TKEY("fog_height_falloff_2"), "Fog Height Falloff 2"), &settings.fogHeightFalloff2, 0.001f, 2.0f, "%.3f");
 		secondLayerTip();
-		ImGui::SliderFloat(T(TKEY("fog_density_2"), "Fog Density 2"), &settings.fogDensity2, 0.0f, 1.0f, "%.3f");
+		Util::SliderFloat(T(TKEY("fog_density_2"), "Fog Density 2"), settings.fogDensity2, 0.0f, 1.0f, "%.3f");
 		secondLayerTip();
 		ImGui::TreePop();
 	}
 	ImGui::BeginDisabled(settings.useVanillaFogSettings == 0 && settings.volumetricFogEnabled == 0);
-	ImGui::SliderFloat(T(TKEY("volumetric_extinction_scale"), "Extinction Scale"), &settings.volumetricFogExtinctionScale, 0.0f, 10.0f, "%.2f");
+	Util::SliderFloat(T(TKEY("volumetric_extinction_scale"), "Extinction Scale"), settings.volumetricFogExtinctionScale, 0.0f, 10.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("volumetric_extinction_scale_tooltip"), "Scales fog density when following vanilla fog, including when volumetric fog is off. In manual mode, affects only volumetric fog."));
 	}
@@ -667,13 +626,13 @@ void ExponentialHeightFog::DrawHeightFogSettings()
 	ImGui::SeparatorText(T(TKEY("inscattering_cubemap"), "Inscattering Cubemap"));
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
 	ImGui::BeginDisabled(!globals::features::ibl.loaded);
-	ImGui::Checkbox(T(TKEY("use_sky_ibl"), "Use Sky IBL for Exterior Inscattering"), (bool*)&settings.useSkyIBL);
+	Util::Checkbox(T(TKEY("use_sky_ibl"), "Use Sky IBL for Exterior Inscattering"), settings.useSkyIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("use_sky_ibl_tooltip"), "Adds the sky IBL color to the fog inscattering in exteriors. Requires the Image Based Lighting feature."));
 	}
 	ImGui::EndDisabled();
 	ImGui::BeginDisabled(!globals::features::dynamicCubemaps.loaded);
-	ImGui::Checkbox(T(TKEY("use_dynamic_cubemaps"), "Use Dynamic Cubemaps for Interior Inscattering"), (bool*)&settings.useDynamicCubemaps);
+	Util::Checkbox(T(TKEY("use_dynamic_cubemaps"), "Use Dynamic Cubemaps for Interior Inscattering"), settings.useDynamicCubemaps);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("use_dynamic_cubemaps_tooltip"), "Adds the dynamic environment cubemap color to the fog inscattering in interiors."));
 	}
@@ -705,7 +664,7 @@ void ExponentialHeightFog::DrawHeightFogSettings()
 
 void ExponentialHeightFog::DrawVolumetricSettings()
 {
-	ImGui::Checkbox(T(TKEY("enable_volumetric_fog"), "Enable Volumetric Fog"), (bool*)&settings.volumetricFogEnabled);
+	Util::Checkbox(T(TKEY("enable_volumetric_fog"), "Enable Volumetric Fog"), settings.volumetricFogEnabled);
 	ImGui::BeginDisabled(settings.volumetricFogEnabled == 0);
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
 	ImGui::SliderFloat(T(TKEY("volumetric_start_distance"), "Volumetric Start Distance"), &settings.volumetricFogStartDistance, 0.0f, 20000.0f, "%.0f");
@@ -750,6 +709,8 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 void ExponentialHeightFog::DrawValleyMistSettings()
 {
 	ImGui::SeparatorText(T(TKEY("valley_mist"), "Valley Mist"));
+	ImGui::TextWrapped("%s", T("feature.no_render_graph_port", "Not available in the Vulkan renderer yet. Your settings are kept."));
+	Util::DisableGuard noPort(true);
 	ImGui::Checkbox(T(TKEY("valley_mist_enabled"), "Enable Valley Mist"), &valleyMist.enabled);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("valley_mist_enabled_tooltip"), "Mist pools in valleys, hollows and over lakes overnight and at dawn, and after rain, thinning as the day warms or the wind rises. Follows the land from Terrain Shadows' heightmap."));
@@ -761,94 +722,42 @@ void ExponentialHeightFog::DrawValleyMistSettings()
 	ImGui::SliderFloat(T(TKEY("valley_mist_after_rain"), "Mist After Rain"), &valleyMist.afterRain, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("valley_mist_after_rain_tooltip"), "Extra mist rising from wet ground in the hours after rain stops."));
-	if (!IsValleyMistReady() && valleyMist.enabled)
-		ImGui::TextWrapped("%s", T(TKEY("valley_mist_needs_heightmap"), "Valley mist needs Terrain Shadows and a heightmap for this worldspace."));
-	ImGui::Text("%s: %.2f / %.2f", T(TKEY("valley_mist_level"), "Mist now / building toward"), valleyMistLevel, valleyMistTarget);
 }
 
-void ExponentialHeightFog::SetupResources()
+D3D11_SAMPLER_DESC ExponentialHeightFog::SamplerDesc(bool a_comparison)
 {
 	D3D11_SAMPLER_DESC samplerDesc = {};
-	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	samplerDesc.Filter = a_comparison ? D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 	samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
 	samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
 	samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 	samplerDesc.MaxAnisotropy = 1;
 	samplerDesc.MinLOD = 0;
 	samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-	Util::SetResourceName(linearSampler.get(), "ExponentialHeightFog::LinearSampler");
-
-	samplerDesc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
-	samplerDesc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
-	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, shadowSampler.put()));
-	Util::SetResourceName(shadowSampler.get(), "ExponentialHeightFog::ShadowSampler");
-
-	volumetricFogCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<VolumetricFogCB>(), "ExponentialHeightFog::VolumetricFogCB");
-	mapGradeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<MapGradeCB>(), "ExponentialHeightFog::MapGradeCB");
+	if (a_comparison)
+		samplerDesc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+	return samplerDesc;
 }
 
-void ExponentialHeightFog::ClearShaderCache()
+void ExponentialHeightFog::SetupResources()
 {
-	if (mapGradeCS) {
-		mapGradeCS->Release();
-		mapGradeCS = nullptr;
-	}
-	if (materialSetupCS) {
-		materialSetupCS->Release();
-		materialSetupCS = nullptr;
-	}
-	if (farMaterialSetupCS) {
-		farMaterialSetupCS->Release();
-		farMaterialSetupCS = nullptr;
-	}
-	if (conservativeDepthCS) {
-		conservativeDepthCS->Release();
-		conservativeDepthCS = nullptr;
-	}
-	if (farConservativeDepthCS) {
-		farConservativeDepthCS->Release();
-		farConservativeDepthCS = nullptr;
-	}
-	if (conservativeDepthGroupCS) {
-		conservativeDepthGroupCS->Release();
-		conservativeDepthGroupCS = nullptr;
-	}
-	if (farConservativeDepthGroupCS) {
-		farConservativeDepthGroupCS->Release();
-		farConservativeDepthGroupCS = nullptr;
-	}
-	if (lightScatteringCS) {
-		lightScatteringCS->Release();
-		lightScatteringCS = nullptr;
-	}
-	if (farLightScatteringCS) {
-		farLightScatteringCS->Release();
-		farLightScatteringCS = nullptr;
-	}
-	if (integrationCS) {
-		integrationCS->Release();
-		integrationCS = nullptr;
-	}
-	if (farIntegrationCS) {
-		farIntegrationCS->Release();
-		farIntegrationCS = nullptr;
-	}
-	if (fogIBLColorCS) {
-		fogIBLColorCS->Release();
-		fogIBLColorCS = nullptr;
-	}
+	ORGExponentialHeightFog::Get().Setup();
 }
 
-void ExponentialHeightFog::EnsureVolumetricResources()
+bool ExponentialHeightFog::VolumesOn(uint32_t a_enabled, uint32_t a_volumetricFogEnabled, float a_extinctionScale, float a_fogDensity, float a_fogDensity2,
+	uint32_t a_useVanillaFogSettings)
 {
-	const auto& quality = globals::features::viewAtmosphere.settings;
-	uint32_t pixelSize = std::clamp(quality.nearPixelSize, 4u, 64u);
-	const uint32_t gridZ = std::clamp(quality.nearSlices, 16u, 160u);
-	uint32_t farPixelSize = std::clamp(quality.middlePixelSize, 4u, 64u);
-	const uint32_t farGridZ = std::clamp(quality.middleSlices, 16u, 160u);
-	float2 screenSz{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
-	auto renderSize = Util::ConvertToDynamic(screenSz);
+	return a_enabled && a_volumetricFogEnabled && a_extinctionScale > 0.0f && (a_fogDensity > 0.0f || a_fogDensity2 > 0.0f || a_useVanillaFogSettings);
+}
+
+ExponentialHeightFog::GridSizes ExponentialHeightFog::GridSizesFor(float2 a_size, uint32_t a_nearPixelSize, uint32_t a_nearSlices, uint32_t a_middlePixelSize,
+	uint32_t a_middleSlices)
+{
+	uint32_t pixelSize = std::clamp(a_nearPixelSize, 4u, 64u);
+	const uint32_t gridZ = std::clamp(a_nearSlices, 16u, 160u);
+	uint32_t farPixelSize = std::clamp(a_middlePixelSize, 4u, 64u);
+	const uint32_t farGridZ = std::clamp(a_middleSlices, 16u, 160u);
+	const float2 renderSize = a_size;
 
 	auto getGridSize = [&renderSize](uint32_t a_pixelSize, uint32_t a_gridZ) {
 		return DirectX::XMUINT4{
@@ -876,480 +785,113 @@ void ExponentialHeightFog::EnsureVolumetricResources()
 		farGridSize = getGridSize(farPixelSize, farGridZ);
 	}
 
-	if (vBufferA &&
-		currentGridSize.x == gridSize.x && currentGridSize.y == gridSize.y && currentGridSize.z == gridSize.z &&
-		currentFarGridSize.x == farGridSize.x && currentFarGridSize.y == farGridSize.y && currentFarGridSize.z == farGridSize.z)
-		return;
-
-	currentGridSize = gridSize;
-	currentFarGridSize = farGridSize;
-
-	auto make3D = [this](const DirectX::XMUINT4& a_size, const char* a_name, DXGI_FORMAT a_format = DXGI_FORMAT_R16G16B16A16_FLOAT) {
-		D3D11_TEXTURE3D_DESC texDesc{};
-		texDesc.Width = a_size.x;
-		texDesc.Height = a_size.y;
-		texDesc.Depth = a_size.z;
-		texDesc.MipLevels = 1;
-		texDesc.Format = a_format;
-		texDesc.Usage = D3D11_USAGE_DEFAULT;
-		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = texDesc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
-		srvDesc.Texture3D.MipLevels = 1;
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = texDesc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
-		uavDesc.Texture3D.MipSlice = 0;
-		uavDesc.Texture3D.FirstWSlice = 0;
-		uavDesc.Texture3D.WSize = a_size.z;
-
-		auto tex = std::make_unique<Texture3D>(texDesc, a_name);
-		tex->CreateSRV(srvDesc);
-		tex->CreateUAV(uavDesc);
-		return tex;
-	};
-
-	auto make2D = [this](const DirectX::XMUINT4& a_size, const char* a_name) {
-		D3D11_TEXTURE2D_DESC texDesc{};
-		texDesc.Width = a_size.x;
-		texDesc.Height = a_size.y;
-		texDesc.MipLevels = 1;
-		texDesc.ArraySize = 1;
-		texDesc.Format = DXGI_FORMAT_R32_FLOAT;
-		texDesc.SampleDesc.Count = 1;
-		texDesc.Usage = D3D11_USAGE_DEFAULT;
-		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = texDesc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = texDesc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-
-		auto tex = std::make_unique<Texture2D>(texDesc, a_name);
-		tex->CreateSRV(srvDesc);
-		tex->CreateUAV(uavDesc);
-		return tex;
-	};
-
-	vBufferA = make3D(gridSize, "ExponentialHeightFog::VBufferA");
-	conservativeDepth = make2D(gridSize, "ExponentialHeightFog::ConservativeDepth");
-	lightScattering = make3D(gridSize, "ExponentialHeightFog::LightScattering", DXGI_FORMAT_R32G32B32A32_FLOAT);
-	integratedLightScattering = make3D(gridSize, "ExponentialHeightFog::IntegratedLightScattering");
-
-	conservativeDepthHistory = make2D(gridSize, "ExponentialHeightFog::ConservativeDepthHistory");
-	lightScatteringHistory = make3D(gridSize, "ExponentialHeightFog::LightScatteringHistory", DXGI_FORMAT_R32G32B32A32_FLOAT);
-
-	vBufferAFar = make3D(farGridSize, "ExponentialHeightFog::VBufferAFar");
-	conservativeDepthFar = make2D(farGridSize, "ExponentialHeightFog::ConservativeDepthFar");
-	lightScatteringFar = make3D(farGridSize, "ExponentialHeightFog::LightScatteringFar", DXGI_FORMAT_R32G32B32A32_FLOAT);
-	integratedLightScatteringFar = make3D(farGridSize, "ExponentialHeightFog::IntegratedLightScatteringFar");
-
-	conservativeDepthFarHistory = make2D(farGridSize, "ExponentialHeightFog::ConservativeDepthFarHistory");
-	lightScatteringFarHistory = make3D(farGridSize, "ExponentialHeightFog::LightScatteringFarHistory", DXGI_FORMAT_R32G32B32A32_FLOAT);
-
-	hasLightScatteringHistory = false;
-	hasConservativeDepthHistory = false;
-	hasLightScatteringFarHistory = false;
-	hasConservativeDepthFarHistory = false;
-	lastPrepassFrame = UINT32_MAX;
+	GridSizes sizes;
+	sizes.nearSize = gridSize;
+	sizes.farSize = farGridSize;
+	// From 8-pixel cells up, one thread group per cell reduces the cell's depth footprint in parallel.
+	sizes.nearGroupReduce = std::clamp(a_nearPixelSize, 4u, 64u) >= 8;
+	sizes.farGroupReduce = sizes.nearGroupReduce || std::clamp(a_middlePixelSize, 4u, 64u) >= 8;
+	return sizes;
 }
 
-void ExponentialHeightFog::ReleaseVolumetricResources()
+ID3D11ShaderResourceView* ExponentialHeightFog::BuildEngineLocalShadowData(EngineLocalShadows& a_shadows) const
 {
-	vBufferA.reset();
-	vBufferAFar.reset();
-	conservativeDepth.reset();
-	conservativeDepthHistory.reset();
-	conservativeDepthFar.reset();
-	conservativeDepthFarHistory.reset();
-	lightScattering.reset();
-	lightScatteringHistory.reset();
-	lightScatteringFar.reset();
-	lightScatteringFarHistory.reset();
-	integratedLightScattering.reset();
-	integratedLightScatteringFar.reset();
-	currentGridSize = {};
-	currentFarGridSize = {};
-	hasLightScatteringHistory = false;
-	hasConservativeDepthHistory = false;
-	hasLightScatteringFarHistory = false;
-	hasConservativeDepthFarHistory = false;
-	lastPrepassFrame = UINT32_MAX;
-	ID3D11ShaderResourceView* nullSRV = nullptr;
-	globals::d3d::context->PSSetShaderResources(19, 1, &nullSRV);
-	globals::d3d::context->PSSetShaderResources(22, 1, &nullSRV);
-}
+	auto* renderer = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer);
+	if (!renderer)
+		return nullptr;
+	auto& depthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
+	if (!depthStencil.texture || !depthStencil.depthSRV)
+		return nullptr;
+	// The render side: the casters gave every light's maps back on the game side (the light set's capture). No light holds a slice, so no entry is written, and no light is read.
+	if (DCLF::Features::Shadows::Native::RenderSet() && !Snapshot::EngineReads::InCapture())
+		return REX::W32::AsReal(depthStencil.depthSRV);
+	auto* smState = CS_ENGINE_READ(ShaderManagerState, RecordTime, globals::game::smState);
+	if (!smState || !smState->shadowSceneNode[0])
+		return nullptr;
+	auto* shadowSceneNode = smState->shadowSceneNode[0];
 
-void ExponentialHeightFog::BindIntegratedLightScattering()
-{
-	ID3D11ShaderResourceView* srv = integratedLightScattering ? integratedLightScattering->srv.get() : nullptr;
-	globals::d3d::context->PSSetShaderResources(19, 1, &srv);
-	ID3D11ShaderResourceView* farSrv = integratedLightScatteringFar ? integratedLightScatteringFar->srv.get() : nullptr;
-	globals::d3d::context->PSSetShaderResources(22, 1, &farSrv);
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetMaterialSetupCS()
-{
-	if (!materialSetupCS)
-		materialSetupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", ValleyMistDefines({}), "cs_5_0"));
-	return materialSetupCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetConservativeDepthCS(bool a_groupReduce)
-{
-	if (a_groupReduce) {
-		if (!conservativeDepthGroupCS)
-			conservativeDepthGroupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", { { "GROUP_REDUCE", "" } }, "cs_5_0"));
-		return conservativeDepthGroupCS;
-	}
-	if (!conservativeDepthCS)
-		conservativeDepthCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", {}, "cs_5_0"));
-	return conservativeDepthCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetLightScatteringCS()
-{
-	if (!lightScatteringCS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::lightLimitFix.loaded) {
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-		}
-		if (globals::features::terrainShadows.loaded) {
-			defines.emplace_back("TERRAIN_SHADOWS", "");
-		}
-		if (globals::features::cloudShadows.loaded) {
-			defines.emplace_back("CLOUD_SHADOWS", "");
-		}
-		if (globals::features::physicalSky.loaded) {
-			defines.emplace_back("PHYSICAL_SKY", "");
-		}
-		lightScatteringCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", defines, "cs_5_0"));
-	}
-	return lightScatteringCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarLightScatteringCS()
-{
-	if (!farLightScatteringCS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-		if (globals::features::lightLimitFix.loaded) {
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-		}
-		if (globals::features::terrainShadows.loaded) {
-			defines.emplace_back("TERRAIN_SHADOWS", "");
-		}
-		if (globals::features::cloudShadows.loaded) {
-			defines.emplace_back("CLOUD_SHADOWS", "");
-		}
-		if (globals::features::physicalSky.loaded) {
-			defines.emplace_back("PHYSICAL_SKY", "");
-		}
-		farLightScatteringCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", defines, "cs_5_0"));
-	}
-	return farLightScatteringCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarMaterialSetupCS()
-{
-	if (!farMaterialSetupCS)
-		farMaterialSetupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", ValleyMistDefines({ { "VOLUMETRIC_FOG_FAR_GRID", "" } }), "cs_5_0"));
-	return farMaterialSetupCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarConservativeDepthCS(bool a_groupReduce)
-{
-	if (a_groupReduce) {
-		if (!farConservativeDepthGroupCS)
-			farConservativeDepthGroupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", { { "VOLUMETRIC_FOG_FAR_GRID", "" }, { "GROUP_REDUCE", "" } }, "cs_5_0"));
-		return farConservativeDepthGroupCS;
-	}
-	if (!farConservativeDepthCS)
-		farConservativeDepthCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", { { "VOLUMETRIC_FOG_FAR_GRID", "" } }, "cs_5_0"));
-	return farConservativeDepthCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetIntegrationCS()
-{
-	if (!integrationCS)
-		integrationCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", {}, "cs_5_0"));
-	return integrationCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarIntegrationCS()
-{
-	if (!farIntegrationCS)
-		farIntegrationCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", { { "VOLUMETRIC_FOG_FAR_GRID", "" } }, "cs_5_0"));
-	return farIntegrationCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFogIBLColorCS()
-{
-	if (!fogIBLColorCS)
-		fogIBLColorCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\FogIBLColorCS.hlsl", {}, "cs_5_0"));
-	return fogIBLColorCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetMapGradeCS()
-{
-	if (!mapGradeCS)
-		mapGradeCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\MapWeatherGradeCS.hlsl", {}, "cs_5_0"));
-	return mapGradeCS;
-}
-
-void ExponentialHeightFog::GradeMapWeather(RE::RENDER_TARGET a_target)
-{
-	auto* state = globals::state;
-	if (!loaded || !settings.enabled || !mapFog.enabled || !state || !state->isMapMenuOpen || state->IsFlatWorldMapOpen() || !mapGradeCB || lastMapGradeFrame == state->frameCount)
-		return;
-
-	auto map = mapFog;
-	ClampMapFogSettings(map);
-	const auto* sky = globals::game::sky;
-	const float weather = MapWeatherFogginess(sky) * map.weatherInfluence;
-	const float saturation = std::max(1.0f - map.weatherDesaturation * weather, 0.0f);
-	const float tintAmount = std::clamp(map.weatherTint * weather, 0.0f, 1.0f);
-	const float brightness = std::max(1.0f - map.weatherDarkening * weather, 0.0f);
-	if (saturation > 0.999f && tintAmount < 0.001f && brightness > 0.999f)
-		return;
-
-	auto& target = globals::game::renderer->GetRuntimeData().renderTargets[a_target];
-	if (!target.texture || !target.UAV)
-		return;
-	auto* shader = GetMapGradeCS();
-	if (!shader)
-		return;
-
-	D3D11_TEXTURE2D_DESC desc{};
-	REX::W32::AsReal(target.texture)->GetDesc(&desc);
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	REX::W32::AsReal(target.UAV)->GetDesc(&uavDesc);
-	if (desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || uavDesc.ViewDimension != D3D11_UAV_DIMENSION_TEXTURE2D || uavDesc.Texture2D.MipSlice != 0)
-		return;
-
-	D3D11_TEXTURE2D_DESC copyDesc{};
-	if (mapGradeCopy)
-		mapGradeCopy->resource->GetDesc(&copyDesc);
-	if (!mapGradeCopy || copyDesc.Width != desc.Width || copyDesc.Height != desc.Height || copyDesc.Format != desc.Format || copyDesc.MipLevels != desc.MipLevels) {
-		copyDesc = desc;
-		copyDesc.Usage = D3D11_USAGE_DEFAULT;
-		copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		copyDesc.CPUAccessFlags = 0;
-		copyDesc.MiscFlags = 0;
-		mapGradeCopy = std::make_unique<Texture2D>(copyDesc, "ExponentialHeightFog::MapGradeSceneCopy");
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = uavDesc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-		mapGradeCopy->CreateSRV(srvDesc);
-	}
-	lastMapGradeFrame = state->frameCount;
-
-	float4 tint = MapFogColor(sky);
-	globals::features::linearLighting.SRGBToWorking(&tint.x);
-	tint.w = tintAmount;
-	mapGradeCB->Update(MapGradeCB{ tint, { saturation, brightness, static_cast<float>(desc.Width), static_cast<float>(desc.Height) } });
-
-	auto* context = globals::d3d::context;
-	state->BeginPerfEvent("ExponentialHeightFog::MapWeatherGrade");
-	context->CopyResource(mapGradeCopy->resource.get(), REX::W32::AsReal(target.texture));
-
-	ID3D11ShaderResourceView* srv = mapGradeCopy->srv.get();
-	ID3D11UnorderedAccessView* uav = REX::W32::AsReal(target.UAV);
-	ID3D11Buffer* cb = mapGradeCB->CB();
-	context->CSSetShaderResources(0, 1, &srv);
-	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-	context->CSSetConstantBuffers(0, 1, &cb);
-	context->CSSetShader(shader, nullptr, 0);
-	context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
-
-	ID3D11ShaderResourceView* nullSRV = nullptr;
-	ID3D11UnorderedAccessView* nullUAV = nullptr;
-	ID3D11Buffer* nullCB = nullptr;
-	context->CSSetShaderResources(0, 1, &nullSRV);
-	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
-	context->CSSetConstantBuffers(0, 1, &nullCB);
-	context->CSSetShader(nullptr, nullptr, 0);
-	state->EndPerfEvent();
-}
-
-void ExponentialHeightFog::UpdateFogIBLColor()
-{
-	auto* shader = GetFogIBLColorCS();
-	if (!shader)
-		return;
-
-	auto context = globals::d3d::context;
-	if (!fogIBLColor) {
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = 1;
-		desc.Height = 1;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		fogIBLColor = std::make_unique<Texture2D>(desc, "ExponentialHeightFog::FogIBLColor");
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = desc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-		fogIBLColor->CreateSRV(srvDesc);
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = desc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-		fogIBLColor->CreateUAV(uavDesc);
+	D3D11_TEXTURE2D_DESC textureDesc{};
+	REX::W32::AsReal(depthStencil.texture)->GetDesc(&textureDesc);
+	D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+	REX::W32::AsReal(depthStencil.depthSRV)->GetDesc(&viewDesc);
+	if (viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DARRAY || textureDesc.Width != textureDesc.Height)
+		return nullptr;
+	const uint32_t firstSlice = viewDesc.Texture2DArray.FirstArraySlice;
+	const uint32_t sliceCount = std::min(textureDesc.ArraySize, LightLimitFix::ENGINE_SHADOW_MAP_SLICES);
+	const float texel = 1.0f / static_cast<float>(std::max(textureDesc.Width >> viewDesc.Texture2DArray.MostDetailedMip, 1u));
+	std::array<RE::BSShadowLight*, LightLimitFix::SHADOW_MASK_CHANNEL_COUNT> shadowLights{};
+	std::array<uint32_t, LightLimitFix::SHADOW_MASK_CHANNEL_COUNT> maskClaims{};
+	std::array<uint32_t, LightLimitFix::ENGINE_SHADOW_MAP_SLICES> sliceClaims{};
+	const auto& runtimeData = shadowSceneNode->GetRuntimeData();
+	for (const auto& entry : runtimeData.activeShadowLights) {
+		auto* light = entry.get();
+		if (!light || light == runtimeData.sunShadowDirLight || !light->light || !LightLimitFix::IsShadowMapRendered(shadowSceneNode, light))
+			continue;
+		const auto& lightData = light->GetRuntimeData();
+		if (lightData.shadowmapDescriptors.empty())
+			continue;
+		const auto& descriptor = lightData.shadowmapDescriptors[0];
+		const uint32_t slice = descriptor.shadowmapIndex;
+		if (descriptor.renderTarget != RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS || slice >= sliceCount ||
+			slice < firstSlice || slice - firstSlice >= viewDesc.Texture2DArray.ArraySize)
+			continue;
+		shadowLights[lightData.maskIndex] = light;
+		maskClaims[lightData.maskIndex]++;
+		sliceClaims[slice]++;
 	}
 
-	ID3D11ShaderResourceView* nullView = nullptr;
-	context->PSSetShaderResources(21, 1, &nullView);
-
-	ID3D11ShaderResourceView* iblViews[2]{};
-	context->PSGetShaderResources(76, 2, iblViews);
-	context->CSSetShaderResources(76, 2, iblViews);
-	for (auto* view : iblViews) {
-		if (view)
-			view->Release();
+	auto& shadows = a_shadows;
+	const auto& eye = Snapshot::FrameCamera::Main().GetCameraPosAdjust();
+	for (uint32_t i = 0; i < shadows.size(); i++) {
+		auto* light = shadowLights[i];
+		if (!light || maskClaims[i] != 1)
+			continue;
+		const auto& lightData = light->GetRuntimeData();
+		const auto& descriptor = lightData.shadowmapDescriptors[0];
+		if (sliceClaims[descriptor.shadowmapIndex] != 1)
+			continue;
+		uint32_t type = LightLimitFix::LOCAL_SHADOW_TYPE_SPOT;
+		float falloff = LightLimitFix::LOCAL_SHADOW_DEFAULT_SPOT_FALLOFF;
+		if (light->GetIsParabolicLight()) {
+			type = light->shadowMapCount == 2 ? LightLimitFix::LOCAL_SHADOW_TYPE_OMNI : LightLimitFix::LOCAL_SHADOW_TYPE_HEMISPHERE;
+		} else if (light->GetIsFrustumLight()) {
+			const float spotFalloff = static_cast<RE::BSShadowFrustumLight*>(light)->GetShadowFrustumLightRuntimeData().falloff;
+			if (std::isfinite(spotFalloff) && spotFalloff > 0.0f)
+				falloff = spotFalloff;
+		} else {
+			continue;
+		}
+		auto& data = shadows[i];
+		static_assert(sizeof(data.ShadowProj) == sizeof(descriptor.lightTransform));
+		std::memcpy(&data.ShadowProj, &descriptor.lightTransform, sizeof(data.ShadowProj));
+		for (int column = 0; column < 4; column++)
+			data.ShadowProj.m[3][column] = static_cast<float>(static_cast<double>(eye.x) * data.ShadowProj.m[0][column] + static_cast<double>(eye.y) * data.ShadowProj.m[1][column] + static_cast<double>(eye.z) * data.ShadowProj.m[2][column] + static_cast<double>(data.ShadowProj.m[3][column]));
+		data.Params = float4{ static_cast<float>(type), light->light->GetLightRuntimeData().radius.x, lightData.shadowBiasScale * LightLimitFix::LOCAL_SHADOW_DEPTH_BIAS, 1.0f };
+		data.Params2 = float4{ falloff, 0.0f, static_cast<float>(descriptor.shadowmapIndex - firstSlice), texel };
+		data.Origin = float4{ eye.x, eye.y, eye.z, 0.0f };
 	}
-
-	ID3D11Buffer* sharedBuffers[2]{ globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	context->CSSetConstantBuffers(5, 2, sharedBuffers);
-	ID3D11Buffer* frameBuffers[1]{ *globals::game::perFrame.get() };
-	context->CSSetConstantBuffers(12, 1, frameBuffers);
-
-	ID3D11UnorderedAccessView* uav = fogIBLColor->uav.get();
-	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-	context->CSSetShader(shader, nullptr, 0);
-	context->Dispatch(1, 1, 1);
-
-	ID3D11UnorderedAccessView* nullUAV = nullptr;
-	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
-	ID3D11ShaderResourceView* nullViews[2]{};
-	context->CSSetShaderResources(76, 2, nullViews);
-	context->CSSetShader(nullptr, nullptr, 0);
-
-	ID3D11ShaderResourceView* view = fogIBLColor->srv.get();
-	context->PSSetShaderResources(21, 1, &view);
+	return REX::W32::AsReal(depthStencil.depthSRV);
 }
 
-void ExponentialHeightFog::Prepass()
+ExponentialHeightFog::VolumetricFogCB ExponentialHeightFog::BuildConstants(const ConstantInputs& a_inputs, bool& a_farGridEnabled) const
 {
-	UpdateValleyMist();
-	if (mapGradeCopy && !globals::state->isMapMenuOpen)
-		mapGradeCopy.reset();
-	if (settings.enabled && !FollowsVanillaFog() && settings.originalFogColorAmount > 0.0f && globals::features::ibl.loaded && !globals::state->isMapMenuOpen)
-		UpdateFogIBLColor();
-
 	const auto& quality = globals::features::viewAtmosphere.settings;
-	if (globals::features::viewAtmosphere.IsPrepared()) {
-		if (vBufferA || vBufferAFar)
-			ReleaseVolumetricResources();
-		return;
-	}
-	if (!settings.enabled || !settings.volumetricFogEnabled || settings.volumetricFogExtinctionScale <= 0.0f) {
-		ReleaseVolumetricResources();
-		return;
-	}
+	const auto& gridSize = a_inputs.sizes.nearSize;
+	const auto& farGridSize = a_inputs.sizes.farSize;
 
-	if (globals::state->isMapMenuOpen)
-		return;
-
-	// The shared volume usually takes over, so don't hold up the frame for seconds to compile this one's shaders.
-	if (globals::features::viewAtmosphere.IsCompiling() && !lightScatteringCS) {
-		ReleaseVolumetricResources();
-		return;
-	}
-
+	// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+	// Depth ranges. The near volume spans [nearPlane, nearEndDepth] at full resolution;
+	// the far volume continues [nearEndDepth, totalFarPlane] at quarter lattice.
+	// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 	const auto cameraData = Util::GetCameraData();
 	const float volumeStart = FollowsVanillaFog() ? 0.0f : std::max(settings.volumetricFogStartDistance, 0.0f);
-	if (quality.localRange <= std::max(cameraData.y, volumeStart) + 10.0f) {
-		ReleaseVolumetricResources();
-		return;
-	}
-	const Settings frameSettings = GetCommonBufferData();
-	const float fogDensity = frameSettings.useVanillaFogSettings ? frameSettings.vanillaFogDensity * frameSettings.vanillaFogStrength : frameSettings.fogDensity;
-	if (fogDensity <= 0.0f && frameSettings.fogDensity2 <= 0.0f && frameSettings.valleyMistDensity <= 0.0f) {
-		hasLightScatteringHistory = false;
-		hasConservativeDepthHistory = false;
-		hasLightScatteringFarHistory = false;
-		hasConservativeDepthFarHistory = false;
-		lastPrepassFrame = UINT32_MAX;
-		ID3D11ShaderResourceView* nullViews[1] = { nullptr };
-		globals::d3d::context->PSSetShaderResources(19, 1, nullViews);
-		globals::d3d::context->PSSetShaderResources(22, 1, nullViews);
-		return;
-	}
-
+	const float nearFadeInDistanceInv = !FollowsVanillaFog() && settings.volumetricFogNearFadeInDistance > 0.0f ? 1.0f / settings.volumetricFogNearFadeInDistance : 100000000.0f;
 	const double nearPlane = std::max(static_cast<double>(cameraData.y), static_cast<double>(volumeStart));
-	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(quality.localRange));
+	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(std::max(quality.localRange, volumeStart + 1.0f)));
 	const double nearEndDepth = std::min(
 		std::max(static_cast<double>(std::max(quality.nearRange, 0.0f)), nearPlane + 1.0),
 		totalFarPlane);
-	const bool farGridEnabled = nearEndDepth + 1.0 < totalFarPlane;
-
-	// From 8-pixel cells up, one thread group per cell reduces the cell's depth footprint in parallel.
-	const bool nearGroupReduce = std::clamp(quality.nearPixelSize, 4u, 64u) >= 8;
-	const bool farGroupReduce = std::clamp(quality.middlePixelSize, 4u, 64u) >= 8;
-	auto* conservativeDepthShader = GetConservativeDepthCS(nearGroupReduce);
-	auto* materialSetupShader = GetMaterialSetupCS();
-	auto* lightScatteringShader = GetLightScatteringCS();
-	auto* integrationShader = GetIntegrationCS();
-	if (!conservativeDepthShader || !materialSetupShader || !lightScatteringShader || !integrationShader) {
-		ReleaseVolumetricResources();
-		return;
-	}
-	if (farGridEnabled && (!GetFarConservativeDepthCS(farGroupReduce) || !GetFarMaterialSetupCS() || !GetFarLightScatteringCS() || !GetFarIntegrationCS())) {
-		ReleaseVolumetricResources();
-		return;
-	}
-	EnsureVolumetricResources();
-	if (lastPrepassFrame == UINT32_MAX || !CanReuseFogHistory(frameSettings, previousFogSettings)) {
-		hasLightScatteringHistory = false;
-		hasLightScatteringFarHistory = false;
-	}
-	previousFogSettings = frameSettings;
-
-	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
-	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
-	auto& lightLimitFix = globals::features::lightLimitFix;
-	const bool hasLocalLightData =
-		lightLimitFix.loaded &&
-		lightLimitFix.lights &&
-		lightLimitFix.lightIndexList &&
-		lightLimitFix.lightGrid;
-	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.IsLocalShadowCacheActive() && lightLimitFix.localShadowBuffer;
-	auto [engineLocalShadowMap, localShadowBuffer] = globals::features::viewAtmosphere.PrepareLocalShadows(hasLocalLightData);
-	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
-	auto& ibl = globals::features::ibl;
-	auto& physicalSky = globals::features::physicalSky;
-	auto& skylighting = globals::features::skylighting;
-	const bool hasIBL = ibl.loaded &&
-	                    ibl.settings.EnableIBL != 0 &&
-	                    !ibl.IsDisabledForCurrentScene() &&
-	                    ibl.envIBLTexture &&
-	                    ibl.skyIBLTexture;
-	const bool hasPhysicalSky = physicalSky.loaded && physicalSky.texTrLut;
-	const bool hasSkylighting = skylighting.loaded && skylighting.texProbeArray;
-
-	const bool temporalReprojection = Util::GetTemporal();
-	const bool temporalHistoryValid =
-		temporalReprojection &&
-		hasLightScatteringHistory &&
-		lastPrepassFrame != UINT32_MAX &&
-		globals::state->frameCount == lastPrepassFrame + 1u;
-	const bool temporalHistoryValidFar =
-		temporalReprojection &&
-		hasLightScatteringFarHistory &&
-		lastPrepassFrame != UINT32_MAX &&
-		globals::state->frameCount == lastPrepassFrame + 1u;
+	a_farGridEnabled = nearEndDepth + 1.0 < totalFarPlane;
 
 	auto computeGridZParams = [](double a_nearPlane, double a_farPlane, uint32_t a_gridZ, float a_distributionScale) {
 		constexpr double kNearOffset = 0.095 * 100.0;
@@ -1367,291 +909,81 @@ void ExponentialHeightFog::Prepass()
 		};
 	};
 
-	const float nearFadeInDistanceInv = !FollowsVanillaFog() && settings.volumetricFogNearFadeInDistance > 0.0f ? 1.0f / settings.volumetricFogNearFadeInDistance : 100000000.0f;
+	const uint32_t sharedFlags =
+		(a_inputs.directionalShadow ? 1u : 0u) |
+		(a_inputs.depth ? 2u : 0u) |
+		(a_inputs.ibl ? 4u : 0u) |
+		(a_inputs.skylighting ? 8u : 0u) |
+		(a_inputs.terrainShadows ? 256u : 0u) |
+		(a_inputs.cloudShadows ? 512u : 0u) |
+		(a_inputs.physSkyTransmittance ? 1024u : 0u) |
+		(a_inputs.physSkyShadowVolume ? 2048u : 0u);
 
 	VolumetricFogCB cb{};
 	cb.gridSizeAndFlags = {
-		currentGridSize.x,
-		currentGridSize.y,
-		currentGridSize.z,
-		(directionalShadowMap && directionalShadowLightData ? 1u : 0u) |
-			(depthSrv ? 2u : 0u) |
-			(hasIBL ? 4u : 0u) |
-			(hasSkylighting ? 8u : 0u) |
-			(depthSrv && temporalHistoryValid && hasConservativeDepthHistory ? 16u : 0u) |
-			(hasLocalLightData ? 32u : 0u) |
-			(hasLocalShadowData ? 64u : 0u) |
-			(engineLocalShadowMap ? 128u : 0u)
+		gridSize.x,
+		gridSize.y,
+		gridSize.z,
+		sharedFlags |
+			(a_inputs.depth && a_inputs.historyValid && a_inputs.depthHistory ? 16u : 0u) |
+			(a_inputs.localLights ? 32u : 0u) |
+			(a_inputs.localShadows ? 64u : 0u) |
+			(a_inputs.engineLocalShadows ? 128u : 0u)
 	};
-	cb.invGridSizeAndNearFade = {
-		1.0f / static_cast<float>(currentGridSize.x),
-		1.0f / static_cast<float>(currentGridSize.y),
-		1.0f / static_cast<float>(currentGridSize.z),
+	cb.invGridSizeAndNearFade = float4{
+		1.0f / static_cast<float>(gridSize.x),
+		1.0f / static_cast<float>(gridSize.y),
+		1.0f / static_cast<float>(gridSize.z),
 		nearFadeInDistanceInv
 	};
-	cb.gridZParams = computeGridZParams(nearPlane, nearEndDepth, currentGridSize.z, quality.depthDistribution);
+	cb.gridZParams = computeGridZParams(nearPlane, nearEndDepth, gridSize.z, quality.depthDistribution);
 
 	cb.farGridSizeAndFlags = {
-		currentFarGridSize.x,
-		currentFarGridSize.y,
-		currentFarGridSize.z,
-		(directionalShadowMap && directionalShadowLightData ? 1u : 0u) |
-			(depthSrv ? 2u : 0u) |
-			(hasIBL ? 4u : 0u) |
-			(hasSkylighting ? 8u : 0u) |
-			(depthSrv && temporalHistoryValidFar && hasConservativeDepthFarHistory ? 16u : 0u)
+		farGridSize.x,
+		farGridSize.y,
+		farGridSize.z,
+		sharedFlags |
+			(a_inputs.depth && a_inputs.historyValidFar && a_inputs.depthHistoryFar ? 16u : 0u)
 	};
-	cb.farInvGridSizeAndNearFade = {
-		1.0f / static_cast<float>(currentFarGridSize.x),
-		1.0f / static_cast<float>(currentFarGridSize.y),
-		1.0f / static_cast<float>(currentFarGridSize.z),
+	cb.farInvGridSizeAndNearFade = float4{
+		1.0f / static_cast<float>(farGridSize.x),
+		1.0f / static_cast<float>(farGridSize.y),
+		1.0f / static_cast<float>(farGridSize.z),
 		nearFadeInDistanceInv
 	};
-	cb.farGridZParams = computeGridZParams(nearEndDepth, totalFarPlane, currentFarGridSize.z, quality.depthDistribution);
-	cb.farRange = { static_cast<float>(nearEndDepth), static_cast<float>(totalFarPlane), 0.0f, 0.0f };
+	cb.farGridZParams = computeGridZParams(nearEndDepth, totalFarPlane, farGridSize.z, quality.depthDistribution);
+	cb.farRange = float4{ static_cast<float>(nearEndDepth), static_cast<float>(totalFarPlane), 0.0f, 0.0f };
 
-	cb.clipToWorld = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Invert();
+	cb.clipToWorld = Snapshot::FrameCamera::Main().GetCameraViewProjUnjittered().Invert();
 
 	for (uint32_t i = 0; i < std::size(cb.frameJitterOffsets); i++) {
 		const uint32_t temporalFrame = (globals::state->frameCount - i) & 1023u;
-		cb.frameJitterOffsets[i] = {
-			temporalReprojection ? Halton(temporalFrame, 2) : 0.5f,
-			temporalReprojection ? Halton(temporalFrame, 3) : 0.5f,
-			temporalReprojection ? Halton(temporalFrame, 5) : 0.5f,
+		cb.frameJitterOffsets[i] = float4{
+			a_inputs.temporal ? Halton(temporalFrame, 2) : 0.5f,
+			a_inputs.temporal ? Halton(temporalFrame, 3) : 0.5f,
+			a_inputs.temporal ? Halton(temporalFrame, 5) : 0.5f,
 			0.0f
 		};
 	}
-	cb.historyParameters = {
-		temporalHistoryValid ? std::clamp(quality.historyWeight, 0.0f, 0.99f) : 0.0f,
+	cb.historyParameters = float4{
+		a_inputs.historyValid ? std::clamp(quality.historyWeight, 0.0f, 0.99f) : 0.0f,
 		static_cast<float>(std::clamp(quality.historyMissSamples, 1u, 16u)),
-		temporalHistoryValidFar ? std::clamp(quality.historyWeight, 0.0f, 0.99f) : 0.0f,
+		a_inputs.historyValidFar ? std::clamp(quality.historyWeight, 0.0f, 0.99f) : 0.0f,
 		0.0f
 	};
-	cb.jitterParameters = {
-		temporalReprojection ? std::max(quality.sampleJitter, 0.0f) : 0.0f,
+	cb.jitterParameters = float4{
+		a_inputs.temporal ? std::max(quality.sampleJitter, 0.0f) : 0.0f,
 		static_cast<float>(globals::state->frameCount % 8u),
 		0.0f,
 		0.0f
 	};
-	volumetricFogCB->Update(cb);
-
-	auto context = globals::d3d::context;
-	ID3D11Buffer* cbuffers[1]{ volumetricFogCB->CB() };
-	context->CSSetConstantBuffers(0, 1, cbuffers);
-	context->CSSetConstantBuffers(1, 1, &localShadowBuffer);
-
-	ID3D11Buffer* sharedBuffers[2]{ globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	context->CSSetConstantBuffers(5, 2, sharedBuffers);
-
-	ID3D11Buffer* frameBuffers[1]{ *globals::game::perFrame.get() };
-	context->CSSetConstantBuffers(12, 1, frameBuffers);
-
-	ID3D11SamplerState* samplers[2]{ linearSampler.get(), shadowSampler.get() };
-	context->CSSetSamplers(0, 2, samplers);
-
-	context->CSSetShaderResources(17, 1, &depthSrv);
-	ID3D11ShaderResourceView* skylightingSrv = hasSkylighting ? skylighting.texProbeArray->srv.get() : nullptr;
-	ID3D11ShaderResourceView* iblSrvs[2]{
-		hasIBL ? ibl.envIBLTexture->srv.get() : nullptr,
-		hasIBL ? ibl.skyIBLTexture->srv.get() : nullptr
-	};
-	context->CSSetShaderResources(50, 1, &skylightingSrv);
-	ID3D11ShaderResourceView* physicalSkySrvs[4]{
-		hasPhysicalSky ? physicalSky.texTrLut->srv.get() : nullptr,
-		physicalSky.loaded && physicalSky.texSvLut ? physicalSky.texSvLut->srv.get() : nullptr,
-		physicalSky.loaded && physicalSky.texApLut ? physicalSky.texApLut->srv.get() : nullptr,
-		physicalSky.loaded && physicalSky.texApShadow ? physicalSky.texApShadow->srv.get() : nullptr
-	};
-	ID3D11ShaderResourceView* physicalSkyShadowVolumeSrv = physicalSky.loaded && physicalSky.texShadowVolume ? physicalSky.texShadowVolume->srv.get() : nullptr;
-	context->CSSetShaderResources(61, 4, physicalSkySrvs);
-	context->CSSetShaderResources(76, 2, iblSrvs);
-	context->CSSetShaderResources(112, 1, &physicalSkyShadowVolumeSrv);
-	ID3D11ShaderResourceView* physicalSkyShadowMeanSrv = physicalSky.loaded && physicalSky.texCloudShadowMean ? physicalSky.texCloudShadowMean->srv.get() : nullptr;
-	context->CSSetShaderResources(69, 1, &physicalSkyShadowMeanSrv);
-	ID3D11ShaderResourceView* localShadowSrvs[2]{
-		hasLocalShadowData ? lightLimitFix.localShadowBuffer->srv.get() : nullptr,
-		hasLocalShadowData ? lightLimitFix.localShadowCache->srv.get() : nullptr
-	};
-	context->CSSetShaderResources(5, 1, &engineLocalShadowMap);
-	context->CSSetShaderResources(102, 2, localShadowSrvs);
-	ID3D11ShaderResourceView* valleyMistSrv = frameSettings.valleyMistDensity > 0.0f ? globals::terrainHeightMap->GetSRV() : nullptr;
-	context->CSSetShaderResources(74, 1, &valleyMistSrv);
-
-	struct VolumetricPassDesc
-	{
-		DirectX::XMUINT4 gridSize;
-		Texture3D* vBuffer;
-		Texture2D* conservativeDepth;
-		Texture2D* conservativeDepthHistory;  // may be null
-		Texture3D* scattering;
-		Texture3D* scatteringHistory;  // may be null
-		Texture3D* integrated;
-		ID3D11ComputeShader* materialSetupCS;
-		ID3D11ComputeShader* conservativeDepthCS;
-		bool groupReduce;
-		ID3D11ComputeShader* lightScatteringCS;
-		ID3D11ComputeShader* integrationCS;
-		bool hasPrevConservativeDepth;
-		const char* name;
-	};
-
-	auto runVolumetricPass = [&](const VolumetricPassDesc& p) {
-		const uint32_t groupX = (p.gridSize.x + 7) / 8;
-		const uint32_t groupY = (p.gridSize.y + 7) / 8;
-		const uint32_t groupZ = (p.gridSize.z + 3) / 4;
-
-		if (depthSrv) {
-			ID3D11UnorderedAccessView* uavs[1]{ p.conservativeDepth->uav.get() };
-			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-			context->CSSetShader(p.conservativeDepthCS, nullptr, 0);
-			globals::profiler->BeginPass(p.name);
-			if (p.groupReduce)
-				context->Dispatch(p.gridSize.x, p.gridSize.y, 1);
-			else
-				context->Dispatch(groupX, groupY, 1);
-			globals::profiler->EndPass();
-			uavs[0] = nullptr;
-			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		}
-
-		{
-			ID3D11UnorderedAccessView* uavs[1]{ p.vBuffer->uav.get() };
-			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-			context->CSSetShader(p.materialSetupCS, nullptr, 0);
-			globals::profiler->BeginPass(p.name);
-			context->Dispatch(groupX, groupY, groupZ);
-			globals::profiler->EndPass();
-			uavs[0] = nullptr;
-			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		}
-
-		{
-			ID3D11ShaderResourceView* srvs[5]{
-				p.vBuffer->srv.get(),
-				directionalShadowMap,
-				p.scatteringHistory ? p.scatteringHistory->srv.get() : nullptr,
-				p.conservativeDepth->srv.get(),
-				p.hasPrevConservativeDepth && p.conservativeDepthHistory ? p.conservativeDepthHistory->srv.get() : nullptr
-			};
-			ID3D11ShaderResourceView* localLightSrvs[3]{
-				hasLocalLightData ? lightLimitFix.lights->srv.get() : nullptr,
-				hasLocalLightData ? lightLimitFix.lightIndexList->srv.get() : nullptr,
-				hasLocalLightData ? lightLimitFix.lightGrid->srv.get() : nullptr
-			};
-			ID3D11UnorderedAccessView* uavs[1]{ p.scattering->uav.get() };
-			context->CSSetShaderResources(0, 5, srvs);
-			context->CSSetShaderResources(35, 3, localLightSrvs);
-			context->CSSetShaderResources(98, 1, &directionalShadowLightData);
-			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-			context->CSSetShader(p.lightScatteringCS, nullptr, 0);
-			globals::profiler->BeginPass(p.name);
-			context->Dispatch(groupX, groupY, groupZ);
-			globals::profiler->EndPass();
-			uavs[0] = nullptr;
-			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		}
-
-		{
-			ID3D11ShaderResourceView* srvs[1]{ p.scattering->srv.get() };
-			ID3D11UnorderedAccessView* uavs[1]{ p.integrated->uav.get() };
-			context->CSSetShaderResources(0, 1, srvs);
-			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-			context->CSSetShader(p.integrationCS, nullptr, 0);
-			globals::profiler->BeginPass(p.name);
-			context->Dispatch(groupX, groupY, 1);
-			globals::profiler->EndPass();
-		}
-	};
-
-	runVolumetricPass({ currentGridSize,
-		vBufferA.get(),
-		conservativeDepth.get(),
-		temporalHistoryValid && hasConservativeDepthHistory ? conservativeDepthHistory.get() : nullptr,
-		lightScattering.get(),
-		temporalHistoryValid ? lightScatteringHistory.get() : nullptr,
-		integratedLightScattering.get(),
-		materialSetupShader,
-		conservativeDepthShader,
-		nearGroupReduce,
-		lightScatteringShader,
-		integrationShader,
-		temporalHistoryValid && hasConservativeDepthHistory,
-		"ExponentialHeightFog::NearVolume" });
-
-	if (farGridEnabled) {
-		runVolumetricPass({ currentFarGridSize,
-			vBufferAFar.get(),
-			conservativeDepthFar.get(),
-			temporalHistoryValidFar && hasConservativeDepthFarHistory ? conservativeDepthFarHistory.get() : nullptr,
-			lightScatteringFar.get(),
-			temporalHistoryValidFar ? lightScatteringFarHistory.get() : nullptr,
-			integratedLightScatteringFar.get(),
-			GetFarMaterialSetupCS(),
-			GetFarConservativeDepthCS(farGroupReduce),
-			farGroupReduce,
-			GetFarLightScatteringCS(),
-			GetFarIntegrationCS(),
-			temporalHistoryValidFar && hasConservativeDepthFarHistory,
-			"ExponentialHeightFog::FarVolume" });
-	} else {
-		const float clearValue[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
-		context->ClearUnorderedAccessViewFloat(integratedLightScatteringFar->uav.get(), clearValue);
-		hasLightScatteringFarHistory = false;
-		hasConservativeDepthFarHistory = false;
-	}
-
-	ID3D11ShaderResourceView* nullSrvs[5]{ nullptr, nullptr, nullptr, nullptr, nullptr };
-	ID3D11ShaderResourceView* nullDepthSrv[1]{ nullptr };
-	ID3D11UnorderedAccessView* nullUav[1]{ nullptr };
-	ID3D11SamplerState* nullSamplers[2]{ nullptr, nullptr };
-	ID3D11Buffer* nullCb[1]{ nullptr };
-	context->CSSetShaderResources(0, 5, nullSrvs);
-	context->CSSetShaderResources(5, 1, nullSrvs);
-	context->CSSetShaderResources(17, 1, nullDepthSrv);
-	context->CSSetShaderResources(35, 3, nullSrvs);
-	context->CSSetShaderResources(50, 1, nullDepthSrv);
-	context->CSSetShaderResources(76, 2, nullSrvs);
-	context->CSSetShaderResources(98, 1, nullSrvs);
-	context->CSSetShaderResources(102, 2, nullSrvs);
-	context->CSSetShaderResources(112, 1, nullSrvs);
-	context->CSSetShaderResources(69, 1, nullSrvs);
-	context->CSSetShaderResources(74, 1, nullSrvs);
-	context->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
-	context->CSSetSamplers(0, 2, nullSamplers);
-	context->CSSetConstantBuffers(0, 1, nullCb);
-	context->CSSetConstantBuffers(1, 1, nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
-
-	if (temporalReprojection) {
-		std::swap(lightScattering, lightScatteringHistory);
-		hasLightScatteringHistory = true;
-		if (depthSrv) {
-			std::swap(conservativeDepth, conservativeDepthHistory);
-			hasConservativeDepthHistory = true;
-		} else {
-			hasConservativeDepthHistory = false;
-		}
-		if (farGridEnabled) {
-			std::swap(lightScatteringFar, lightScatteringFarHistory);
-			hasLightScatteringFarHistory = true;
-			if (depthSrv) {
-				std::swap(conservativeDepthFar, conservativeDepthFarHistory);
-				hasConservativeDepthFarHistory = true;
-			} else {
-				hasConservativeDepthFarHistory = false;
-			}
-		} else {
-			hasLightScatteringFarHistory = false;
-			hasConservativeDepthFarHistory = false;
-		}
-	} else {
-		hasLightScatteringHistory = false;
-		hasConservativeDepthHistory = false;
-		hasLightScatteringFarHistory = false;
-		hasConservativeDepthFarHistory = false;
-	}
-
-	lastPrepassFrame = globals::state->frameCount;
-	BindIntegratedLightScattering();
+	return cb;
 }
+
+void ExponentialHeightFog::Prepass()
+{
+	if (!IsSuppressed())
+		ORGExponentialHeightFog::Get().Prepass();
+}
+
 #undef I18N_KEY_PREFIX

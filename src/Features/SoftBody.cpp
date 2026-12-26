@@ -218,7 +218,7 @@ void SoftBody::BeginFrame()
 	}
 
 	auto* state = globals::state;
-	const bool enabled = device && globals::d3d::context && globals::shaderCache->IsEnabled() && state->enableVShaders &&
+	const bool enabled = device && globals::d3d::context && state->enableVShaders &&
 	                     state->ShaderEnabled(RE::BSShader::Type::Lighting) &&
 	                     state->ShaderEnabled(RE::BSShader::Type::Utility) &&
 	                     state->ShaderEnabled(RE::BSShader::Type::Effect);
@@ -512,11 +512,9 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	const auto type = a_shader.shaderType.get();
 	const uint32_t variantBit = GetVariantBit(type);
 	// Pixel descriptors keep Skinned only with model space normals. Without it the shader has no SOFT_BODY code and the
-	// variant bit would select the world map. A draw-time variant such as Eye Shading's keeps its own shader.
-	const auto& lightingVariant = state->lightingVariant;
+	// variant bit would select the world map.
 	const bool switchPixel = state->customPixelShader && type == RE::BSShader::Type::Lighting &&
-	                         (state->modifiedPixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Skinned)) != 0 &&
-	                         (!lightingVariant.bound || lightingVariant.bound == lightingVariant.full);
+	                         (state->modifiedPixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Skinned)) != 0;
 	const auto* vertexShader = state->customVertexShader ? shaderCache->GetVertexShader(a_shader, state->modifiedVertexDescriptor | variantBit) : nullptr;
 	const auto* pixelShader = switchPixel ? shaderCache->GetPixelShader(a_shader, state->modifiedPixelDescriptor | variantBit) : nullptr;
 	if (!vertexShader || (switchPixel && !pixelShader))

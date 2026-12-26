@@ -55,7 +55,7 @@ namespace SunCascades
 
 		bool Active()
 		{
-			return installed && globals::features::hiZOcclusion.loaded && globals::features::hiZOcclusion.settings.staggeredSunShadows && !globals::features::interiorSun.DrawsIntoSunCascades();
+			return installed && globals::features::hiZOcclusion.loaded && globals::features::hiZOcclusion.settings.staggeredSunShadows;
 		}
 
 		// every pass draw goes through the entry hook

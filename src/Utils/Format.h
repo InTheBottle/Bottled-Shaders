@@ -102,25 +102,6 @@ namespace Util
 	 */
 	float CalculatePercentage(float part, float total, float defaultValue = 0.0f);
 
-	/**
-	 * Calculates the cost per call (frame time per draw call).
-	 * Returns 0.0f if drawCalls is zero or negative.
-	 *
-	 * @param frameTime The frame time in milliseconds
-	 * @param drawCalls The number of draw calls
-	 * @return Cost per call in milliseconds
-	 */
-	float CalculateCostPerCall(float frameTime, float drawCalls);
-
-	/**
-	 * Calculates the "other" frame time (total frame time minus measured sum).
-	 *
-	 * @param totalFrameTime The total frame time
-	 * @param measuredSum The sum of all measured frame times
-	 * @return The remaining frame time not accounted for by measured components
-	 */
-	float CalculateOtherFrameTime(float totalFrameTime, float measuredSum);
-
 	/** Case-insensitive equality for two strings. */
 	bool IEquals(std::string_view a, std::string_view b);
 
@@ -138,16 +119,6 @@ namespace Util
 
 	/** @brief Case-folded UTF-8 copy of the string, for matching user-typed searches in any language. */
 	std::string FoldForSearch(std::string_view text);
-
-	/**
-	 * Returns the defines-based shader cache filename suffix for the given shader
-	 * defines string, or an empty string when definesStr is empty.  The suffix
-	 * has the form "_{:08X}" where the hex value is a 32-bit FNV-1a hash of the string.
-	 *
-	 * This matches the suffix logic used by SIE::SShaderCache::GetDiskPath so
-	 * that any code building a cache path by hand stays in sync.
-	 */
-	std::string GetShaderDefinesSuffix(const std::string& definesStr);
 
 	/** @brief Splits an identifier on camel case, '_' and '-' into capitalized words ("LocTypeCity" to "Loc Type City"). */
 	std::string PrettifyIdentifier(std::string_view id);

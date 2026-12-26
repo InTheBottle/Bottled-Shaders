@@ -1,7 +1,6 @@
 ﻿#pragma once
 #include <mutex>
 
-#include <BS_thread_pool.hpp>
 
 /** @brief Manages cached water placement instructions for all worldspaces and LOD levels. */
 class WaterCache
@@ -138,13 +137,12 @@ private:
 		std::vector<Instruction>* GetInstructions(int32_t lodLevel, int32_t x, int32_t y);
 	};
 
-	/** The monitor is last so it joins before the pool and flags it uses are destroyed. */
 	struct AsyncBuild
 	{
-		std::unique_ptr<BS::thread_pool<>> pool;
+		// The world spaces' jobs not finished yet, plus one the dispatch holds: the last to finish loads the caches.
+		std::atomic<uint32_t> remaining{ 0 };
 		std::atomic<bool> running{ false };
 		std::atomic<bool> failed{ false };
-		std::jthread monitor;
 	};
 
 	struct BuildProgress
@@ -208,13 +206,14 @@ private:
 	std::shared_ptr<RuntimeCache> currentCache;
 	std::string currentWorldSpace;
 
-	// Last, so the build threads stop before the caches and progress they write are destroyed.
 	AsyncBuild async;
 
 	/** @brief Same as SetCurrentWorldSpace, but assumes currentCacheMutex is already held. */
 	bool SetCurrentWorldSpaceLocked(const RE::TESWorldSpace* worldSpace);
 
 	bool LoadCaches();
+	/** @brief A build job ended (or the dispatch did): the last one loads the caches and ends the build. */
+	void FinishBuildJob();
 
 	static void BuildPreCache(RE::TESWorldSpace* worldSpace, PreCache& cache);
 	static bool BuildDiskCache(RE::TESWorldSpace* worldSpace, DiskCache& diskCache);

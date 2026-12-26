@@ -1,22 +1,22 @@
 #include "OverlayRenderer.h"
-#include "BackgroundBlur.h"
 #include "Plugin.h"
 #include "SetupRenderer.h"
 #include "ThemeManager.h"
 
 #include <dxgi.h>
 #include <imgui.h>
-#include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 #include <imgui_internal.h>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "CSEditor/EditorWindow.h"
+#include "EnginePorts/Tripwire/ForeignDraws.h"
 #include "Feature.h"
 #include "FeatureIssues.h"
 #include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/Effects11/EffectManager.h"
+#include "Features/Effects11/ORG/ORGFxRuntime.h"
 #include "Features/RenderDoc.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -24,30 +24,41 @@
 #include "Menu.h"
 #include "Menu/CursorLoader.h"
 #include "Menu/FontAtlasState.h"
+#include "Menu/HardwareCursor.h"
 #include "Menu/Icons/helpers/IconFonts.h"
+#include "Menu/ImGuiRenderer.h"
 #include "Menu/SettingsTabRenderer.h"
+#include "Menu/TextureViewer.h"
 #include "Presets/UnifiedPresetCatalog.h"
+#include "RenderGraph/Async/Lanes.h"
+#include "RenderGraph/ProgramService.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/GameThread.h"
 #include "Utils/Notifications.h"
 #include "Utils/UISurface.h"
+#include "Vram/DxvkMemory.h"
 
+#include "Features/DrawcallLimitFix.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 namespace
 {
 	std::unordered_map<ImGuiID, float> s_windowOverlapAlpha;
 
-	/** @brief Standalone (feature) shader compiles, sampled once per frame by TrackFeatureShaderBatch. */
+	/**
+	* @brief Feature shader builds, sampled once per frame by TrackFeatureShaderBatch: D3D11's standalone compiles and, in the graph
+	* modes, the graph's program builds. DCLF's pipeline precompile has its own bar.
+	*/
 	uint32_t s_featureShadersPending = 0;
 	/** @brief Largest pending count since the queue last drained; the cache only tracks what is left. */
 	uint32_t s_featureShaderBatchSize = 0;
 
-	/** @brief Samples the standalone compile queue; must run every frame so a drained queue resets the batch. */
+	/** @brief Samples the standalone compile queue and the graph's program builds; must run every frame so a drained queue resets the batch. */
 	void TrackFeatureShaderBatch()
 	{
-		s_featureShadersPending = globals::shaderCache->GetStandalonePending();
+		s_featureShadersPending = globals::shaderCache->GetStandalonePending() + RenderGraph::Programs::PendingBuilds();
 		s_featureShaderBatchSize = s_featureShadersPending ? (std::max)(s_featureShaderBatchSize, s_featureShadersPending) : 0;
 	}
 
@@ -57,6 +68,16 @@ namespace
 		const float percent = (float)completed / (float)total;
 		const auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", completed, total, 100 * percent);
 		ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
+	}
+
+	/**
+	 * @brief Whether DCLF's play builds get a card: once a batch outlasts a moment, so a build or two in play does not flash it.
+	 * Frames a load hold keeps off screen are not presented, so the card shows at loading screens and in play.
+	 */
+	bool ShowPlayPipelines(const DrawcallLimitFix::PlayPipelineProgress& a_progress)
+	{
+		constexpr double kShowAfterSeconds = 0.5;
+		return a_progress.active && a_progress.total > 0 && a_progress.seconds >= kShowAfterSeconds;
 	}
 
 	constexpr ImGuiWindowFlags SKIP_WINDOW_FLAGS = ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove;
@@ -178,11 +199,26 @@ namespace
 		EndOverlaySurface();
 	}
 
-	/** @brief Effects 11 effects that failed to compile, or 0 while the effect manager is not up. */
+	/** @brief The files only the render graph skips: the effect manager reports its own errors for the others. */
+	std::vector<std::pair<std::string, std::string>> GetGraphOnlySkips()
+	{
+		auto skips = ORGFxRuntime::Get().GraphSkips();
+		if (!skips.empty()) {
+			const auto errors = EffectManager::GetSingleton().GetAllErrors();
+			std::erase_if(skips, [&](const auto& skip) {
+				return std::ranges::any_of(errors, [&](const std::string& error) { return error.starts_with(skip.first + ":"); });
+			});
+		}
+		return skips;
+	}
+
+	/** @brief Effects 11 effects that failed to load or that the render graph cannot run, or 0 while the effect manager is not up. */
 	uint32_t GetFailedEffectCount()
 	{
 		auto& effectManager = EffectManager::GetSingleton();
-		return effectManager.IsInitialized() ? effectManager.GetFailedEffectCount() : 0;
+		if (!effectManager.IsInitialized())
+			return 0;
+		return effectManager.GetFailedEffectCount() + static_cast<uint32_t>(GetGraphOnlySkips().size());
 	}
 
 	void DrawShaderCompilationFailures(uint64_t failed, const Menu::ThemeSettings& themeSettings)
@@ -209,6 +245,8 @@ namespace
 					.c_str());
 			for (const auto& err : EffectManager::GetSingleton().GetAllErrors())
 				ImGui::TextColored(themeSettings.StatusPalette.Error, "  %s", err.c_str());
+			for (const auto& [file, reason] : GetGraphOnlySkips())
+				ImGui::TextColored(themeSettings.StatusPalette.Error, "  %s: %s", file.c_str(), reason.c_str());
 		}
 	}
 
@@ -289,17 +327,6 @@ namespace
 		for (auto it = s_windowOverlapAlpha.begin(); it != s_windowOverlapAlpha.end();)
 			it->second < C::OVERLAP_ALPHA_EPSILON ? it = s_windowOverlapAlpha.erase(it) : ++it;
 	}
-
-	/** @brief Blur strength this frame: the editor's fullscreen blur follows its widgets, other windows follow the menu fade. */
-	float GetBlurFade()
-	{
-		auto* editorWindow = EditorWindow::GetSingleton();
-		if (editorWindow->open)
-			return editorWindow->IsViewportActive() ? editorWindow->widgetsFade : 1.0f;
-
-		const float menuFade = Menu::GetSingleton()->openFade;
-		return menuFade > 0.0f ? menuFade : 1.0f;
-	}
 }  // namespace
 
 void OverlayRenderer::RenderOverlay(
@@ -310,9 +337,17 @@ void OverlayRenderer::RenderOverlay(
 	float& cachedFontSize,
 	float currentFontSize)
 {
-	// Always sync, including frames that skip drawing, so closing the last CS UI restores vanity.
-	menu.SyncVanityCamera();
+	// What the game thread reads of the UI is published when the frame ends, including frames that skip drawing.
+	struct PublishAtEnd
+	{
+		Menu& menu;
+		~PublishAtEnd() { menu.PublishInputState(); }
+	} const publishAtEnd{ menu };
+	// Engine and game writes from here go through the game-thread queue; the scope catches the ones that do not.
+	const GameThread::UiFrameScope uiFrame;
+	TextureViewer::BeginFrame();
 
+	// Input reaches ImGui only through the queue: the input poll and the window proc add to it, the frame's start takes it.
 	processInputEventQueue();
 	Effects11Editor::GetSingleton().ResumeAfterCSEditor();
 
@@ -342,6 +377,7 @@ void OverlayRenderer::RenderOverlay(
 		io.ClearInputKeys();
 		io.ClearEventsQueue();
 		s_windowOverlapAlpha.clear();
+		HardwareCursor::Hide();
 		EditorWindow::GetSingleton()->UpdateOpenState();
 		return;
 	}
@@ -410,6 +446,8 @@ bool OverlayRenderer::ShouldSkipRendering()
 	const uint32_t effectFailed = GetFailedEffectCount();
 
 	return !((shaderCache->IsCompiling() && (!shaderCache->backgroundCompilation || shaderCache->IsShowBackgroundOverlay())) ||
+			 globals::features::drawcallLimitFix.GetPipelinePrecompileProgress().pending ||
+			 ShowPlayPipelines(globals::features::drawcallLimitFix.GetPlayPipelineProgress()) ||
 			 s_featureShadersPending ||
 			 Menu::GetSingleton()->IsOpen() ||
 			 Menu::GetSingleton()->openFade > 0.0f ||
@@ -422,7 +460,8 @@ bool OverlayRenderer::ShouldSkipRendering()
 			 effectFailed ||
 			 globals::features::performanceOverlay.IsOverlayVisible() ||
 			 globals::features::performanceOverlay.settings.ShowWeatherPicker ||
-			 renderDoc->ShouldShowOverlay());
+			 renderDoc->ShouldShowOverlay() ||
+			 RenderGraph::Engine::Tripwire::ForeignDraws::HasNativeOverlay());
 }
 
 void OverlayRenderer::HandleFontReload(Menu& menu, float& cachedFontSize, float currentFontSize)
@@ -441,17 +480,25 @@ void OverlayRenderer::HandleFontReload(Menu& menu, float& cachedFontSize, float 
 void OverlayRenderer::InitializeImGuiFrame(Menu& menu)
 {
 	// Start the Dear ImGui frame
-	ImGui_ImplDX11_NewFrame();
-	ImGui_ImplWin32_NewFrame();
+	{
+		ZoneScopedN("CS.Present.Overlay.ImplNewFrame");
+		ImGuiRenderer::NewFrame();
+		ImGui_ImplWin32_NewFrame();
+	}
 
 	DXGI_SWAP_CHAIN_DESC desc{};
-	globals::d3d::swapChain->GetDesc(&desc);
+	{
+		ZoneScopedN("CS.Present.Overlay.SwapChainDesc");
+		globals::d3d::swapChain->GetDesc(&desc);
+	}
 
 	const float displayW = static_cast<float>(desc.BufferDesc.Width);
 	const float displayH = static_cast<float>(desc.BufferDesc.Height);
 	Util::UpdateImGuiInput(desc.OutputWindow, displayW, displayH);
 
 	ImGui::NewFrame();
+	// Native mode: other plugins' overlays, under CS's windows.
+	RenderGraph::Engine::Tripwire::ForeignDraws::DrawNativeOverlay();
 
 	// Detect display size change (cross-session via ini handler, mid-session via member)
 	const float2 currentDisplaySize{ displayW, displayH };
@@ -484,8 +531,15 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 
 	const uint32_t effectFailed = GetFailedEffectCount();
 	const bool showFailures = (failed && !hide) || effectFailed;
-	const bool compiling = shaderCache->IsCompiling() && (!shaderCache->backgroundCompilation || shaderCache->IsShowBackgroundOverlay());
-	if (!compiling && !s_featureShadersPending && !showFailures)
+	// The pool can hold tasks the compilation set does not count (ORG requests). With nothing counted the card would show
+	// "0/0" for a frame or two after a load, so it shows only counted work.
+	const bool compiling = shaderCache->IsCompiling() && totalShaders > 0 && (!shaderCache->backgroundCompilation || shaderCache->IsShowBackgroundOverlay());
+	// DCLF's startup pipeline step, after the shader compile.
+	const auto pipelines = globals::features::drawcallLimitFix.GetPipelinePrecompileProgress();
+	// DCLF's builds in play, once they outlast a moment. The startup step's card covers the menu's.
+	const auto playPipelines = globals::features::drawcallLimitFix.GetPlayPipelineProgress();
+	const bool showPlayPipelines = !pipelines.pending && ShowPlayPipelines(playPipelines);
+	if (!compiling && !pipelines.pending && !showPlayPipelines && !s_featureShadersPending && !showFailures)
 		return;
 
 	// Card accent: errors win, else plain progress
@@ -511,8 +565,8 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		ImGui::TextUnformatted(progressTitle.c_str());
 		DrawCompileProgressBar(compiledShaders, totalShaders);
 		if (state->IsDeveloperMode()) {
-			int32_t threadLimit = shaderCache->backgroundCompilation ? shaderCache->backgroundCompilationThreadCount : shaderCache->compilationThreadCount;
-			int compilationRunning = (int)shaderCache->compilationPool.get_tasks_running();
+			const auto threadLimit = static_cast<int>(SIE::ShaderCache::GetCompilationJobLimit());
+			const auto compilationRunning = static_cast<int>(shaderCache->GetCompilationJobs());
 			int heavyInFlight = shaderCache->GetHeavyTasksInFlight();
 			int heavyLimit = static_cast<int>(Util::GetPerformanceCoreCount());
 			uint64_t slow = shaderCache->GetSlowTasks();
@@ -522,7 +576,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 				threadLimit,
 				heavyInFlight,
 				heavyLimit,
-				(int)shaderCache->compilationPool.get_thread_count());
+				static_cast<int>(RenderGraph::Frame::SharedExecutor().Workers()));
 			if (slow > 0) {
 				ImGui::Text(T("overlay.slow_shaders", "Slow shaders: %llu (very slow: %llu)"), slow, verySlow);
 			}
@@ -536,10 +590,48 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		}
 	}
 
+	const auto drawPreparing = [&] {
+		const auto stagesTitle = I18n::GetSingleton()->Format("overlay.dclf_pipeline_shaders",
+			{ { "done", std::to_string(pipelines.stagesFinished) }, { "total", std::to_string(pipelines.stages) } }, "Preparing shaders for DCLF pipelines: {done} / {total}");
+		ImGui::TextUnformatted(stagesTitle.c_str());
+		DrawCompileProgressBar(pipelines.stagesFinished, pipelines.stages);
+	};
+
+	if (pipelines.pending) {
+		// No pipeline builds before its shaders are ready, so until the first one is done their progress is the one that moves.
+		if (pipelines.preparing) {
+			drawPreparing();
+		} else {
+			const auto pipelinesTitle = I18n::GetSingleton()->Format("overlay.dclf_pipelines",
+				{ { "done", std::to_string(pipelines.finished) }, { "total", std::to_string(pipelines.total) } }, "Building DCLF pipelines: {done} / {total}");
+			const float pipelinesPercent = pipelines.total ? static_cast<float>(pipelines.finished) / static_cast<float>(pipelines.total) : 0.0f;
+			const auto pipelinesOverlay = fmt::format("{}/{} ({:2.1f}%)", pipelines.finished, pipelines.total, 100 * pipelinesPercent);
+			ImGui::TextUnformatted(pipelinesTitle.c_str());
+			ImGui::ProgressBar(pipelinesPercent, ImVec2(0.0f, 0.0f), pipelinesOverlay.c_str());
+		}
+		// The shader compile's card above already names the skip key while it runs.
+		if (!compiling && !shaderCache->backgroundCompilation && shaderCache->menuLoaded) {
+			// The main menu does not wait for them; a load holds its world until they are built (DCLF's load hold).
+			const auto skipPipelinesText = I18n::GetSingleton()->Format("overlay.dclf_pipelines_skip_load",
+				{ { "key", keyIdToString(Menu::GetSingleton()->GetSettings().SkipCompilationKey) } },
+				"Loading a game waits for them. Press {key} to load without waiting: objects they draw appear when their pipeline is ready.");
+			ImGui::TextUnformatted(skipPipelinesText.c_str());
+		}
+	}
+
+	if (showPlayPipelines && pipelines.preparing) {
+		drawPreparing();
+	} else if (showPlayPipelines) {
+		const auto playTitle = I18n::GetSingleton()->Format("overlay.dclf_play_pipelines",
+			{ { "done", std::to_string(playPipelines.finished) }, { "total", std::to_string(playPipelines.total) } },
+			"Compiling DCLF pipelines: {done} / {total}");
+		ImGui::TextUnformatted(playTitle.c_str());
+		DrawCompileProgressBar(playPipelines.finished, playPipelines.total);
+		ImGui::TextUnformatted(T("overlay.dclf_play_pipelines_note", "Objects that use them appear once their pipeline is built."));
+	}
+
 	if (s_featureShadersPending) {
-		ImGui::TextUnformatted(shaderCache->HasStandaloneCompiledFromSource() ?
-								   T("overlay.compiling_feature_shaders", "Compiling Feature Shaders") :
-								   T("overlay.loading_feature_shaders", "Loading Feature Shaders"));
+		ImGui::TextUnformatted(T("overlay.compiling_feature_shaders", "Compiling Feature Shaders"));
 		DrawCompileProgressBar(s_featureShaderBatchSize - s_featureShadersPending, s_featureShaderBatchSize);
 		ImGui::TextUnformatted(T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes."));
 	}
@@ -572,16 +664,15 @@ void OverlayRenderer::HandleABTesting()
 
 	// Always update test data during TEST phase, regardless of overlay visibility
 	if (abTestingManager->IsEnabled()) {
-		globals::features::performanceOverlay.UpdateAllShaderTestData();
+		globals::features::performanceOverlay.UpdateTestData();
 
 		// Add A/B test aggregator data collection here
 		auto& overlay = globals::features::performanceOverlay;
-		auto [mainRows, summaryRows] = overlay.BuildDrawCallRows();
-		std::vector<DrawCallRow> allRows = mainRows;
-		allRows.insert(allRows.end(), summaryRows.begin(), summaryRows.end());
+		// A test compares the CS passes' GPU time too, so it times passes while it runs.
+		auto [mainRows, summaryRows] = overlay.BuildDrawCallRows(true);
 
 		// Update the A/B test aggregator with current frame data
-		abTestingManager->GetAggregator().OnFrame(allRows);
+		abTestingManager->GetAggregator().OnFrame(summaryRows);
 	}
 
 	// Draw A/B testing overlay
@@ -590,6 +681,16 @@ void OverlayRenderer::HandleABTesting()
 
 void OverlayRenderer::FinalizeImGuiFrame()
 {
+	// MouseDrawCursor says whether this frame shows a cursor. It stays set only when the cursor is drawn into the frame.
+	if (auto& io = ImGui::GetIO(); io.MouseDrawCursor && Menu::GetSingleton()->GetSettings().UseHardwareCursor) {
+		const auto* window = ImGui::GetMainViewport();
+		const float themeScale = Menu::GetSingleton()->GetTheme().Cursor.Scale;
+		const float scale = (themeScale > 0.0f ? themeScale : 1.0f) * ImGui::GetStyle().MouseCursorScale / Util::GetScreenScaleRatio().y;
+		if (HardwareCursor::Publish(static_cast<HWND>(window->PlatformHandleRaw), ImGui::GetMouseCursor(), scale))
+			io.MouseDrawCursor = false;
+	} else
+		HardwareCursor::Hide();
+
 	if (auto* menu = Menu::GetSingleton();
 		menu && menu->GetSettings().Theme.UseCustomCursor && Util::CursorLoader::GetLoadedCount() > 0) {
 		Util::CursorLoader::DrawCustomCursor(*menu);
@@ -597,12 +698,12 @@ void OverlayRenderer::FinalizeImGuiFrame()
 
 	ImGui::Render();
 
-	BackgroundBlur::SetFade(GetBlurFade());
-
-	// Apply background blur behind ImGui windows before rendering them
-	BackgroundBlur::RenderBackgroundBlur();
-
-	ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+	{
+		ZoneScopedN("CS.Present.Overlay.RenderDrawData");
+		// The backend grows its vertex and index buffers, and uploads font atlas pages, here.
+		Vram::OwnerScope vramScope("CS/Menu");
+		ImGuiRenderer::RenderDrawData(ImGui::GetDrawData());
+	}
 }
 
 void OverlayRenderer::RenderFirstTimeSetupOverlay()

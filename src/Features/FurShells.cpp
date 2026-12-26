@@ -138,7 +138,7 @@ namespace
 	uint32_t GetResolvableShells(float a_length, float a_distance)
 	{
 		const float projection = std::abs(globals::game::shadowState->GetRuntimeData().cameraData.getEye().projMat.m[1][1]);
-		const float height = Util::ConvertToDynamic({ 0.0f, static_cast<float>(globals::game::graphicsState->screenHeight) }).y;
+		const float height = Util::RenderSize().y;
 		const float pixels = a_length * 0.5f * height * projection / std::max(a_distance, 1.0f);
 		if (!std::isfinite(pixels))
 			return MaxShells;
@@ -684,7 +684,7 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 	if (instanceCount != 0)
 		EndPass();
 
-	if (!settings.Enabled || !perPassCB || !noColorWrite || !a_pass || !globals::shaderCache->IsEnabled())
+	if (!settings.Enabled || !perPassCB || !noColorWrite || !a_pass)
 		return;
 
 	auto* state = globals::state;

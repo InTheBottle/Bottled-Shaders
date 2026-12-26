@@ -1,54 +1,75 @@
-﻿#include "EngineFix.h"
+#include "EngineFix.h"
 
-#include "EngineFixes/AlphaGeometryGroupCeilingFix.h"
+#include "EngineFixes/AutoDynamicResolutionFix.h"
+#include "EngineFixes/BipedRootLifetimeFix.h"
+#include "EngineFixes/CellFreeDeferFix.h"
 #include "EngineFixes/CullQueueOverflowFix.h"
 #include "EngineFixes/EffectShaderNoDecalsFix.h"
-#include "EngineFixes/EmptyOverlayCullFix.h"
+#include "EngineFixes/GrassCacheReadFix.h"
+#include "EngineFixes/GrassPlacementFix.h"
+#include "EngineFixes/LandAttachLockFix.h"
+#include "EngineFixes/LandQuadBuildFix.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
+#include "EngineFixes/LateDisableFix.h"
 #include "EngineFixes/LightListSearchFix.h"
+#include "EngineFixes/LoadingActorMoveFix.h"
+#include "EngineFixes/ReferencesMapLockFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
-#include "EngineFixes/ShadowCascadeCacheFix.h"
-#include "EngineFixes/ShadowCasterFlagFix.h"
+#include "EngineFixes/ScaleformTargetReleaseFix.h"
+#include "EngineFixes/ShaderTypeFlagFix.h"
 #include "EngineFixes/ShadowLightRoomListFix.h"
-#include "EngineFixes/ShadowmapCascadeCullingFix.h"
-#include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
+#include "EngineFixes/StreamReleaseFix.h"
 #include "EngineFixes/SunOcclusionPollFix.h"
-#include "EngineFixes/SunShadowMaskFix.h"
-#include "EngineFixes/WaterReflectionCubemapFix.h"
+#include "EngineFixes/TextureDoubleReleaseFix.h"
+#include "EngineFixes/WaterCurrentLifetimeFix.h"
 
 const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 {
-	static AlphaGeometryGroupCeilingFix alphaGeometryGroupCeilingFix;
+	static AutoDynamicResolutionFix autoDynamicResolutionFix;
+	static BipedRootLifetimeFix bipedRootLifetimeFix;
+	static CellFreeDeferFix cellFreeDeferFix;
 	static CullQueueOverflowFix cullQueueOverflowFix;
 	static EffectShaderNoDecalsFix effectShaderNoDecalsFix;
-	static EmptyOverlayCullFix emptyOverlayCullFix;
+	static GrassCacheReadFix grassCacheReadFix;
+	static GrassPlacementFix grassPlacementFix;
+	static LandAttachLockFix landAttachLockFix;
+	static LandQuadBuildFix landQuadBuildFix;
+	static LateDisableFix lateDisableFix;
 	static LightListSearchFix lightListSearchFix;
+	static LoadingActorMoveFix loadingActorMoveFix;
+	static ReferencesMapLockFix referencesMapLockFix;
 	static RegionLightEmittanceFix regionLightEmittanceFix;
-	static ShadowCascadeCacheFix shadowCascadeCacheFix;
-	static ShadowCasterFlagFix shadowCasterFlagFix;
+	static ScaleformTargetReleaseFix scaleformTargetReleaseFix;
+	static ShaderTypeFlagFix shaderTypeFlagFix;
 	static ShadowLightRoomListFix shadowLightRoomListFix;
-	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
-	static ShadowmapRasterizerFix shadowmapRasterizerFix;
-	static SunShadowMaskFix sunShadowMaskFix;
+	static StreamReleaseFix streamReleaseFix;
 	static SunOcclusionPollFix sunOcclusionPollFix;
-	static WaterReflectionCubemapFix waterReflectionCubemapFix;
+	static TextureDoubleReleaseFix textureDoubleReleaseFix;
+	static WaterCurrentLifetimeFix waterCurrentLifetimeFix;
 
 	static std::vector<EngineFix*> fixes = {
-		&alphaGeometryGroupCeilingFix,
+		&autoDynamicResolutionFix,
+		&bipedRootLifetimeFix,
+		&cellFreeDeferFix,
 		&cullQueueOverflowFix,
 		&effectShaderNoDecalsFix,
-		&emptyOverlayCullFix,
+		&grassCacheReadFix,
+		&grassPlacementFix,
 		&LandscapeSeamsFix::GetInstance(),
+		&landAttachLockFix,
+		&landQuadBuildFix,
+		&lateDisableFix,
 		&lightListSearchFix,
+		&loadingActorMoveFix,
+		&referencesMapLockFix,
 		&regionLightEmittanceFix,
-		&shadowCascadeCacheFix,
-		&shadowCasterFlagFix,
+		&scaleformTargetReleaseFix,
+		&shaderTypeFlagFix,
 		&shadowLightRoomListFix,
-		&shadowmapCascadeCullingFix,
-		&shadowmapRasterizerFix,
-		&sunShadowMaskFix,
+		&streamReleaseFix,
 		&sunOcclusionPollFix,
-		&waterReflectionCubemapFix
+		&textureDoubleReleaseFix,
+		&waterCurrentLifetimeFix
 	};
 
 	return fixes;
@@ -56,7 +77,11 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 
 const std::vector<EngineFix*>& EngineFix::GetOnDataLoadedFixesList()
 {
-	static std::vector<EngineFix*> fixes = {};
+	static AutoDynamicResolutionIniFix autoDynamicResolutionIniFix;
+
+	static std::vector<EngineFix*> fixes = {
+		&autoDynamicResolutionIniFix
+	};
 
 	return fixes;
 }

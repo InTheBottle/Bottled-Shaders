@@ -10,10 +10,10 @@
 class Menu;
 
 /**
- * @brief Renders the General Settings page with Shaders, Keybindings, and Interface tabs.
+ * @brief Renders the General Settings page with Shaders, Keybindings, Interface, Simulation and Diagnostic Capture tabs.
  *
  * The Shaders tab shows shader compilation options. The Keybindings tab allows
- * rebinding hotkeys for menu toggle, effects toggle, and other actions. The
+ * rebinding hotkeys for menu toggle, overlays, and other actions. The
  * Interface tab provides theme, font, styling, color, and behavior configuration.
  * Each tab draws one or more of the section functions below.
  */
@@ -28,26 +28,27 @@ public:
 	 */
 	struct SettingsState
 	{
-		bool& settingToggleKey;                    /**< @brief True while capturing a new menu toggle key. */
-		bool& settingsEffectsToggle;               /**< @brief True while capturing a new effects toggle key. */
-		bool& settingSkipCompilationKey;           /**< @brief True while capturing a new skip-compilation key. */
-		bool& settingOverlayToggleKey;             /**< @brief True while capturing a new overlay toggle key. */
-		bool& settingShaderBlockPrevKey;           /**< @brief True while capturing a new shader-block-previous key. */
-		bool& settingShaderBlockNextKey;           /**< @brief True while capturing a new shader-block-next key. */
-		bool& settingCSEditorToggleKey;            /**< @brief True while capturing a new CS Editor toggle key. */
-		bool& settingScreenshotKey;                /**< @brief True while capturing a new screenshot key. */
-		bool& settingEffects11ToggleKey;           /**< @brief True while capturing a new Effects 11 toggle key. */
-		bool& settingEffects11EditorKey;           /**< @brief True while capturing a new Effects 11 editor key. */
-		bool& settingNeuralRenderingToggleKey;     /**< @brief True while capturing a new Neural Rendering toggle key. */
-		bool& settingNeuralRenderingCompareKey;    /**< @brief True while capturing a new Neural Rendering comparison screenshot key. */
-		bool& settingNeuralRenderingScaleUpKey;    /**< @brief True while capturing a new Neural Rendering scale up key. */
-		bool& settingNeuralRenderingScaleDownKey;  /**< @brief True while capturing a new Neural Rendering scale down key. */
+		bool& settingToggleKey;                   /**< @brief True while capturing a new menu toggle key. */
+		bool& settingSkipCompilationKey;          /**< @brief True while capturing a new skip-compilation key. */
+		bool& settingOverlayToggleKey;            /**< @brief True while capturing a new overlay toggle key. */
+		bool& settingShaderBlockPrevKey;          /**< @brief True while capturing a new shader-block-previous key. */
+		bool& settingShaderBlockNextKey;          /**< @brief True while capturing a new shader-block-next key. */
+		bool& settingCSEditorToggleKey;           /**< @brief True while capturing a new CS Editor toggle key. */
+		bool& settingScreenshotKey;               /**< @brief True while capturing a new screenshot key. */
+		bool& settingEffects11ToggleKey;          /**< @brief True while capturing a new Effects 11 toggle key. */
+		bool& settingEffects11EditorKey;          /**< @brief True while capturing a new Effects 11 editor key. */
+		bool& settingNeuralRenderingToggleKey;    /**< @brief True while capturing a new Neural Rendering toggle key. */
+		bool& settingNeuralRenderingCompareKey;   /**< @brief True while capturing a new Neural Rendering comparison screenshot key. */
+		bool& settingNeuralRenderingScaleUpKey;   /**< @brief True while capturing a new Neural Rendering scale up key. */
+		bool& settingNeuralRenderingScaleDownKey; /**< @brief True while capturing a new Neural Rendering scale down key. */
+		bool& settingDclfCaptureKey;              /**< @brief True while capturing a new diagnostic capture key. */
 	};
 
 	/**
 	 * @brief Renders the General Settings page with tabbed sub-sections.
 	 *
-	 * Draws a tab bar containing Shaders, Keybindings, and Interface tabs.
+	 * Draws a tab bar containing Shaders, Keybindings, Interface, Simulation and Diagnostic Capture tabs.
+	 * Menu::Settings::LastSettingsSection picks the tab to open, once.
 	 * The Interface tab further contains sub-tabs for Behavior, Themes, Fonts,
 	 * Styling, and Colors.
 	 *
@@ -91,7 +92,7 @@ public:
 	static void RenderLanguageSection();
 	/** @brief General interface options (animations, window and layout, tooltips); drawn on the Behavior tab. */
 	static void RenderInterfaceOptions();
-	/** @brief The status bar toggle, background blur, menu fade and the theme cursor. */
+	/** @brief The status bar toggle, menu fade and the menu's cursor. */
 	static void RenderHeaderEffectsSection();
 	/** @brief Theme preset picker with save, save-as and delete. */
 	static void RenderThemesSection();
@@ -112,6 +113,8 @@ private:
 	static void RenderKeybindingsTab(
 		SettingsState& state);
 	static void RenderInterfaceTab();
+	static void RenderSimulationTab();
+	static void RenderCaptureTab();
 
 	// Interface sub-tabs
 	static void RenderBehaviorTab();

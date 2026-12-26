@@ -1,6 +1,6 @@
 #pragma once
 
-#include <BS_thread_pool.hpp>
+#include <ORGModuleServices/Async/GraphScheduler.h>
 #include <atomic>
 #include <deque>
 #include <efsw/efsw.hpp>
@@ -266,22 +266,24 @@ namespace SIE
 			completionTime.store(0, std::memory_order_relaxed);
 		}
 
-		/** @brief Blocks until a dispatch slot and some work (a queued permutation-matrix
-		 *  task, or -- only once the matrix is empty -- a queued aux closure) are both
-		 *  available, or the stop token is signalled. The matrix always wins admission
-		 *  over aux when both are ready, preserving LPT priority ordering. */
-		std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken);
+		/** @brief A compile job's work, taken when the job starts: a queued permutation-matrix task, or -- only once the matrix is
+		 *  empty -- a queued aux closure. None when nothing is queued. The matrix always wins over aux, preserving LPT priority
+		 *  ordering. Under compilationMutex. */
+		std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> TakeNextLocked();
+		/** @brief Under compilationMutex: how much is queued for compile jobs to take. */
+		size_t QueuedWorkLocked() const { return directTasks.size() + availableTasks.size() + demandedTasks.size() + pendingAuxTasks.size(); }
+		/** @brief Queues a job the compile jobs take before the matrix (ShaderCache::RunCompileJob). */
+		void EnqueueDirect(std::function<void()> work);
 		/** @brief Enqueues a task for compilation. */
 		void Add(const ShaderCompilationTask& task);
 		/** @brief Marks a task as finished and records its timing metrics. */
 		void Complete(const ShaderCompilationTask& task);
-		/** @brief Frees a dispatch slot and wakes TryTakeNext(). Call even on a stale-generation
-		 *  task -- it still held a real slot, and nothing else wakes a waiter blocked on it. */
-		void ReleaseDispatchSlot();
+		/** @brief A compile job ended, or was dropped before it started (a_started false): frees its slot and dispatches what the
+		 *  slot lets run. */
+		void ReleaseDispatchSlot(bool a_started);
 		/** @brief Queues a compile closure that isn't a ShaderCompilationTask (currently:
-		 *  standalone compute-shader compiles from PostProcessFeature::CompileComputeShadersAsync)
-		 *  to share the same dispatchedTasksInFlight budget as the main permutation matrix,
-		 *  instead of being submitted to compilationPool independently of it. Wakes TryTakeNext(). */
+		 *  standalone shader compiles from EnqueueStandaloneShaderCompile)
+		 *  to share the same dispatchedTasksInFlight budget as the main permutation matrix. Dispatches a job for it. */
 		void EnqueueAux(std::function<void()> work);
 		/** @brief Resets all task queues and counters for a fresh compilation pass. */
 		void Clear();
@@ -294,10 +296,11 @@ namespace SIE
 		std::atomic<uint64_t> completedTasks = 0;
 		std::atomic<uint64_t> totalTasks = 0;
 		std::atomic<uint64_t> failedTasks = 0;
-		std::atomic<uint32_t> dispatchedTasksInFlight = 0;  // Admission budget enforced by TryTakeNext()
+		std::atomic<uint32_t> dispatchedTasksInFlight = 0;  // compile jobs queued or running: at most the background arena's width
+		uint32_t jobsNotStarted = 0;                        // of those, the ones queued; under compilationMutex
 		std::atomic<uint64_t> cacheHitTasks = 0;            // number of compiles of a previously seen shader combo
 		std::atomic<uint64_t> diskHitTasks = 0;             // tasks resolved from disk cache rather than compiled
-		std::atomic_bool sourceCompiled = false;            // current batch reached the compiler, not only the disk cache
+		std::atomic_bool sourceCompiled = false;            // current batch reached the compiler, not only the shader store
 		std::atomic<uint64_t> slowTasks = 0;                // shaders taking >= 2s
 		std::atomic<uint64_t> verySlowTasks = 0;            // shaders taking >= 8s
 		std::atomic<uint32_t> heavyTasksInFlight = 0;       // number of dispatched heavy (>= kHeavyPriorityThreshold) tasks still running
@@ -348,16 +351,16 @@ namespace SIE
 		std::set<ShaderCompilationTask, TaskPriorityLess> demandedTasks;
 		std::set<ShaderCompilationTask, TaskPriorityLess> tasksInProgress;
 		std::set<ShaderCompilationTask, TaskPriorityLess> processedTasks;  // completed or failed
-		std::deque<std::function<void()>> pendingAuxTasks;                 // see EnqueueAux/TryTakeNext
-		std::condition_variable_any conditionVariable;
+		std::deque<std::function<void()>> pendingAuxTasks;                 // see EnqueueAux/TakeNextLocked
+		std::deque<std::function<void()>> directTasks;                     // see EnqueueDirect
 	};
 
 	struct ShaderCacheResult
 	{
-		winrt::com_ptr<ID3DBlob> blob;
-		ShaderCompilationTask::Status status;
+		winrt::com_ptr<ID3DBlob> blob;        /**< null when failed, and when compiled but the shader store keeps the bytes (AddCompletedShader) */
+		ShaderCompilationTask::Status status; /**< Completed marks the shader compiled, whether or not blob is kept */
+		system_clock::time_point compileTime = system_clock::now();
 		bool loadedFromDisk = false; /**< true when the shader blob was read from the disk cache rather than compiled */
-		std::wstring diskPath;
 	};
 
 	namespace SShaderCache
@@ -378,6 +381,7 @@ namespace SIE
 		};
 
 		using VertexShaderPtr = std::unique_ptr<RE::BSGraphics::VertexShader, VertexShaderDeleter>;
+
 	}
 
 	class UpdateListener;
@@ -390,6 +394,8 @@ namespace SIE
 			static ShaderCache instance;
 			return instance;
 		}
+		/** @brief Start-up: the cache's rows in the holder table (Snapshot/Holders.h). */
+		static bool RegisterHolders();
 
 		/** @brief Returns true if the shader type is one Bottled Shaders can replace. */
 		inline static bool IsSupportedShader(const RE::BSShader::Type type)
@@ -417,10 +423,11 @@ namespace SIE
 
 		/** @brief Returns true if any shader compilation tasks are in progress. */
 		bool IsCompiling();
-		/** Gets whether the shader cache is enabled. */
-		bool IsEnabled() const;
-		/** Sets whether the shader cache is enabled. */
-		void SetEnabled(bool value);
+		/**
+		 * @brief Queues a compile job outside the permutation matrix (Drawcall Limit Fix's stage precompiles). Compile jobs take it
+		 * before the matrix's tasks, within the same width. It counts toward IsCompiling until it returns. Any thread.
+		 */
+		void RunCompileJob(std::function<void()> a_job);
 		/** Gets whether shader compilation is asynchronous. */
 		bool IsAsync() const;
 		/** Sets whether shader compilation is asynchronous. */
@@ -442,17 +449,11 @@ namespace SIE
 		void SetDiskCache(bool value);
 		/** @brief Whether shaders compile with debug info: Shader Debug Info at startup, or RenderDoc attached. */
 		static bool IsDebugCompile();
-		/** @brief Deletes the entire on-disk shader cache directory. */
+		/** @brief Deletes the shader store and everything else in the on-disk cache folder, so every shader compiles again. */
 		void DeleteDiskCache();
 		/** @brief True after a user action cleared every shader, until the menu banner is dismissed. */
 		bool IsRecachePending() const { return recachePending; }
 		void SetRecachePending(bool value) { recachePending = value; }
-		void RemoveLegacyDiskCache();
-		void TrimDiskCache();
-		void InvalidateShaderSources();
-		void SetPrecompiling(bool value);
-		static uint32_t GetLiteLightingDescriptor(uint32_t descriptor);
-		static bool IsReflectionsCandidate(uint32_t descriptor);
 		/** Gets whether the filesystem watcher for hot-reload is active. */
 		bool UseFileWatcher() const;
 		/** Sets whether the filesystem watcher for hot-reload is active. */
@@ -462,6 +463,30 @@ namespace SIE
 		void StartFileWatcher();
 		/** @brief Stops the filesystem watcher and releases its resources. */
 		void StopFileWatcher();
+
+		/**
+		 * @brief Updates the shader modification time for the given shader type.
+		 *
+		 * This function checks if the shader's file modification time has changed or
+		 * forces an update based on the a_forceUpdate flag. If the file does not exist,
+		 * or the shader type is invalid, the update is skipped.
+		 *
+		 * @param a_type The shader type as a string (case insensitive).
+		 * @param a_forceUpdate If true, forces an update regardless of the actual file modification time.
+		 * @return true if the shader modification time was updated, false otherwise.
+		 */
+		bool UpdateShaderModifiedTime(const std::string& a_type, boolean a_forceUpdate = false);
+		/**
+		 * @brief Checks if the shader has been modified since the given time.
+		 *
+		 * This function compares the shader's last modification time against the provided
+		 * time point to determine if it has been updated.
+		 *
+		 * @param a_type The shader type as a string (case insensitive).
+		 * @param a_current The time point to compare against.
+		 * @return true if the shader has been modified after the given time point, false otherwise.
+		 */
+		bool ShaderModifiedSince(const std::string& a_type, system_clock::time_point a_current);
 
 		void Clear();
 		void Reload(const std::function<void()>& activate);
@@ -489,32 +514,42 @@ namespace SIE
 		bool Clear(const std::string& a_path);
 
 		/**
-		 * @brief Publishes a compile result and wakes threads waiting on its key.
+		 * @brief Records a compile's outcome: compiled with a_blob, or failed without one, and wakes threads waiting on its key. The
+		 * map keeps the bytes only when the shader store does not save them (no disk cache). Otherwise the entry stays compiled without
+		 * them, and a later request for the same key reads them back from the store (ClaimCompilation). The shader objects made from
+		 * a_blob are the caller's.
 		 * @param a_key The key ClaimCompilation was given; empty recomputes it from the current defines, which a
 		 *        runtime define change since the claim would make differ and leave the claimed key Pending.
 		 */
-		bool AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk = false, const std::string& a_key = {}, std::wstring diskPath = {});
+		bool AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk = false, const std::string& a_key = {});
+		/** @brief Native modes: records that the graph's stages for a descriptor were built, or failed to build, by its compile task. */
+		void AddBuiltStages(ShaderClass a_class, const RE::BSShader& a_shader, uint32_t a_descriptor, bool a_built, bool a_fromStore);
 
 		enum class ClaimResult
 		{
-			CacheHit,  // Already compiled; use the returned blob
-			Claimed,   // Claimed as Pending; caller must compile and call AddCompletedShader
+			CacheHit,  // Already compiled and its bytes kept; use the returned blob
+			Claimed,   // The caller must get it from the store, which compiles what it lacks, and call AddCompletedShader
 			Failed     // Previous attempt failed; skipped until invalidation drops the entry
 		};
 		std::pair<ClaimResult, winrt::com_ptr<ID3DBlob>> ClaimCompilation(const std::string& key);
 		void ResolvePendingFailure(const std::string& key);
 
+		/** @brief Whether the key compiled successfully since its source last changed. Says nothing of whether its bytes are kept. */
+		bool IsShaderCompleted(const std::string& a_key);
+		bool IsShaderCompleted(const SIE::ShaderCompilationTask& a_task);
 		bool IsShaderLoadedFromDisk(const std::string& a_key);
-		std::wstring GetShaderDiskPath(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor);
 		ShaderCompilationTask::Status GetShaderStatus(const std::string& a_key);
 		std::string GetShaderStatsString(bool a_timeOnly = false);
 
 		/** @brief Requests a vertex shader; startup precompiles (a_precompile) are skipped in background mode. */
+		/**
+		 * @brief CS's shader for a descriptor, asked for when it has none yet. In the native modes there is none, so the answer is null
+		 * and a_precompile asks for the graph's stages instead, as one counted task.
+		 */
 		RE::BSGraphics::VertexShader* GetVertexShader(const RE::BSShader& shader, uint32_t descriptor, bool a_precompile = false);
 		/** @brief Requests a pixel shader; startup precompiles (a_precompile) are skipped in background mode. */
 		RE::BSGraphics::PixelShader* GetPixelShader(const RE::BSShader& shader,
 			uint32_t descriptor, bool a_precompile = false);
-		RE::BSGraphics::PixelShader* FindPixelShader(const RE::BSShader& shader, uint32_t descriptor);
 		bool HasPixelShaders(RE::BSShader::Type type, std::span<const uint32_t> descriptors);
 		RE::BSGraphics::ComputeShader* GetComputeShader(const RE::BSShader& shader,
 			uint32_t descriptor);
@@ -541,10 +576,10 @@ namespace SIE
 		/// ID3D11ComputeShader interface.
 		using StandaloneShaderReadyCallback = std::function<void(ID3D11DeviceChild*)>;
 
-		/// @brief Compile (or load from the disk cache) a standalone vertex/pixel/compute
+		/// @brief Compile (or load from the persistent shader store) a standalone vertex/pixel/compute
 		///        shader on the shared compilation pool, off the calling thread.
 		/// @param sourcePath  HLSL source path under Data/Shaders (e.g.
-		///                    Data\Shaders\PostProcessing\Vignette\vignette.ps.hlsl).
+		///                    Data\\Shaders\\PostProcessing\\Vignette\\vignette.ps.hlsl).
 		/// @param entryPoint  HLSL entry function name.
 		/// @param defines     Preprocessor macro name/value pairs; the caller must
 		///                    keep each string alive until the callback fires
@@ -558,10 +593,10 @@ namespace SIE
 			StandaloneShaderClass shaderClass,
 			StandaloneShaderReadyCallback onReady);
 
-		/// @brief Compile (or load from the disk cache) a standalone compute shader
-		///        on the shared compilation pool, off the calling thread.
+		/// @brief Compile (or load from the persistent shader store) a standalone compute shader
+		///        through Util::CompileShader on the shared compilation pool, off the calling thread.
 		/// @param sourcePath  HLSL source path under Data/Shaders (e.g.
-		///                    Data\Shaders\PostProcessing\DoF\dof.cs.hlsl).
+		///                    Data\\Shaders\\PostProcessing\\DoF\\dof.cs.hlsl).
 		/// @param entryPoint  HLSL entry function name.
 		/// @param defines     Preprocessor macro name/value pairs; the caller must
 		///                    keep each string alive until the callback fires
@@ -573,6 +608,11 @@ namespace SIE
 			std::vector<std::pair<const char*, const char*>> defines,
 			ComputeShaderReadyCallback onReady);
 
+		/// @brief Source files may have changed, so the next builds must read them again.
+		///        A feature calls this before it recompiles its own shaders.
+		void ReloadShaderSources();
+
+		void RecordShader(const std::string& key, ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, ShaderCacheResult a_result);
 		RE::BSGraphics::VertexShader* MakeAndAddVertexShader(const RE::BSShader& shader,
 			uint32_t descriptor);
 		RE::BSGraphics::PixelShader* MakeAndAddPixelShader(const RE::BSShader& shader,
@@ -594,6 +634,19 @@ namespace SIE
 			return defines;
 		}
 
+		/**
+		 * @brief The preprocessor defines a permutation is compiled with (without the developer-mode
+		 * debug defines): the shader-class define, the global feature defines and the permutation's own.
+		 * For compilers other than D3DCompile, e.g. Drawcall Limit Fix's SPIR-V builds.
+		 */
+		static std::vector<std::pair<std::string, std::string>> GetCompileDefines(const RE::BSShader& shader, ShaderClass shaderClass, uint32_t descriptor);
+
+		/**
+		 * @brief GetCompileDefines from the shader type alone, for a permutation described before the engine made its shader object.
+		 * Not for ImageSpace, whose defines come from the object.
+		 */
+		static std::vector<std::pair<std::string, std::string>> GetCompileDefines(RE::BSShader::Type type, ShaderClass shaderClass, uint32_t descriptor);
+
 		uint64_t GetCachedHitTasks();
 		uint64_t GetCompletedTasks();
 		uint64_t GetFailedTasks();
@@ -607,13 +660,21 @@ namespace SIE
 		uint64_t GetTotalTasks();
 		/** @brief Standalone compiles queued or running, which IsCompiling() does not count. */
 		uint32_t GetStandalonePending() const { return standalonePending.load(std::memory_order_relaxed); }
-		uint64_t GetDiskHitTasks();
-		/** @brief True once a shader of the current batch was compiled rather than loaded from disk. */
+		/** @brief True once a shader of the current batch was compiled rather than loaded from the store. */
 		bool HasCompiledFromSource() const { return compilationSet.sourceCompiled.load(std::memory_order_relaxed); }
-		/** @brief HasCompiledFromSource() for the standalone compiles. */
-		bool HasStandaloneCompiledFromSource() const { return standaloneSourceCompiled.load(std::memory_order_relaxed); }
 		void MarkCompiledFromSource() { compilationSet.sourceCompiled.store(true, std::memory_order_relaxed); }
+		uint64_t GetDiskHitTasks();
 		void IncCacheHitTasks();
+		/** @brief Where the shader store lives and how much it holds. */
+		struct ShaderStoreUsage
+		{
+			std::string path;  ///< Absolute, UTF-8
+			uint64_t artifacts = 0;
+			uint64_t bytes = 0;
+			uint64_t maxBytes = 0;
+		};
+		/** @brief Measures the shader store on disk. This walks its folder, so call it away from the frame. */
+		ShaderStoreUsage GetShaderStoreUsage();
 		void ToggleErrorMessages();
 		void DisableShaderBlocking();
 		void IterateShaderBlock(bool a_forward = true);
@@ -636,33 +697,25 @@ namespace SIE
 		 * @param a_type The shader type (e.g., Grass, Sky, Water) to be cleared from the map.
 		 */
 		void ClearShaderMap(RE::BSShader::Type a_type);
+		void InsertModifiedShaderMap(const std::string& a_shader, std::chrono::time_point<std::chrono::system_clock> a_time);
+		std::chrono::time_point<std::chrono::system_clock> GetModifiedShaderMapTime(const std::string& a_shader);
 
 		ShaderFileDependencyTracker* GetDependencyTracker() { return dependencyTracker.get(); }
 
-		static constexpr int32_t kLowCoreCompilationThreadThreshold = 8;
-		static constexpr int32_t kLowCoreReservedCompilationThreads = 1;
-		static constexpr int32_t kDefaultReservedCompilationThreads = 2;
-
-		static int32_t GetDefaultCompilationThreadCount()
-		{
-			const auto threadCount = static_cast<int32_t>(std::thread::hardware_concurrency());
-			const auto reservedThreads = threadCount <= kLowCoreCompilationThreadThreshold ? kLowCoreReservedCompilationThreads : kDefaultReservedCompilationThreads;
-			return std::max(threadCount - reservedThreads, 1);
-		}
-
-		// Reserve fewer threads on low-core systems to avoid overly slow startup compilation.
-		// Management and file watcher run on dedicated jthreads, not pool slots.
-		// Background (in-game): half of P-cores only, to avoid starving the render thread.
-		int32_t compilationThreadCount = GetDefaultCompilationThreadCount();
-		int32_t backgroundCompilationThreadCount = std::max(static_cast<int32_t>(Util::GetPerformanceCoreCount()) / 2, 1);
-		// Never freed: at process exit its destructor would wait forever for a compile whose thread Windows has already killed.
-		BS::thread_pool<>& compilationPool = *new BS::thread_pool<>{ static_cast<std::size_t>(compilationThreadCount) };
-		std::jthread managementJthread;  // dedicated thread for ManageCompilationSet (not in pool)
+		/**
+		 * @brief Starts compile jobs for what is queued, while fewer run than the scheduler's background arena allows: every worker
+		 * while no world frame renders, a quarter of them in the world. Each job takes the best queued task
+		 * when it starts. Any thread, without compilationMutex.
+		 */
+		void DispatchCompilations();
+		/** @brief Compile jobs queued or running. */
+		uint32_t GetCompilationJobs() const { return compilationSet.dispatchedTasksInFlight.load(std::memory_order_relaxed); }
+		/** @brief How many compile jobs may run at once now: the background arena's width, less the normal arena's. */
+		static uint32_t GetCompilationJobLimit();
 		/** @brief Switches compilation mode, dropping unstarted precompiles when entering background mode, and wakes the dispatcher. */
 		void SetBackgroundCompilation(bool value);
 		std::atomic_bool backgroundCompilation{ false };
 		std::atomic<uint32_t> standalonePending{ 0 };  ///< EnqueueStandaloneShaderCompile calls whose callback has not returned.
-		std::atomic_bool standaloneSourceCompiled{ false };
 		bool menuLoaded = false;
 
 		enum class LightingShaderTechniques
@@ -704,22 +757,20 @@ namespace SIE
 			return GetLightingTechnique(a_passEnum - LightingTechniqueStart);
 		}
 
-		enum class LightingShaderFlags : uint32_t
+		enum class LightingShaderFlags
 		{
 			VC = 1 << 0,
 			Skinned = 1 << 1,
 			ModelSpaceNormals = 1 << 2,
-			// flags 3 to 8 are unused by vanilla
+			// Bits 3-8 hold light counts in raw techniques and are free in vanilla shader descriptors.
 			// Bottled Shaders start
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
-			LandscapeSeams = 1 << 5,
-			EyeShading = 1 << 5,
-			FurShells = 1 << 6,
-			// Shares FurShells: PBR_MATO only with ProjectedUV and without TruePbr, and fur shells skip that combination
-			PbrMato = 1 << 6,
+			LandscapeSeams = 1 << 5,  // Runtime pixel bit on land: stripped from lookups, read by Lighting.hlsl
+			EyeShading = 1 << 5,      // Envmap and Eye pixel descriptors
+			PbrMato = 1 << 6,         // Pixel descriptor only; raw techniques carry a shadow light count here.
+			FurShells = 1 << 6,       // Never with PbrMato, which needs ProjectedUV without TruePbr
 			FurShellsDepth = 1 << 7,
-			Reflections = 1 << 8,
 			// Bottled Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,
@@ -731,18 +782,13 @@ namespace SIE
 			AnisoLighting = 1 << 16,  // Reused for glint with PBR
 			AmbientSpecular = 1 << 17,
 			WorldMap = 1 << 18,
-			// Shares the world map bit on skinned draws: the world map never draws skinned geometry
-			SoftBody = 1 << 18,
+			SoftBody = 1 << 18,  // Skinned descriptors only: the world map draws no skinned geometry
 			BaseObjectIsSnow = 1 << 19,
 			DoAlphaTest = 1 << 20,
 			Snow = 1 << 21,
 			CharacterLight = 1 << 22,
-			// CS: Tree Instancing's batched vertex shader. Shares CharacterLight, which ModifyShaderLookup clears from
-			// every lookup, and means this only on the TreeAnim technique
-			TreeInstancing = 1 << 22,
-			AdditionalAlphaMask = 1 << 23,
-			NoWetness = 1u << 29,
-			NoSnowCover = 1u << 30
+			TreeInstancing = 1 << 22,  // TreeAnim vertex descriptors, after ModifyShaderLookup cleared CharacterLight
+			AdditionalAlphaMask = 1 << 23
 		};
 
 		enum class BloodSplatterShaderTechniques
@@ -859,7 +905,7 @@ namespace SIE
 			MsnSpuSkinned = 1 << 25,
 			MotionVectorsNormals = 1 << 26,
 			Deferred = 1 << 27,
-			SoftBody = 1 << 29,
+			SoftBody = 1 << 29
 		};
 
 		enum class UtilityShaderFlags : uint64_t
@@ -869,7 +915,7 @@ namespace SIE
 			Skinned = 1 << 2,
 			Normals = 1 << 3,
 			BinormalTangent = 1 << 4,
-			TreeInstancing = 1 << 5,  // CS: Tree Instancing's batched vertex shader for trees and static objects
+			TreeInstancing = 1 << 5,
 			AlphaTest = 1 << 7,
 			LodLandscape = 1 << 8,
 			RenderNormal = 1 << 9,
@@ -911,7 +957,6 @@ namespace SIE
 			RE::BSShader::Type shaderType;
 			ShaderClass shaderClass;
 			uint32_t descriptor;
-			std::wstring diskPath;
 			uint32_t drawCalls = 0;
 			bool isActive = false;  // Used in current/recent frames
 			std::chrono::steady_clock::time_point lastUsed;
@@ -933,8 +978,6 @@ namespace SIE
 		void ResetFrameShaderTracking();
 		std::vector<ActiveShaderInfo> GetActiveShaders() const;
 
-		HANDLE managementThread = nullptr;
-
 	private:
 		struct hlslRecord
 		{
@@ -949,9 +992,7 @@ namespace SIE
 			}
 		};
 		ShaderCache();
-		void ManageCompilationSet(std::stop_token stoken);
-		void ProcessCompilationSet(std::stop_token stoken, SIE::ShaderCompilationTask task);
-		void QueueLightingDerivatives(const RE::BSShader& shader, uint32_t descriptor);
+		void ProcessCompilationSet(const org::async::TaskContext& a_context, SIE::ShaderCompilationTask task);
 
 		~ShaderCache();
 
@@ -969,10 +1010,9 @@ namespace SIE
 		/** @brief True when a compile that recorded `generation` and claimed `compiledKey` must not be inserted. */
 		bool IsStaleCompile(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, uint32_t generation, const std::string& compiledKey) const;
 
-		bool isEnabled = true;
 		bool isDiskCache = true;
 		bool isAsync = true;
-		bool showBackgroundOverlay = true;  ///< whether the progress popup renders for compiles queued after boot (see backgroundCompilation)
+		bool showBackgroundOverlay = true;
 		bool isDump = false;
 		bool hideError = false;
 		bool useFileWatcher = false;
@@ -985,9 +1025,20 @@ namespace SIE
 		std::atomic<uint64_t> shaderMapEpoch{ 1 };
 		std::mutex computeShadersMutex;
 		CompilationSet compilationSet;
+		// The compile jobs' scope, made at the first dispatch. StopCompilation and Reload cancel it; Reload makes a new one. Under
+		// compilationSet.compilationMutex, with compilationStopped.
+		org::async::Scope compileScope;
+		bool compilationStopped = false;
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};
 		std::mutex mapMutex;                                                                      // guard for shaderMap
+		// Under mapMutex: bumped by every change of shaderMap, and the failed count as of the last GetCurrentFailedCount, which the
+		// overlay asks every frame.
+		std::uint64_t shaderMapChanges = 0;
+		std::uint64_t failedCountChanges = UINT64_MAX;
+		std::uint64_t failedCount = 0;
 		std::condition_variable mapCV;                                                            // signalled when a Pending entry transitions to Completed/Failed
+		ankerl::unordered_dense::map<std::string, system_clock::time_point> modifiedShaderMap{};  // hashmap when a shader source file last modified
+		std::mutex modifiedMapMutex;                                                              // guard for modifiedShaderMap
 		ankerl::unordered_dense::map<std::string, std::set<hlslRecord>> hlslToShaderMap{};        // hashmap linking specific hlsl files to shader keys in shaderMap
 		std::mutex hlslMapMutex;                                                                  // guard for hlslToShaderMap
 
@@ -997,8 +1048,6 @@ namespace SIE
 		UpdateListener* listener = nullptr;
 
 		std::unique_ptr<ShaderFileDependencyTracker> dependencyTracker;
-
-		std::atomic_bool precompiling = false;
 	};
 
 	// Inherits from the abstract listener class, and implements the the file action handler

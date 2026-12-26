@@ -200,7 +200,7 @@ namespace CameraFXModifiers
 				generic.radialStart = mod[Mod::kRadialBlurStart];
 				generic.radialRampDown = mod[Mod::kRadialBlurRampdown];
 				generic.radialDownStart = mod[Mod::kRadialBlurDownStart];
-				generic.radialCenter = { mod[Mod::kRadialBlurCenterX], mod[Mod::kRadialBlurCenterY] };
+				generic.radialCenter = float2{ mod[Mod::kRadialBlurCenterX], mod[Mod::kRadialBlurCenterY] };
 			}
 			if (mod[Mod::kDOFStrength] > generic.dofStrength) {
 				generic.dofStrength = mod[Mod::kDOFStrength];
@@ -211,17 +211,17 @@ namespace CameraFXModifiers
 		}
 
 		constexpr float kIdentityEpsilon = 1e-3f;
-		generic.cinematic = { Ratio(cinematic.x, start.x), Ratio(cinematic.y, start.y), Ratio(cinematic.z, start.z) };
+		generic.cinematic = float3{ Ratio(cinematic.x, start.x), Ratio(cinematic.y, start.y), Ratio(cinematic.z, start.z) };
 		const float tintAmount = std::min(tintMax, 1.0f);
 		if (tintAmount > baseTint + kIdentityEpsilon && tintTotal > 0.0f) {
 			const float3 merged = tintWeighted / tintTotal;
 			const float residual = std::clamp((tintAmount - baseTint) / std::max(1.0f - baseTint, kIdentityEpsilon), 0.0f, 1.0f);
 			const float3 color = (merged * tintAmount - baseTintColor * (baseTint * (1.0f - residual))) / std::max(residual, kIdentityEpsilon);
-			generic.tint = { std::max(color.x, 0.0f), std::max(color.y, 0.0f), std::max(color.z, 0.0f), residual };
+			generic.tint = float4{ std::max(color.x, 0.0f), std::max(color.y, 0.0f), std::max(color.z, 0.0f), residual };
 		}
 		if (fadeTotal > 0.0f) {
 			const float3 color = fadeWeighted / fadeTotal;
-			generic.fade = { color.x, color.y, color.z, std::min(fadeMax, 1.0f) };
+			generic.fade = float4{ color.x, color.y, color.z, std::min(fadeMax, 1.0f) };
 		}
 
 		generic.active = std::abs(generic.cinematic.x - 1.0f) > kIdentityEpsilon || std::abs(generic.cinematic.y - 1.0f) > kIdentityEpsilon ||

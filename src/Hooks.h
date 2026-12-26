@@ -17,6 +17,13 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	/** @brief BSBatchRenderer::RenderPassImmediately itself, for every caller: prefetches the next pass of the batch. */
+	struct BSBatchRenderer_RenderPassImmediately1
+	{
+		static void thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags);
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	/** @brief Installs all hooks, detours, and memory patches for the rendering pipeline, input handling, and shader management. */
 	void Install();
 
@@ -25,4 +32,7 @@ namespace Hooks
 
 	/** @brief Installs the optional pre-input feature callback, returning false if attachment fails. */
 	bool InstallBeforeInputPoll();
+
+	/** @brief Stops the game with an explanation when its device creation failed. The engine uses the device without checking for one. */
+	void RequireDevice(HRESULT a_result, const wchar_t* a_adapter);
 }

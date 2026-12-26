@@ -531,7 +531,7 @@ void HeatHaze::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto state = globals::state;
-	if (!state || !state->inWorld || !globals::shaderCache->IsEnabled())
+	if (!state || !state->inWorld)
 		return;
 	if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
 		return;
@@ -570,9 +570,9 @@ void HeatHaze::Draw()
 		return;
 
 	const float2 size{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) };
-	const float2 resolution = Util::ConvertToDynamic(size);
+	const float2 resolution = Util::RenderSize();
 
-	frameData.UVMax = { std::max(resolution.x - 1.0f, 0.5f) / size.x, std::max(resolution.y - 1.0f, 0.5f) / size.y };
+	frameData.UVMax = float2{ std::max(resolution.x - 1.0f, 0.5f) / size.x, std::max(resolution.y - 1.0f, 0.5f) / size.y };
 	frameData.Time = time;
 	frameData.Strength = settings.Strength;
 	frameConstants->Update(frameData);

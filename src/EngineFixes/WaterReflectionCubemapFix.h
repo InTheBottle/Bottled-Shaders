@@ -1,41 +1,24 @@
 #pragma once
 
-#include "EngineFix.h"
-
-struct WaterReflectionCubemapFix : EngineFix
+/**
+ * @brief Keeps the engine's reflection cube current outdoors, where Dynamic Cubemaps and IBL read it every frame, and clears it
+ * when the scene changes. The capture's water update (RenderGraph/Native/WaterEffects.cpp) calls it.
+ */
+struct WaterReflectionCubemapFix
 {
-	std::string GetName() override { return "Water Reflection Cubemap Fix"; }
+	/** @brief Whether the cell or worldspace changed since the last call. Game side. */
+	static bool SceneChanged();
 
-	void Install() override;
+	/** @brief Clears the reflection cube's faces. Render side. */
+	static void ClearCubemap();
 
-	static bool HasExteriorCapture() { return captureCell != nullptr; }
+	/** @brief Updates CS's exterior reflection on a sky-lit exterior frame. Call it only when no water reflection rendered a face that frame. */
+	static void RenderExteriorCubemap(bool a_mapOpen);
+
+	static bool HasExteriorCapture() { return captureCell.load(std::memory_order_relaxed) != nullptr; }
 
 private:
-	static void ResetCubemapOnSceneChange();
-	/** @brief Renders the reflection cubemap on sky-lit exterior frames where no water reflection rendered it. */
-	static void RenderExteriorCubemap();
-
 	/** @brief CS's own dynamic reflection, built like an exterior water's; it lives for the session. */
 	static inline RE::TESWaterReflections* exteriorReflections = nullptr;
-	static inline const RE::TESObjectCELL* captureCell = nullptr;
-	/** @brief Frame in which a reflection cubemap face last rendered. */
-	static inline uint lastCubemapFrame = UINT32_MAX;
-
-	struct Main_RenderWaterEffects
-	{
-		static void thunk();
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct BSWaterShader_SetupGeometry
-	{
-		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags);
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct BSCubeMapCamera_RenderCubemap
-	{
-		static void thunk(RE::NiAVObject* camera, int faces, bool a3, bool a4, bool a5);
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
+	static inline std::atomic<const RE::TESObjectCELL*> captureCell = nullptr;
 };

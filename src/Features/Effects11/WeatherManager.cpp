@@ -1,4 +1,5 @@
 #include "WeatherManager.h"
+#include "Snapshot/EngineReads.h"
 
 #include "EffectManager.h"
 #include "PresetManager.h"
@@ -175,7 +176,14 @@ uint32_t WeatherManager::ParseHexID(const std::string& hexStr)
 void WeatherManager::LoadLocationWeather()
 {
 	std::filesystem::path locationWeatherPath = PresetManager::GetSingleton().GetENBSeriesPath() / "_locationweather.ini";
-	locationWeatherMap.clear();
+	// Built here and published once: Effects11::Capture reads it on the game thread meanwhile.
+	auto map = std::make_shared<LocationWeatherMap>();
+	struct Publish
+	{
+		std::atomic<std::shared_ptr<const LocationWeatherMap>>& target;
+		std::shared_ptr<LocationWeatherMap>& map;
+		~Publish() { target.store(std::move(map), std::memory_order_release); }
+	} publish{ locationWeatherMap, map };
 
 	if (!std::filesystem::exists(locationWeatherPath)) {
 		logger::info("[WeatherManager] _locationweather.ini not found, location weather disabled");
@@ -233,7 +241,7 @@ void WeatherManager::LoadLocationWeather()
 				uint32_t locationID = ParseHexID(locationStr) & LocalFormIDMask;
 				uint32_t fakeWeatherID = ParseHexID(weatherStr);
 				if (locationID != 0 && fakeWeatherID != 0) {
-					locationWeatherMap[worldSpaceID][locationID] = fakeWeatherID;
+					(*map)[worldSpaceID][locationID] = fakeWeatherID;
 				}
 			} catch (...) {
 				continue;
@@ -241,7 +249,7 @@ void WeatherManager::LoadLocationWeather()
 		}
 	}
 
-	logger::info("[WeatherManager] Loaded location weather for {} worldspaces", locationWeatherMap.size());
+	logger::info("[WeatherManager] Loaded location weather for {} worldspaces", map->size());
 }
 
 uint32_t WeatherManager::GetEffectiveWeatherID(uint32_t actualWeatherID)
@@ -251,11 +259,13 @@ uint32_t WeatherManager::GetEffectiveWeatherID(uint32_t actualWeatherID)
 		return actualWeatherID;
 	}
 
-	if (locationWeatherMap.empty()) {
+	const auto locations = locationWeatherMap.load(std::memory_order_acquire);
+	if (!locations || locations->empty()) {
 		return actualWeatherID;
 	}
 
-	auto player = RE::PlayerCharacter::GetSingleton();
+	// Called from Effects11::Capture, on the game thread.
+	auto player = CS_ENGINE_READ(Player, CapturePoint, RE::PlayerCharacter::GetSingleton());
 	if (!player) {
 		return actualWeatherID;
 	}
@@ -290,8 +300,8 @@ uint32_t WeatherManager::GetEffectiveWeatherID(uint32_t actualWeatherID)
 		return actualWeatherID;
 	}
 
-	auto worldIt = locationWeatherMap.find(worldSpaceID);
-	if (worldIt == locationWeatherMap.end()) {
+	auto worldIt = locations->find(worldSpaceID);
+	if (worldIt == locations->end()) {
 		return actualWeatherID;
 	}
 

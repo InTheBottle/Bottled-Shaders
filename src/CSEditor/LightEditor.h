@@ -28,6 +28,9 @@ struct LightEditor : ExternalTool
 	/** @brief Gather all active scene lights into the internal list for display and editing. */
 	void GatherLights();
 
+	/** @brief The editor closed: lets go of the scene's lights it kept for the list. */
+	static void ReleaseSceneLights();
+
 	/** @brief Reset all light overrides to their original values. */
 	void ResetOverrides();
 
@@ -161,7 +164,7 @@ private:
 	std::string lightSearch;
 
 	std::vector<LightInfo> lights = {};
-	std::unordered_map<RE::TESObjectREFR*, uint32_t> lightsAttached = {};
+	std::unordered_map<const void*, uint32_t> lightsAttached = {};  // by reference, a key
 
 	LightInfo selected = {};
 	LightInfo previous = {};

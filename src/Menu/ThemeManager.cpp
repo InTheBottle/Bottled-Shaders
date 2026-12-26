@@ -1,14 +1,15 @@
 #include "ThemeManager.h"
 #include "../Menu.h"
+#include "Snapshot/EngineReads.h"
 #include "ThemePresets.h"
 
-#include "BackgroundBlur.h"
 #include "FontAtlasState.h"
 #include "Fonts.h"
 #include "I18n/I18n.h"
 #include "IconsFontAwesome5.h"
 #include "IconsGameIcons.h"
 #include "IconsTabler.h"
+#include "ImGuiRenderer.h"
 
 #include <algorithm>
 #include <array>
@@ -22,7 +23,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include <imgui_impl_dx11.h>
 #include <imgui_internal.h>
 
 #include "RE/Skyrim.h"
@@ -58,7 +58,7 @@ namespace
 		}
 	}
 
-	bool IsSimplifiedChineseLocale(const std::string& locale)
+	[[maybe_unused]] bool IsSimplifiedChineseLocale(const std::string& locale)
 	{
 		return locale == "zh" ||
 		       locale == "zh_CN" ||
@@ -671,9 +671,9 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 		}
 	}
 
-	ImGui_ImplDX11_InvalidateDeviceObjects();
+	ImGuiRenderer::InvalidateDeviceObjects();
 
-	if (!ImGui_ImplDX11_CreateDeviceObjects()) {
+	if (!ImGuiRenderer::CreateDeviceObjects()) {
 		logger::error("ReloadFont: Failed to create device objects");
 
 		// Emergency fallback: restore with default font and retry device objects
@@ -685,8 +685,8 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 
 		bool recoverySucceeded = false;
 		if (fallbackFont && io.Fonts->Build()) {
-			ImGui_ImplDX11_InvalidateDeviceObjects();
-			if (ImGui_ImplDX11_CreateDeviceObjects()) {
+			ImGuiRenderer::InvalidateDeviceObjects();
+			if (ImGuiRenderer::CreateDeviceObjects()) {
 				atlas.loadedFontRoles.fill(fallbackFont);
 				io.FontDefault = fallbackFont;
 				atlas.cachedFontName = "ImGui Default";
@@ -1043,9 +1043,10 @@ float ThemeManager::ResolveFontSize(const Menu& menu)
 
 	// Compute dynamic size from screen resolution
 	float dynamicSize;
-	if (globals::game::graphicsState && globals::game::graphicsState->screenHeight > 0) {
+	const auto* graphicsState = CS_ENGINE_READ(GraphicsState, Other, globals::game::graphicsState);
+	if (graphicsState && graphicsState->screenHeight > 0) {
 		// Use current screen height
-		dynamicSize = (float)globals::game::graphicsState->screenHeight * Constants::DEFAULT_FONT_RATIO;
+		dynamicSize = (float)graphicsState->screenHeight * Constants::DEFAULT_FONT_RATIO;
 	} else {
 		// Fallback: use default font size
 		logger::warn("ThemeManager::ResolveFontSize() - Falling back to Constants::DEFAULT_FONT_SIZE due to missing screen height.");

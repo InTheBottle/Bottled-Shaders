@@ -3,6 +3,7 @@
 #include "Browser/BrowserWidgets.h"
 #include "EditorWindow.h"
 #include "PaletteWindow.h"
+#include "Snapshot/EngineReads.h"
 #include "Utils/Climate.h"
 #include "Utils/Format.h"
 #include "Utils/UI.h"
@@ -606,11 +607,9 @@ namespace TOD
 
 	float GetCurrentGameTime()
 	{
-		auto sky = globals::game::sky;
-		if (sky) {
-			return std::clamp(sky->currentGameHour, 0.0f, 24.0f);
-		}
-		return 12.0f;  // Default to noon
+		// The menu reads the game view the game thread published.
+		const auto view = EditorWindow::PublishedGameView();
+		return view.hasSky ? std::clamp(view.skyGameHour, 0.0f, 24.0f) : 12.0f;  // Default to noon
 	}
 
 	void GetTimeOfDayFactors(float outFactors[4])
@@ -618,10 +617,10 @@ namespace TOD
 		using ColorTime = RE::TESWeather::ColorTime;
 		static_assert(Sunrise == static_cast<int>(ColorTime::kSunrise) && Day == static_cast<int>(ColorTime::kDay) &&
 					  Sunset == static_cast<int>(ColorTime::kSunset) && Night == static_cast<int>(ColorTime::kNight));
-		const auto sky = globals::game::sky;
+		const auto view = EditorWindow::PublishedGameView();
 		Util::Climate::ColorTimeWeights weights{};
-		if (sky && sky->currentClimate)
-			weights = Util::Climate::GetColorTimeWeights(*sky->currentClimate, GetCurrentGameTime());
+		if (view.climate)
+			weights = Util::Climate::GetColorTimeWeights(*view.climate, GetCurrentGameTime());
 		else
 			weights[Day] = 1.0f;
 		std::ranges::copy(weights, outFactors);
@@ -839,7 +838,7 @@ namespace TOD
 				float col4[4] = { colors[i].x, colors[i].y, colors[i].z, 1.0f };
 				float refCol[4] = { colorCache[scopedId].x, colorCache[scopedId].y, colorCache[scopedId].z, 1.0f };
 				if (ImGui::ColorPicker4((id + "_picker").c_str(), col4, ImGuiColorEditFlags_NoAlpha, refCol)) {
-					colors[i] = { col4[0], col4[1], col4[2] };
+					colors[i] = float3{ col4[0], col4[1], col4[2] };
 					changed = true;
 				}
 				ImGui::EndPopup();
@@ -1061,7 +1060,7 @@ namespace TOD
 				float col4[4] = { cachedColor.x, cachedColor.y, cachedColor.z, 1.0f };
 				float refCol[4] = { originalColorCache[scopedId].x, originalColorCache[scopedId].y, originalColorCache[scopedId].z, 1.0f };
 				if (ImGui::ColorPicker4("##picker", col4, ImGuiColorEditFlags_NoAlpha, refCol)) {
-					cachedColor = { col4[0], col4[1], col4[2] };
+					cachedColor = float3{ col4[0], col4[1], col4[2] };
 					colors[i] = cachedColor;
 					changed = true;
 				}

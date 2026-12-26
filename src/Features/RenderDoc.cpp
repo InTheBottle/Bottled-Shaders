@@ -12,7 +12,12 @@
 #include "Menu/MenuIcons.h"
 #include "Plugin.h"
 #include "State.h"
+#if !defined(CS_RELEASE_PROFILE)
+#	include "Testing/Testing.h"
+#endif
+#include "Utils/Switches.h"
 #include "Utils/UI.h"
+#include "Utils/VulkanLayers.h"
 
 #define I18N_KEY_PREFIX "feature.renderdoc."
 
@@ -53,6 +58,10 @@ bool RenderDoc::IsLoaded()
 
 void RenderDoc::Load()
 {
+	if (renderDocModule) {
+		return;
+	}
+
 	// Only load RenderDoc if the user has enabled capture
 	if (!enableRenderDocCapture) {
 		logger::debug("[RenderDoc] RenderDoc capture disabled, skipping initialization");
@@ -143,6 +152,13 @@ void RenderDoc::Load()
 		logger::warn("[RenderDoc] Failed to prepare capture directory/template: {}", e.what());
 	}
 
+	// DXVK resources can outlive RenderDoc's normal frame-usage tracking.
+	const bool refAll = !Switches::Off("CS_RENDERDOC_REF_ALL");
+	renderDocApi->SetCaptureOptionU32(eRENDERDOC_Option_RefAllResources, refAll ? 1 : 0);
+	// Reused command lists may have been recorded before capture begins.
+	renderDocApi->SetCaptureOptionU32(eRENDERDOC_Option_CaptureAllCmdLists, 1);
+	logger::info("[RenderDoc] Capture options: RefAllResources={}, CaptureAllCmdLists=1", refAll ? 1 : 0);
+
 	renderDocApi->MaskOverlayBits(eRENDERDOC_Overlay_None, eRENDERDOC_Overlay_None);
 	// Menu input owns capture hotkeys so they respect the configured frame count.
 	renderDocApi->SetCaptureKeys(nullptr, 0);
@@ -160,6 +176,32 @@ void RenderDoc::Load()
 
 	// Initialize capture count tracking
 	lastCaptureCount = renderDocApi->GetNumCaptures();
+
+	// Other plugins' overlays draw through DXVK on the game's Vulkan device, and RenderDoc replay requires DXVK's classic descriptor
+	// and conservative barrier paths. DXVK reads only the environment, so these are its variables as the environment holds them, not
+	// switches.
+	if (GetEnvironmentVariableA("DXVK_CONFIG", nullptr, 0) == 0) {
+		SetEnvironmentVariableA("DXVK_CONFIG",
+			"dxvk.enableDescriptorBuffer = False; dxvk.enableDescriptorHeap = False; "
+			"dxvk.enableGraphicsPipelineLibrary = False; dxvk.enableUnifiedImageLayouts = False; "
+			"d3d11.relaxedBarriers = False; d3d11.relaxedGraphicsBarriers = False");
+		logger::info("[RenderDoc] Applied DXVK capture config (legacy descriptor sets, strict barriers)");
+	} else {
+		logger::info("[RenderDoc] DXVK_CONFIG already set; leaving it untouched");
+	}
+	if (GetEnvironmentVariableA("DXVK_DEBUG", nullptr, 0) == 0) {
+		SetEnvironmentVariableA("DXVK_DEBUG", "markers");
+	}
+
+#if !defined(CS_RELEASE_PROFILE)
+	// For test runs: a "call renderdoc.capture" step captures the next frame (or the configured count), as the panel's button does.
+	::Testing::RegisterFeatureCommand("renderdoc", "capture", [](const std::string&, std::string& a_error) {
+		if (GetSingleton()->CaptureNow())
+			return true;
+		a_error = "RenderDoc could not start a capture (see the log)";
+		return false;
+	});
+#endif
 
 	logger::info("[RenderDoc] Successfully initialized");
 }
@@ -552,10 +594,27 @@ std::filesystem::path RenderDoc::GetCapturesPath() const
 	return Util::PathHelpers::GetCommunityShaderPath() / "Captures";
 }
 
+static std::filesystem::path FindRegisteredRenderDocLayerDll()
+{
+	const auto manifest = Util::VulkanLayers::FindImplicitManifest(L"renderdoc.json");
+	if (manifest.empty())
+		return {};
+	auto dllPath = manifest.parent_path() / L"renderdoc.dll";
+	std::error_code ec;
+	return std::filesystem::exists(dllPath, ec) ? dllPath : std::filesystem::path{};
+}
+
 std::filesystem::path RenderDoc::GetRenderDocDllPath() const
 {
-	// RenderDoc DLL should be in Data/Renderdoc/
-	return Util::PathHelpers::GetDataPath() / "Renderdoc" / "renderdoc.dll";
+	if (auto overridePath = Switches::Path("CS_RENDERDOC_DLL"); !overridePath.empty())
+		return overridePath;
+
+	// Bind the same DLL as the Vulkan layer to avoid two RenderDoc instances.
+	if (auto layerDll = FindRegisteredRenderDocLayerDll(); !layerDll.empty()) {
+		return layerDll;
+	}
+
+	return Util::PathHelpers::GetDataPath() / "SKSE" / "Plugins" / "CommunityShaders" / "bin" / "renderdoc.dll";
 }
 
 void RenderDoc::SaveSettings(json& o_json)
@@ -689,6 +748,21 @@ void RenderDoc::TriggerMultiFrameCapture(uint32_t a_frameCount)
 	renderDocApi->TriggerMultiFrameCapture(frameCount);
 
 	// Invalidate cache so it refreshes when next accessed (capture should appear in list)
+	InvalidateCaptureCache();
+}
+
+void RenderDoc::BeginSpan()
+{
+	if (renderDocApi)
+		renderDocApi->StartFrameCapture(nullptr, nullptr);
+}
+
+void RenderDoc::EndSpan()
+{
+	if (!renderDocApi)
+		return;
+	const bool written = renderDocApi->EndFrameCapture(nullptr, nullptr) == 1;
+	logger::info("[RenderDoc] The capture {}", written ? "is written" : "failed");
 	InvalidateCaptureCache();
 }
 

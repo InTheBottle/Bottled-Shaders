@@ -6,6 +6,7 @@
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Deferred.h"
+#include "Features/Effects11.h"
 #include "HDRDisplay.h"
 #include "LinearLighting.h"
 #include "Menu.h"
@@ -13,7 +14,6 @@
 #include "PostProcessing/HistogramAutoExposure.h"
 #include "ReverseZ.h"
 #include "ScreenshotFeature.h"
-#include "Features/Effects11.h"
 #include "State.h"
 #include "Upscaling.h"
 #include "Utils/FileSystem.h"
@@ -1527,7 +1527,7 @@ bool NeuralRendering::IsDLSSActive() const
 void NeuralRendering::RequestHistoryReset()
 {
 	pendingReset.store(true, std::memory_order_release);
-	globals::features::upscaling.pendingDLSSReset.store(true, std::memory_order_release);
+	globals::state->RequestHistoryReset();
 }
 
 void NeuralRendering::RequestComparisonCapture()
@@ -1617,7 +1617,7 @@ void NeuralRendering::UpdateIdle()
 	// The snapshot is complete here: FinishCategoryCapture() has added the forward draws.
 	std::optional<std::uint32_t> present;
 	if (materialCategoriesSnapshot && materialCategoriesSnapshot->srv) {
-		const auto guide = Util::ConvertToDynamic(float2{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight });
+		const auto guide = Util::RenderSize();
 		const auto width = std::min(static_cast<uint32_t>(guide.x), materialCategoriesSnapshot->desc.Width);
 		const auto height = std::min(static_cast<uint32_t>(guide.y), materialCategoriesSnapshot->desc.Height);
 		globals::profiler->BeginPass("NeuralRendering::CategoryPresence");
@@ -1684,7 +1684,7 @@ ID3D11Resource* NeuralRendering::PrepareUpscaleInput(ID3D11Resource* a_color, ID
 
 	auto renderer = globals::game::renderer;
 	const auto& upscaling = globals::features::upscaling;
-	auto renderSize = Util::ConvertToDynamic(float2{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight });
+	auto renderSize = Util::RenderSize();
 	const uint32_t renderWidth = static_cast<uint32_t>(renderSize.x);
 	const uint32_t renderHeight = static_cast<uint32_t>(renderSize.y);
 
@@ -1766,7 +1766,7 @@ void NeuralRendering::ResolveUpscaledFrame(Texture2D* a_upscaled)
 			auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 			// After the upscaler the colour input is display resolution, but depth and
 			// motion vectors are still the game's render-resolution targets.
-			const auto guideSize = Util::ConvertToDynamic(float2{ (float)nativeWidth, (float)nativeHeight });
+			const auto guideSize = Util::RenderSize();
 			Options options = MakeOptions();
 			options.guideWidth = static_cast<uint32_t>(guideSize.x);
 			options.guideHeight = static_cast<uint32_t>(guideSize.y);
@@ -2157,9 +2157,8 @@ NeuralRendering::DisplayTransform NeuralRendering::MakeDisplayTransform() const
 	auto& postProcessing = globals::features::postProcessing;
 	if (postProcessing.loaded && postProcessing.IsPipelineRunning()) {
 		auto* autoExposure = postProcessing.GetPipelineFeature<HistogramAutoExposure>(PostProcessing::FeaturePipelineIndex::AutoExposure);
-		if (autoExposure && autoExposure->enabled && autoExposure->GetAdaptationSRV()) {
+		if (autoExposure && autoExposure->enabled) {
 			display.postProcessExposure = true;
-			display.postProcessAdaptationSRV = autoExposure->GetAdaptationSRV();
 			const auto parameters = autoExposure->GetExposureParameters();
 			display.postProcessExposureScale = parameters.ExposureTarget * std::exp2(parameters.CompensationEV) / std::max(globals::state->preExposure, 1e-6f);
 			display.postProcessAdaptationRange[0] = parameters.LuminanceRange.x;
@@ -2234,7 +2233,7 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 	// Match HDROutputCS: the HDR redirect may hold linear color when Linear Lighting or Post Processing
 	// owns the output.
 	const auto& hdrDisplay = globals::features::hdrDisplay;
-	const bool sceneLinear = hdrDisplay.loaded && hdrDisplay.framebufferRedirected &&
+	const bool sceneLinear = hdrDisplay.loaded && hdrDisplay.IsHDREnabledForFrame() &&
 	                         ((IsLinearLightingActive() && !globals::features::effects11.ReplacedTonemapperThisFrame()) ||
 								 globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing);
 	options.colorDomain = sceneLinear ? ColorDomain::kSceneLinear : ColorDomain::kDisplayGamma;
@@ -2276,7 +2275,7 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 		}
 	}
 	// HDR gamma output uses 1.0 at paper white. Supply the display peak for highlight rolloff.
-	if (!sceneLinear && hdrDisplay.loaded && hdrDisplay.framebufferRedirected && hdrDisplay.settings.hdrPaperWhite > 0)
+	if (!sceneLinear && hdrDisplay.loaded && hdrDisplay.IsHDREnabledForFrame() && hdrDisplay.settings.hdrPaperWhite > 0)
 		options.highlightWhite = static_cast<float>(hdrDisplay.settings.hdrPeakNits) / static_cast<float>(hdrDisplay.settings.hdrPaperWhite);
 
 	resourcesActive = true;
@@ -2398,7 +2397,7 @@ void NeuralRendering::CaptureFinishedImageGuides()
 
 	// The same render-resolution extent the After Upscaling placement passes, computed at the
 	// same point in the frame - before dynamicResolutionLock turns dynamic resolution off.
-	const auto guideSize = Util::ConvertToDynamic(float2{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight });
+	const auto guideSize = Util::RenderSize();
 	finishedImageGuideWidth = static_cast<uint32_t>(guideSize.x);
 	finishedImageGuideHeight = static_cast<uint32_t>(guideSize.y);
 	finishedImageGuidesReady = true;
@@ -2526,7 +2525,7 @@ void NeuralRendering::ServiceComparison(bool a_framePhaseStart)
 	if (a_framePhaseStart) {
 		if (compareStep == 0 && comparePending.exchange(false, std::memory_order_acq_rel)) {
 			const bool canCompare = IsDLSSActive() &&
-			                        !globals::features::upscaling.ShouldUseFrameGenerationThisFrame() &&
+			                        !globals::features::upscaling.IsFrameGenerationActive() &&
 			                        IsAvailable() &&
 			                        globals::features::screenshotFeature.loaded;
 			if (!canCompare) {
@@ -2555,8 +2554,7 @@ void NeuralRendering::ServiceComparison(bool a_framePhaseStart)
 		settings.enabled = false;  // frame 2: OFF, capture
 		break;
 	case 2:
-		globals::features::screenshotFeature.Capture(
-			ScreenshotFeature::NeuralRenderingComparisonPath(compareStamp, "_NR-off"), /*forceCleanNoUI=*/true);
+		globals::features::screenshotFeature.RequestCapture(std::filesystem::path("Data/DLSS 5 Screenshots") / ("CS_" + compareStamp + "_NR-off"));
 		compareStep = 3;
 		settings.enabled = true;  // frame 3: ON, warm-up
 		RequestHistoryReset();
@@ -2566,8 +2564,7 @@ void NeuralRendering::ServiceComparison(bool a_framePhaseStart)
 		settings.enabled = true;  // frame 4: ON, capture
 		break;
 	case 4:
-		globals::features::screenshotFeature.Capture(
-			ScreenshotFeature::NeuralRenderingComparisonPath(compareStamp, "_NR-on"), /*forceCleanNoUI=*/true);
+		globals::features::screenshotFeature.RequestCapture(std::filesystem::path("Data/DLSS 5 Screenshots") / ("CS_" + compareStamp + "_NR-on"));
 		settings.enabled = compareUserSetting;  // restore
 		RequestHistoryReset();
 		compareStep = 0;

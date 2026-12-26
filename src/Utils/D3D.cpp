@@ -1,23 +1,26 @@
 #include "D3D.h"
+#include "Snapshot/EngineReads.h"
+#include "Utils/FxcShaderStore.h"
+#include "Utils/SharedShaderStore.h"
 
-#include "Features/ReverseZ.h"
 #include "Buffer.h"
 #include "Deferred.h"
 #include "Feature.h"
 #include "Features/TerrainBlending.h"
+#include "EnginePorts/Tripwire/Tripwire.h"
 #include "ShaderCache.h"
-#include "ShaderDDC.h"
 #include "State.h"
+#include "Utils/FileRename.h"
+#include "Utils/FileSystem.h"
 #include "Utils/Format.h"
-#include "Utils/HeightMap.h"
 #include "Utils/Logging.h"
 #include <DDSTextureLoader.h>
 #include <DirectXTex.h>
 #include <d3dcompiler.h>
 #include <fstream>
 #include <mutex>
-#include <optional>
 #include <unordered_set>
+#include "Utils/HeightMap.h"
 
 namespace Util
 {
@@ -55,27 +58,28 @@ namespace Util
 
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit)
 	{
-		auto renderer = globals::game::renderer;
+		auto renderer = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer);
 		if (!renderer)
 			return nullptr;
-		auto& zPrepassCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
+		// The field can be a tripwire handle (CS_ORG_ENGINE_TARGET_HANDLES). Callers bind it on DXVK's context, so they get the
+		// wrapped view.
+		auto* zPrepassCopy = RenderGraph::Engine::Tripwire::Unwrap(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV);
 		if (globals::deferred && globals::deferred->sceneDepthFinal)
-			return REX::W32::AsReal(zPrepassCopy.depthSRV);
+			return zPrepassCopy;
 
 		auto& tb = globals::features::terrainBlending;
 		if (tb.loaded && tb.BlendsDepth()) {
-			const bool use16bit = prefer16bit && !globals::features::reverseZ.IsActive();
-			auto* srv = use16bit ? (tb.blendedDepthTexture16 ? tb.blendedDepthTexture16->srv.get() : nullptr) : (tb.blendedDepthTexture ? tb.blendedDepthTexture->srv.get() : nullptr);
-			if (srv)
+			// The graph's export on Terrain Blending's ORG path, else its D3D11 texture.
+			if (auto* srv = tb.GetBlendedDepthSRV(prefer16bit))
 				return srv;
 		}
-		return REX::W32::AsReal(zPrepassCopy.depthSRV);
+		return zPrepassCopy;
 	}
 
 	ID3D11ShaderResourceView* GetSRVFromRTV(const ID3D11RenderTargetView* a_rtv)
 	{
 		if (a_rtv) {
-			if (auto r = globals::game::renderer) {
+			if (auto r = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer)) {
 				for (int i = 0; i < RE::RENDER_TARGETS::kTOTAL; i++) {
 					auto rt = r->GetRuntimeData().renderTargets[i];
 					if (a_rtv == REX::W32::AsReal(rt.RTV)) {
@@ -90,7 +94,7 @@ namespace Util
 	ID3D11RenderTargetView* GetRTVFromSRV(const ID3D11ShaderResourceView* a_srv)
 	{
 		if (a_srv) {
-			if (auto r = globals::game::renderer) {
+			if (auto r = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer)) {
 				for (int i = 0; i < RE::RENDER_TARGETS::kTOTAL; i++) {
 					auto rt = r->GetRuntimeData().renderTargets[i];
 					if (a_srv == REX::W32::AsReal(rt.SRV) || a_srv == REX::W32::AsReal(rt.SRVCopy)) {
@@ -107,7 +111,7 @@ namespace Util
 		using RENDER_TARGET = RE::RENDER_TARGETS::RENDER_TARGET;
 
 		if (a_srv) {
-			if (auto r = globals::game::renderer) {
+			if (auto r = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer)) {
 				for (int i = 0; i < RE::RENDER_TARGETS::kTOTAL; i++) {
 					auto rt = r->GetRuntimeData().renderTargets[i];
 					if (a_srv == REX::W32::AsReal(rt.SRV) || a_srv == REX::W32::AsReal(rt.SRVCopy)) {
@@ -123,7 +127,7 @@ namespace Util
 	{
 		using RENDER_TARGET = RE::RENDER_TARGETS::RENDER_TARGET;
 		if (a_rtv) {
-			if (auto r = globals::game::renderer) {
+			if (auto r = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer)) {
 				for (int i = 0; i < RE::RENDER_TARGETS::kTOTAL; i++) {
 					auto rt = r->GetRuntimeData().renderTargets[i];
 					if (a_rtv == REX::W32::AsReal(rt.RTV)) {
@@ -135,22 +139,18 @@ namespace Util
 		return "NONE";
 	}
 
-	GUID WKPDID_D3DDebugObjectNameT = { 0x429b8c22, 0x9188, 0x4b0c, 0x87, 0x42, 0xac, 0xb0, 0xbf, 0x85, 0xc2, 0x00 };
-
-	namespace
+	std::string FormatName(DXGI_FORMAT a_format)
 	{
-		uint64_t MipChainBytes(DXGI_FORMAT a_format, uint32_t a_width, uint32_t a_height, uint32_t a_depth, uint32_t a_mips)
-		{
-			uint64_t bytes = 0;
-			for (uint32_t mip = 0; mip < std::max(a_mips, 1u); mip++) {
-				size_t rowPitch = 0, slicePitch = 0;
-				if (FAILED(DirectX::ComputePitch(a_format, std::max(a_width >> mip, 1u), std::max(a_height >> mip, 1u), rowPitch, slicePitch)))
-					return 0;
-				bytes += uint64_t(slicePitch) * std::max(a_depth >> mip, 1u);
-			}
-			return bytes;
-		}
+		constexpr std::string_view prefix = "DXGI_FORMAT_";
+		auto name = magic_enum::enum_name(a_format);
+		if (name.empty())
+			return std::format("format {}", static_cast<std::uint32_t>(a_format));
+		if (name.starts_with(prefix))
+			name.remove_prefix(prefix.size());
+		return std::string(name);
 	}
+
+	GUID WKPDID_D3DDebugObjectNameT = { 0x429b8c22, 0x9188, 0x4b0c, 0x87, 0x42, 0xac, 0xb0, 0xbf, 0x85, 0xc2, 0x00 };
 
 	void SetResourceName(ID3D11DeviceChild* Resource, const char* Format, ...)
 	{
@@ -169,40 +169,13 @@ namespace Util
 		Resource->SetPrivateData(WKPDID_D3DDebugObjectNameT, static_cast<UINT>(len), buffer);
 	}
 
-	uint64_t ResourceBytes(ID3D11Resource* a_resource)
+	void SetResourceNameIfUnnamed(ID3D11DeviceChild* a_resource, std::string_view a_name)
 	{
 		if (!a_resource)
-			return 0;
-		D3D11_RESOURCE_DIMENSION dimension = D3D11_RESOURCE_DIMENSION_UNKNOWN;
-		a_resource->GetType(&dimension);
-		switch (dimension) {
-		case D3D11_RESOURCE_DIMENSION_BUFFER:
-			{
-				D3D11_BUFFER_DESC desc;
-				static_cast<ID3D11Buffer*>(a_resource)->GetDesc(&desc);
-				return desc.ByteWidth;
-			}
-		case D3D11_RESOURCE_DIMENSION_TEXTURE1D:
-			{
-				D3D11_TEXTURE1D_DESC desc;
-				static_cast<ID3D11Texture1D*>(a_resource)->GetDesc(&desc);
-				return MipChainBytes(desc.Format, desc.Width, 1, 1, desc.MipLevels) * std::max(desc.ArraySize, 1u);
-			}
-		case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
-			{
-				D3D11_TEXTURE2D_DESC desc;
-				static_cast<ID3D11Texture2D*>(a_resource)->GetDesc(&desc);
-				return MipChainBytes(desc.Format, desc.Width, desc.Height, 1, desc.MipLevels) * std::max(desc.ArraySize, 1u) * std::max(desc.SampleDesc.Count, 1u);
-			}
-		case D3D11_RESOURCE_DIMENSION_TEXTURE3D:
-			{
-				D3D11_TEXTURE3D_DESC desc;
-				static_cast<ID3D11Texture3D*>(a_resource)->GetDesc(&desc);
-				return MipChainBytes(desc.Format, desc.Width, desc.Height, desc.Depth, desc.MipLevels);
-			}
-		default:
-			return 0;
-		}
+			return;
+		UINT size = 0;
+		if (a_resource->GetPrivateData(WKPDID_D3DDebugObjectNameT, &size, nullptr) != S_OK || size == 0)
+			a_resource->SetPrivateData(WKPDID_D3DDebugObjectNameT, static_cast<UINT>(a_name.size()), a_name.data());
 	}
 
 	// Per-frame getters would otherwise retry a failed compile every frame.
@@ -226,34 +199,9 @@ namespace Util
 		return shaderCompileGeneration;
 	}
 
+	// CompileShader's shaders share the main cache's persistent store, which survives cache invalidation.
 	namespace
 	{
-		std::wstring GetCompileShaderCacheGroup(const std::filesystem::path& a_sourcePath)
-		{
-			std::wstring rel;
-			bool pastShaders = false;
-			for (const auto& part : a_sourcePath.parent_path()) {
-				if (!pastShaders) {
-					if (_wcsicmp(part.c_str(), L"Shaders") == 0)
-						pastShaders = true;
-					continue;
-				}
-				if (!rel.empty())
-					rel += L"/";
-				rel += part.wstring();
-			}
-			return rel.empty() ? std::wstring(L"CompileShader") : L"CompileShader/" + rel;
-		}
-
-		/** @brief True for the targets CreateShaderObject can turn into a shader: only those are read from or written to the cache. */
-		bool IsCacheableTarget(const char* programType)
-		{
-			for (const auto* target : { "ps_5_0", "vs_5_0", "hs_5_0", "ds_5_0", "cs_5_0", "cs_4_0" })
-				if (!_stricmp(programType, target))
-					return true;
-			return false;
-		}
-
 		/**
 		 * @brief Creates the shader object for a CompileShader target.
 		 * @return The device's result; a target without a creation path returns S_OK and no shader.
@@ -289,13 +237,30 @@ namespace Util
 		}
 	}
 
+	std::vector<std::pair<std::string, std::string>> GetCommonShaderDefines(std::span<const std::string_view> a_explicit)
+	{
+		std::vector<std::pair<std::string, std::string>> defines;
+		const auto shaderDefines = globals::state->GetDefines();
+		defines.assign(shaderDefines->begin(), shaderDefines->end());
+		const auto present = [&](std::string_view a_name) {
+			return std::ranges::find(a_explicit, a_name) != a_explicit.end() ||
+			       std::ranges::any_of(defines, [&](const auto& a_define) { return a_define.first == a_name; });
+		};
+		for (auto* feature : Feature::GetFeatureList()) {
+			if (!feature->loaded)
+				continue;
+			for (const auto& [name, value] : feature->GetCommonShaderDefines())
+				if (!present(name))
+					defines.emplace_back(name, value);
+		}
+		return defines;
+	}
+
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** OutBlob)
 	{
 		if (OutBlob)
 			*OutBlob = nullptr;
 		auto device = globals::d3d::device;
-
-		CustomInclude include;
 
 		// Build defines (aka convert vector->D3DCONSTANT array)
 		std::vector<D3D_SHADER_MACRO> macros;
@@ -309,28 +274,17 @@ namespace Util
 			}
 		}
 
-		if (globals::features::reverseZ.IsActive())
-			macros.push_back({ "REVERSE_Z", "" });
-
 		const bool debugCompile = SIE::ShaderCache::IsDebugCompile();
 		if (debugCompile) {
 			macros.push_back({ "D3DCOMPILE_SKIP_OPTIMIZATION", "" });
 			macros.push_back({ "D3DCOMPILE_DEBUG", "" });
 		}
-		auto shaderDefines = globals::state->GetDefines();
-		if (!shaderDefines->empty()) {
-			for (unsigned int i = 0; i < shaderDefines->size(); i++)
-				macros.push_back({ shaderDefines->at(i).first.c_str(), shaderDefines->at(i).second.c_str() });
-		}
-
-		for (auto* feature : Feature::GetFeatureList()) {
-			if (!feature->loaded)
-				continue;
-			for (const auto& [name, value] : feature->GetCommonShaderDefines()) {
-				if (std::ranges::none_of(macros, [&](const auto& macro) { return name == macro.Name; }))
-					macros.push_back({ name.data(), value.empty() ? nullptr : value.data() });
-			}
-		}
+		std::vector<std::string_view> explicitNames;
+		for (const auto& macro : macros)
+			explicitNames.push_back(macro.Name);
+		const auto commonDefines = GetCommonShaderDefines(explicitNames);
+		for (const auto& [name, value] : commonDefines)
+			macros.push_back({ name.c_str(), value.c_str() });
 		if (!_stricmp(ProgramType, "ps_5_0"))
 			macros.push_back({ "PSHADER", "" });
 		else if (!_stricmp(ProgramType, "vs_5_0"))
@@ -354,19 +308,7 @@ namespace Util
 		macros.push_back({ nullptr, nullptr });
 
 		// Compiler setup
-		uint32_t flags = !debugCompile ? (D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3) : D3DCOMPILE_DEBUG;
-		if (globals::state->enablePartialPrecision.load(std::memory_order_relaxed))
-			flags |= D3DCOMPILE_PARTIAL_PRECISION;
-		if (globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed))
-			flags |= D3DCOMPILE_AVOID_FLOW_CONTROL;
-		// Disk cache on = user is running shipped, known-good shaders — skip the fxc
-		// validation pass to trim compile time. Disk cache off = dev workflow, keep
-		// validation so malformed source produces a clean error instead of UB.
-		if (globals::shaderCache->IsDiskCache())
-			flags |= D3DCOMPILE_SKIP_VALIDATION;
-
-		winrt::com_ptr<ID3DBlob> shaderBlob;
-		winrt::com_ptr<ID3DBlob> shaderErrors;
+		const uint32_t flags = Util::FxcCompileFlags(debugCompile);
 
 		const auto failureKey = std::format("{}|{}|{}|{}|{}", str, ProgramType, Program, flags, DefinesToString(macros));
 		std::uint64_t generation;
@@ -383,71 +325,44 @@ namespace Util
 				shaderCompileFailures.insert(failureKey);
 		};
 
-		if (!std::filesystem::exists(FilePath)) {
-			logger::error("Failed to compile shader; {} does not exist", str);
-			recordFailure();
-			return nullptr;
-		}
-		std::optional<ShaderDDC::Entry> diskEntry;
-		if (globals::shaderCache->IsDiskCache() && IsCacheableTarget(ProgramType)) {
-			diskEntry.emplace(FilePath, L"Data/Shaders", GetCompileShaderCacheGroup(FilePath), macros.data(), Program, ProgramType, flags, 0u, L".cso");
-			if (auto cachedBlob = diskEntry->Load()) {
-				ID3D11DeviceChild* shader = nullptr;
-				if (SUCCEEDED(CreateShaderObject(device, ProgramType, cachedBlob.get(), &shader))) {
-					Util::SetResourceName(shader, "%s:%s", str.c_str(), Program);
-					logger::debug("Loaded {} from {}", str, Util::WStringToString(diskEntry->GetPath()));
-					if (OutBlob)
-						cachedBlob.copy_to(OutBlob);
-					return shader;
-				}
-				logger::warn("Discarding cached shader {} rejected by the device", Util::WStringToString(diskEntry->GetPath()));
-				DeleteFileW(diskEntry->GetPath().c_str());
-			}
-		}
+		Util::FxcRequest request;
+		request.root = FilePath;
+		request.includeBase = L"Data\\Shaders";
+		request.defines = macros.data();
+		request.entryPoint = Program;
+		request.profile = ProgramType;
+		request.flags = flags;
+		request.debug = debugCompile;
 
-		logger::debug("Compiling {} with {}", str, DefinesToString(macros));
-		if (FAILED(D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, shaderBlob.put(), shaderErrors.put()))) {
-			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? static_cast<char*>(shaderErrors->GetBufferPointer()) : "Unknown error");
-			recordFailure();
-			return nullptr;
-		}
-		if (shaderErrors)
-			logger::debug("Shader logs:\n{}", static_cast<char*>(shaderErrors->GetBufferPointer()));
-		if (diskEntry && !diskEntry->Store(shaderBlob.get()))
-			logger::debug("Failed to write utility shader cache entry {}", Util::WStringToString(diskEntry->GetPath()));
-
+		logger::debug("Building {} with {}", str, DefinesToString(macros));
+		auto built = Util::ResolveFxcShader(request);
 		ID3D11DeviceChild* shader = nullptr;
+		HRESULT hr = built.blob ? CreateShaderObject(device, ProgramType, built.blob.get(), &shader) : S_OK;
+		if (FAILED(hr) && built.store.outcome != org::services::ShaderStoreOutcome::Compiled) {
+			// A whole artifact can still hold bytecode the device rejects. Drop it and build from source once.
+			logger::warn("Discarding the stored copy of {}, rejected by the device", str);
+			Util::SharedShaderStore()->RemoveArtifact(built.store.compileKey);
+			built = Util::ResolveFxcShader(request);
+			shader = nullptr;
+			hr = built.blob ? CreateShaderObject(device, ProgramType, built.blob.get(), &shader) : S_OK;
+		}
+		if (!built.blob) {
+			logger::warn("Shader compilation failed:\n\n{}", built.store.diagnostics.empty() ? "Unknown error" : built.store.diagnostics);
+			recordFailure();
+			return nullptr;
+		}
+		if (!built.store.diagnostics.empty())
+			logger::debug("Shader logs:\n{}", built.store.diagnostics);
 		// Returned as a failure, not thrown: async callers read the result through a future.
-		if (const HRESULT hr = CreateShaderObject(device, ProgramType, shaderBlob.get(), &shader); FAILED(hr)) {
+		if (FAILED(hr) || !shader) {
 			logger::warn("Shader creation failed for {}:{} (0x{:08X})", str, Program, static_cast<uint32_t>(hr));
 			recordFailure();
 			return nullptr;
 		}
 		Util::SetResourceName(shader, "%s:%s", str.c_str(), Program);
-		if (OutBlob && shader)
-			shaderBlob.copy_to(OutBlob);
+		if (OutBlob)
+			built.blob.copy_to(OutBlob);
 		return shader;
-	}
-
-	bool SupportsMaterialAlpha(DXGI_FORMAT format)
-	{
-		static constexpr std::array formats{
-			DXGI_FORMAT_BC2_UNORM,
-			DXGI_FORMAT_BC3_UNORM,
-			DXGI_FORMAT_BC7_UNORM,
-			DXGI_FORMAT_R8G8B8A8_UNORM,
-			DXGI_FORMAT_R8G8B8A8_SNORM,
-			DXGI_FORMAT_B8G8R8A8_UNORM,
-			DXGI_FORMAT_B4G4R4A4_UNORM,
-			DXGI_FORMAT_A8_UNORM,
-			DXGI_FORMAT_R10G10B10A2_UNORM,
-			DXGI_FORMAT_R16G16B16A16_UNORM,
-			DXGI_FORMAT_R16G16B16A16_SNORM,
-			DXGI_FORMAT_R16G16B16A16_FLOAT,
-			DXGI_FORMAT_R32G32B32A32_FLOAT
-		};
-
-		return std::ranges::contains(formats, DirectX::MakeLinear(format));
 	}
 
 	// RAII wrapper for D3D mapped resources
@@ -658,8 +573,6 @@ namespace Util
 			return E_INVALIDARG;
 		}
 
-		namespace fs = std::filesystem;
-
 		DirectX::ScratchImage cpuImage;
 		{
 			const RendererLock lock(*globals::game::renderer);
@@ -667,35 +580,55 @@ namespace Util
 				return hr;
 		}
 
+		return SaveImageToFile(path, cpuImage);
+	}
+
+	HRESULT SaveImageToFile(const std::filesystem::path& path, const DirectX::ScratchImage& image)
+	{
+		if (path.empty()) {
+			logger::error("SaveImageToFile: path parameter is empty");
+			return E_INVALIDARG;
+		}
+
+		namespace fs = std::filesystem;
+
 		const auto parent = path.parent_path();
 		std::error_code ec;
 		if (!parent.empty() && !fs::exists(parent, ec)) {
 			if (!fs::create_directories(parent, ec)) {
-				logger::error("SaveTextureToFile: failed to create directories");
+				logger::error("SaveImageToFile: failed to create directories");
 				return HRESULT_FROM_WIN32(static_cast<DWORD>(ec.value()));
 			}
 		}
 
 		const std::wstring tmp = path.wstring().append(L".tmp");
-		if (const auto hr = SaveToDDSFile(cpuImage.GetImages(), cpuImage.GetImageCount(), cpuImage.GetMetadata(), DirectX::DDS_FLAGS_NONE, tmp.c_str()); FAILED(hr)) {
-			logger::error("SaveTextureToFile: failed to save to file");
-			fs::remove(tmp);
+		std::error_code ignored;  // removing a leftover is best effort
+		if (const auto hr = SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS_NONE, tmp.c_str()); FAILED(hr)) {
+			logger::error("SaveImageToFile: failed to save to file");
+			fs::remove(tmp, ignored);
 			return hr;
 		}
 
-		fs::rename(tmp, path, ec);
+		Util::RenameSerialized(tmp, path, ec);
 		if (ec) {
 			fs::remove(path, ec);
 			if (ec) {
-				logger::error("SaveTextureToFile: failed to remove existing file");
-				fs::remove(tmp);
+				logger::error("SaveImageToFile: failed to remove existing file");
+				fs::remove(tmp, ignored);
 				return HRESULT_FROM_WIN32(static_cast<DWORD>(ec.value()));
 			}
-			fs::rename(tmp, path, ec);
+			Util::RenameSerialized(tmp, path, ec);
 			if (ec) {
-				logger::error("SaveTextureToFile: failed to rename file");
-				fs::remove(tmp);
-				return HRESULT_FROM_WIN32(static_cast<DWORD>(ec.value()));
+				logger::warn("SaveImageToFile: failed to rename {} onto {}: {} {} ({}); writing it in place", Util::WStringToString(tmp),
+					Util::WStringToString(path.wstring()), ec.value(), ec.message(), Util::UnderUsvfs() ? "under usvfs" : "no usvfs");
+				fs::remove(tmp, ignored);
+				// The temporary file could be written beside it, so the folder takes files: only the rename fails there.
+				if (const auto hr = SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS_NONE, path.c_str()); FAILED(hr)) {
+					logger::error("SaveImageToFile: failed to write {}: {:08X}", Util::WStringToString(path.wstring()), static_cast<std::uint32_t>(hr));
+					// A partial file would be loaded at the next start.
+					fs::remove(path, ignored);
+					return hr;
+				}
 			}
 		}
 

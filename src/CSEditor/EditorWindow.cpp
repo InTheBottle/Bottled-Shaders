@@ -1,4 +1,5 @@
 #include "EditorWindow.h"
+#include "Snapshot/EngineReads.h"
 
 #include "../I18n/I18n.h"
 #include "Browser/BrowserWidgets.h"
@@ -14,13 +15,15 @@
 #include "Globals.h"
 #include "IconsTabler.h"
 #include "Menu.h"
-#include "Menu/BackgroundBlur.h"
+#include "Menu/Fonts.h"
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "Menu/Icons/helpers/SceneActionIcons.h"
 #include "Menu/Icons/helpers/WeatherTypeIcons.h"
 #include "Menu/MenuIcons.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "PaletteWindow.h"
+#include "EnginePorts/MainTick.h"
+#include "RenderGraph/Fatal.h"
 #include "SaveManager.h"
 #include "SceneManager/ScenePresetExport.h"
 #include "SceneManager/SceneSettingsManager.h"
@@ -29,6 +32,8 @@
 #include "Utils/Climate.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/GameThread.h"
+#include "Utils/MenuState.h"
 #include "Utils/Notifications.h"
 #include "Utils/UI.h"
 #include "Utils/UIAnim.h"
@@ -165,7 +170,8 @@ namespace
 	// The editor can draw before globals are cached, so this falls back to the singleton.
 	RE::UI* GetUI()
 	{
-		return globals::game::ui ? globals::game::ui : RE::UI::GetSingleton();
+		auto* ui = CS_ENGINE_READ(UI, Other, globals::game::ui);
+		return ui ? ui : CS_ENGINE_READ(UI, Other, RE::UI::GetSingleton());
 	}
 
 	/// Shared chrome for every editor surface: one corner radius, and denser vertical rhythm than
@@ -218,7 +224,7 @@ std::string EditorWindow::ResolveEditorId(RE::TESForm* form, const WidgetVec& wi
 
 void EditorWindow::DrawActiveWeatherIndicator(bool drawTrailer)
 {
-	auto* sky = globals::game::sky;
+	auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky);
 	auto* weather = sky ? sky->currentWeather : nullptr;
 	if (!weather)
 		return;
@@ -976,7 +982,7 @@ void EditorWindow::RenderUI()
 				ImGui::Separator();
 
 				// Current cell lighting
-				auto player = RE::PlayerCharacter::GetSingleton();
+				auto player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
 				if (player && player->parentCell && player->parentCell->IsInteriorCell()) {
 					if (ImGui::MenuItem(T(TKEY("edit_current_cell_lighting"), "Edit Current Cell Lighting")))
 						OpenCellLighting(player->parentCell, true);
@@ -1002,11 +1008,10 @@ void EditorWindow::RenderUI()
 			}
 			ImGui::SameLine(0.0f, menuGap);
 			if (ImGui::BeginMenu(T(TKEY("window"), "Window"))) {
-				const bool hdrActive = globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.settings.enableHDR;
+				const bool hdrActive = globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.IsHDREnabledForFrame();
 				if (hdrActive)
 					ImGui::BeginDisabled();
 				if (ImGui::Checkbox(T(TKEY("viewport"), "Viewport"), &settings.showViewport)) {
-					BackgroundBlur::SetCSEditorActive(settings.showViewport);
 					Save();
 				}
 				if (hdrActive) {
@@ -1237,10 +1242,8 @@ void EditorWindow::RenderUI()
 			// Weather lock + name, and period title, centered in the header
 			const bool weatherLocked = IsWeatherLockedByUser();
 			RE::TESWeather* statusWeather = GetLockedWeather();
-			if (!statusWeather) {
-				if (auto* sky = RE::Sky::GetSingleton())
-					statusWeather = sky->currentWeather;
-			}
+			if (!statusWeather)
+				statusWeather = PublishedGameView().currentWeather;
 			const char* weatherName = nullptr;
 			if (statusWeather)
 				weatherName = statusWeather->GetFormEditorID();
@@ -1337,15 +1340,14 @@ void EditorWindow::RenderUI()
 				Util::AddTooltip(IsTimePaused() ? T(TKEY("resume_time"), "Resume Time") : T(TKEY("pause_time"), "Pause Time"));
 			}
 
-			auto calendar = Util::Climate::GetCalendar();
-			if (calendar && calendar->gameHour && calendar->timeScale) {
+			if (const auto view = PublishedGameView(); view.hasCalendar) {
 				ImGui::SetCursorScreenPos(ImVec2(gameTimeSliderX, iconY));
 				ImGui::SetNextItemWidth(gameTimeSliderWidth);
 				DrawPausedAwareGameHourSlider("##MenuBarGameTimeSlider");
 
 				ImGui::SetCursorScreenPos(ImVec2(timeSpeedSliderX, iconY));
 				ImGui::SetNextItemWidth(halfSliderWidth);
-				DrawTimeScaleSlider("##MenuBarTimeScaleSlider", calendar);
+				DrawTimeScaleSlider("##MenuBarTimeScaleSlider", view);
 			}
 
 			// Save: the editor's own save, red while any widget has unsaved changes.
@@ -1452,7 +1454,7 @@ void EditorWindow::ReloadFormEdits(const FormEditSources::FormKeySet& keys)
 
 bool EditorWindow::IsViewportActive() const
 {
-	return settings.showViewport && !(globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.settings.enableHDR);
+	return settings.showViewport && !(globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.IsHDREnabledForFrame());
 }
 
 void EditorWindow::UpdateOpenState()
@@ -1490,7 +1492,6 @@ void EditorWindow::UpdateOpenState()
 		widgetsHidden = false;
 		widgetsFade = 1.0f;
 		HideGameMenus();
-		BackgroundBlur::SetCSEditorActive(IsViewportActive());
 		overlayWeatherLockPending = true;
 		Effects11Editor::GetSingleton().Close();  // Restores the menu first so returnToMenu below records it.
 		returnToMenu = globals::menu->IsOpen();
@@ -1500,8 +1501,8 @@ void EditorWindow::UpdateOpenState()
 		if (IsInPreviewMode())
 			ExitPreviewMode();
 		lightEditor.ResetOverrides();
+		LightEditor::ReleaseSceneLights();
 		ShowGameMenus();
-		BackgroundBlur::SetCSEditorActive(false);
 		Effects11Editor::GetSingleton().Close(false);
 		if (std::exchange(returnToMenu, false))
 			globals::menu->Open();
@@ -1526,8 +1527,14 @@ void EditorWindow::UpdateOpenState()
 				weatherWidget->cloudTextureCache.clear();
 	}
 
-	if (overlayWeatherLockPending)
-		LockWeatherForOverlay();
+	// The overlay's lock reads the sky, so it is tried on the game thread, one attempt queued at a time.
+	if (overlayWeatherLockPending && !overlayWeatherLockQueued.exchange(true))
+		GameThread::Write(GameWrite::kEditorOverlayWeatherLock, [this] {
+			// The editor may have closed since.
+			if (overlayWeatherLockPending)
+				LockWeatherForOverlay();
+			overlayWeatherLockQueued = false;
+		});
 
 	wasOpen = open;
 }
@@ -1542,7 +1549,6 @@ void EditorWindow::Draw()
 		static bool prevViewportActive = false;
 		const bool viewportActive = IsViewportActive();
 		if (viewportActive != prevViewportActive) {
-			BackgroundBlur::SetCSEditorActive(viewportActive);
 			prevViewportActive = viewportActive;
 		}
 	}
@@ -1552,7 +1558,7 @@ void EditorWindow::Draw()
 		tempTexture = nullptr;
 	} else if (!viewportCollapsed) {
 		// Kept allocated while collapsed so expanding costs one stale frame rather than a reupload.
-		auto renderer = globals::game::renderer;
+		auto renderer = CS_ENGINE_READ(Renderer, Other, globals::game::renderer);
 		if (renderer) {
 			auto& framebuffer = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kFRAMEBUFFER];
 			if (framebuffer.SRV) {
@@ -1896,6 +1902,7 @@ void EditorWindow::Load()
 
 // Weather lock guard. A plain ForceWeather does not hold: scripts, climate timers and cell
 // transitions keep driving the weather, so the engine's own call sites are redirected instead.
+// The lock holds the exterior sky only: in an interior the cell's own weather stands.
 //
 // Credits: Isoprovophlex
 namespace
@@ -1928,9 +1935,29 @@ namespace
 		return g_weatherLockActive.load(std::memory_order_acquire) ? g_lockedWeather.load(std::memory_order_acquire) : nullptr;
 	}
 
+	/**
+	 * @brief Whether the player is in an interior cell. Entering one, the engine sets the cell's own weather (a sky-showing
+	 * interior such as Dragonsreach keeps the full sky, so its precipitation draws), and the lock stands aside until the player
+	 * is back outside, as a console-forced weather gives way to it.
+	 */
+	bool PlayerInInterior()
+	{
+		const auto* player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
+		const auto* cell = player ? player->parentCell : nullptr;
+		return cell && cell->IsInteriorCell();
+	}
+
+	/** @brief The weather the lock holds now: null when unlocked or while the player is in an interior. Game thread. */
+	RE::TESWeather* GetHeldLock()
+	{
+		auto* locked = GetActiveLock();
+		return locked && !PlayerInInterior() ? locked : nullptr;
+	}
+
 	/** @brief Forces the sky onto the locked weather, claiming the override slot so nothing lerps away from it. */
 	void ReapplyLock(RE::Sky* sky, RE::TESWeather* weather)
 	{
+		GameThread::ExpectWritable("CS Editor: reapply the weather lock");
 		if (!sky || !weather)
 			return;
 
@@ -1948,11 +1975,11 @@ namespace
 		if (!sky)
 			return;
 
-		auto* locked = GetActiveLock();
+		auto* locked = GetHeldLock();
 		if (!locked)
-			sky->SetWeather(weather, isOverride, accelerate);
+			sky->SetWeather(weather, isOverride, accelerate);  // game-write: the engine's own call, passed through
 		else if (weather == locked)
-			sky->SetWeather(locked, true, accelerate);
+			sky->SetWeather(locked, true, accelerate);  // game-write: the engine's own call, kept on the locked weather
 		else if (sky->currentWeather != locked || sky->overrideWeather != locked)
 			ReapplyLock(sky, locked);
 	}
@@ -1962,10 +1989,10 @@ namespace
 		if (!sky)
 			return;
 
-		if (auto* locked = GetActiveLock())
+		if (auto* locked = GetHeldLock())
 			ReapplyLock(sky, locked);
 		else
-			Util::ForceWeather(sky, weather, isOverride);
+			Util::ForceWeather(sky, weather, isOverride);  // game-write: the engine's own call, passed through
 	}
 
 	/** @brief Scans the game's executable segment for direct call/jump references to a function. */
@@ -2063,8 +2090,9 @@ bool EditorWindow::AreWeatherLockHooksInstalled()
 
 void EditorWindow::MaintainWeatherLock()
 {
-	auto* locked = GetActiveLock();
-	auto* sky = globals::game::sky;
+	GameThread::ExpectWritable("CS Editor: the weather lock's sky repair");
+	auto* locked = GetHeldLock();
+	auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky);
 	if (!locked || !sky)
 		return;
 
@@ -2092,13 +2120,15 @@ void EditorWindow::LockWeather(RE::TESWeather* weather)
 	if (!weather)
 		return;
 
-	// ForceWeather clears the sky's region; UnlockWeather restores it so the engine doesn't reroll.
-	if (auto* sky = globals::game::sky; sky && !IsWeatherLocked())
-		regionBeforeLock = sky->region;
-
+	const bool wasLocked = IsWeatherLocked();
 	g_lockedWeather.store(weather, std::memory_order_release);
 	g_weatherLockActive.store(true, std::memory_order_release);
-	MaintainWeatherLock();
+	GameThread::Write(GameWrite::kEditorLockWeather, [this, wasLocked] {
+		// ForceWeather clears the sky's region; UnlockWeather restores it so the engine doesn't reroll.
+		if (auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky); sky && !wasLocked)
+			regionBeforeLock = sky->region;
+		MaintainWeatherLock();
+	});
 
 	logger::info("Weather locked: {}", weather->GetFormEditorID() ? weather->GetFormEditorID() : "Unknown");
 }
@@ -2149,7 +2179,7 @@ void EditorWindow::ReleaseUserWeatherLock()
 void EditorWindow::LockWeatherForOverlay()
 {
 	// Weather drifting mid-session changes the scene under whatever is being edited.
-	auto* sky = globals::game::sky;
+	auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky);
 	if (IsWeatherLocked()) {
 		overlayWeatherLockPending = false;
 		return;
@@ -2175,57 +2205,142 @@ void EditorWindow::UnlockWeather()
 
 	// ReleaseWeatherOverride makes the next sky update pick a random region weather; hand the
 	// current weather back as the natural one instead so progression resumes from it.
-	if (auto* sky = globals::game::sky) {
-		sky->overrideWeather = nullptr;
-		sky->defaultWeather = sky->currentWeather;
-		sky->region = regionBeforeLock;
-	}
-	regionBeforeLock = nullptr;
+	GameThread::Write(GameWrite::kEditorUnlockWeather, [this] {
+		if (auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky)) {
+			sky->overrideWeather = nullptr;
+			sky->defaultWeather = sky->currentWeather;
+			sky->region = regionBeforeLock;
+		}
+		regionBeforeLock = nullptr;
+	});
 
 	logger::info("Weather unlocked: {}", locked->GetFormEditorID() ? locked->GetFormEditorID() : "Unknown");
 }
 
+namespace
+{
+	struct PublishedView
+	{
+		std::mutex mutex;
+		EditorWindow::GameView view;
+	};
+
+	PublishedView& Published()
+	{
+		static PublishedView s_published;
+		return s_published;
+	}
+}
+
+EditorWindow::GameView EditorWindow::PublishedGameView()
+{
+	auto& published = Published();
+	std::scoped_lock lock(published.mutex);
+	return published.view;
+}
+
+void EditorWindow::InstallGameTick()
+{
+	if (REL::Module::IsVR())
+		return;  // no main tick on VR
+	// After the game-thread queue's tasks (added earlier), so the view a frame reads includes the writes it asked for.
+	if (!RenderGraph::Engine::MainTick::AddIdle("CS Editor's game side", [] {
+			auto* editor = GetSingleton();
+			MaintainWeatherLock();
+			editor->ReturnPauseAfterSave();
+			GameView view;
+			if (auto calendar = Util::Climate::GetCalendar(); calendar && calendar->gameHour && calendar->timeScale) {
+				view.hasCalendar = true;
+				view.gameHour = calendar->gameHour->value;
+				view.timeScale = calendar->timeScale->value;
+				// An external timescale change (console, other mods, the menu guard) overrides our pause.
+				if (editor->timePaused && view.timeScale > 0.0f)
+					editor->timePaused = false;
+			}
+			if (const auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky)) {
+				view.hasSky = true;
+				view.skyGameHour = sky->currentGameHour;
+				view.currentWeather = sky->currentWeather;
+				view.lastWeather = sky->lastWeather;
+				view.defaultWeather = sky->defaultWeather;
+				view.currentWeatherPct = sky->currentWeatherPct;
+				view.climate = sky->currentClimate;
+			}
+			auto& published = Published();
+			std::scoped_lock lock(published.mutex);
+			published.view = view;
+		}))
+		RenderGraph::Fatal("CS Editor", "the frame-job wait is not hooked, so the weather lock and the editor's game view would never update");
+}
+
 void EditorWindow::PauseTime()
 {
-	if (pauseReturnFrames > 0)
-		return;
-	auto calendar = Util::Climate::GetCalendar();
-	if (!calendar || !calendar->timeScale)
-		return;
-	// A nonzero timescale set elsewhere (a save load, the console) means our pause flag is stale
-	if (timePaused && calendar->timeScale->value > 0.0f)
-		timePaused = false;
-	if (timePaused)
-		return;
-	savedTimeScale = calendar->timeScale->value > 0.0f ? calendar->timeScale->value : kVanillaTimeScale;
-	calendar->timeScale->value = 0.0f;
-	timePaused = true;
-	logger::info("Time paused (saved timescale: {})", savedTimeScale);
+	GameThread::Write(GameWrite::kEditorPauseTime, [this] {
+		if (pauseReturnFrames > 0)
+			return;
+		auto calendar = Util::Climate::GetCalendar();
+		if (!calendar || !calendar->timeScale)
+			return;
+		// A nonzero timescale set elsewhere (a save load, the console) means our pause flag is stale
+		if (timePaused && calendar->timeScale->value > 0.0f)
+			timePaused = false;
+		if (timePaused)
+			return;
+		savedTimeScale = calendar->timeScale->value > 0.0f ? calendar->timeScale->value : kVanillaTimeScale;
+		calendar->timeScale->value = 0.0f;
+		timePaused = true;
+		logger::info("Time paused (saved timescale: {})", savedTimeScale.load());
+	});
 }
 
 void EditorWindow::ResumeTime()
 {
-	pauseReturnFrames = 0;
-	if (!timePaused)
-		return;
-	auto calendar = Util::Climate::GetCalendar();
-	if (calendar && calendar->timeScale) {
-		calendar->timeScale->value = savedTimeScale;
-		timePaused = false;
-		logger::info("Time resumed (timescale: {})", savedTimeScale);
-	}
+	GameThread::Write(GameWrite::kEditorResumeTime, [this] {
+		pauseReturnFrames = 0;
+		if (!timePaused)
+			return;
+		auto calendar = Util::Climate::GetCalendar();
+		if (calendar && calendar->timeScale) {
+			calendar->timeScale->value = savedTimeScale;
+			timePaused = false;
+			logger::info("Time resumed (timescale: {})", savedTimeScale.load());
+		}
+	});
 }
 
 void EditorWindow::ResetTimeScale()
 {
-	auto calendar = Util::Climate::GetCalendar();
-	if (!calendar || !calendar->timeScale)
-		return;
-	if (timePaused)
-		savedTimeScale = kVanillaTimeScale;
-	else
-		calendar->timeScale->value = kVanillaTimeScale;
 	timeScaleSlider = kVanillaTimeScale;
+	GameThread::Write(GameWrite::kEditorResetTimeScale, [this] {
+		auto calendar = Util::Climate::GetCalendar();
+		if (!calendar || !calendar->timeScale)
+			return;
+		if (timePaused)
+			savedTimeScale = kVanillaTimeScale;
+		else
+			calendar->timeScale->value = kVanillaTimeScale;
+	});
+}
+
+void EditorWindow::SetGameHour(float a_hour)
+{
+	GameThread::Write(GameWrite::kEditorSetGameHour, [a_hour] {
+		auto calendar = Util::Climate::GetCalendar();
+		if (!calendar || !calendar->gameHour)
+			return;
+		calendar->gameHour->value = std::clamp(a_hour, 0.0f, kGameHourMax);
+		// Backward clock edits otherwise look like a midnight wrap and expire the weather override.
+		if (auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky); sky && GetActiveLock())
+			sky->lastWeatherUpdate = calendar->gameHour->value;
+	});
+}
+
+void EditorWindow::SetTimeScale(float a_scale)
+{
+	GameThread::Write(GameWrite::kEditorSetTimeScale, [a_scale] {
+		if (auto calendar = Util::Climate::GetCalendar(); calendar && calendar->timeScale)
+			calendar->timeScale->value = a_scale;
+	});
 }
 
 namespace
@@ -2266,7 +2381,7 @@ void EditorWindow::SetTimeRunningForMenu(bool a_needsRunningTime)
 		if (timePaused)
 			ResumeTime();
 		else
-			calendar->timeScale->value = std::max(savedTimeScale, kVanillaTimeScale);
+			calendar->timeScale->value = std::max(savedTimeScale.load(), kVanillaTimeScale);  // game-write: in the engine's menu event
 		timeRestoredForMenu = true;
 	} else if (timeRestoredForMenu) {
 		if (wasPausedBeforeMenu)
@@ -2284,8 +2399,10 @@ void EditorWindow::ReleaseTimeForSave()
 	const bool ownPause = timePaused && calendar->timeScale->value <= 0.0f;
 	if (!ownPause && !wasPausedBeforeMenu && pauseReturnFrames == 0)
 		return;
-	if (ownPause)
-		ResumeTime();
+	if (ownPause) {
+		calendar->timeScale->value = savedTimeScale;  // game-write: in SKSE's save message, before the engine writes the save
+		timePaused = false;
+	}
 	pauseReturnFrames = kFramesUntilPauseReturns;
 }
 
@@ -2362,7 +2479,7 @@ namespace
 	{
 		PeriodSegments segments;
 		if (periodSet == EditorWindow::TimePeriodSet::Weather) {
-			const auto sky = globals::game::sky;
+			const auto sky = CS_ENGINE_READ(Sky, Other, globals::game::sky);
 			if (!sky || !sky->currentClimate)
 				return segments;
 			const auto day = Util::Climate::GetDayHours(*sky->currentClimate);
@@ -2425,15 +2542,18 @@ void EditorWindow::ClaimTimePeriodSet(TimePeriodSet periodSet)
 
 bool EditorWindow::DrawGameHourSlider(const char* label, const char* format)
 {
-	auto calendar = Util::Climate::GetCalendar();
-	if (!calendar || !calendar->gameHour)
+	const auto view = PublishedGameView();
+	if (!view.hasCalendar)
 		return false;
-	const bool changed = ImGui::SliderFloat(label, &calendar->gameHour->value, 0.0f, kGameHourMax, format);
+	// While dragging, the slider shows its own value: the published hour catches up at the next main tick.
+	float hour = gameHourDragging ? gameHourSlider : view.gameHour;
+	const bool changed = ImGui::SliderFloat(label, &hour, 0.0f, kGameHourMax, format);
+	gameHourDragging = ImGui::IsItemActive();
+	gameHourSlider = hour;
 	if (const auto segments = GetPeriodSegments(timePeriodSet); segments.count > 0)
 		DrawPeriodStrip(segments, kGameHourMax);
-	// Backward clock edits otherwise look like a midnight wrap and expire the weather override.
-	if (auto* sky = globals::game::sky; changed && sky && GetActiveLock())
-		sky->lastWeatherUpdate = calendar->gameHour->value;
+	if (changed)
+		SetGameHour(hour);
 	if (ImGui::IsItemActivated())
 		gameHourScrubRefreshIssued = false;
 
@@ -2480,25 +2600,26 @@ bool EditorWindow::DrawTimePauseToggle(const char* id, const ImVec2& size)
 	const bool clicked = DrawToggleIconButton(id, Icons::TI(ICON_TI_CLOCK_PAUSE), isPaused, pausedColor, buttonSize, glyphColor);
 	if (clicked) {
 		TogglePause();
-		// Only a pause the user just started becomes theirs; a failed pause or resume leaves ownership alone.
-		if (!isPaused && IsTimePaused())
+		// Only a pause the user just started becomes theirs. The pause lands on the game thread; it fails only without a
+		// calendar, and then the controls are not drawn.
+		if (!isPaused)
 			SceneSettingsUI::ClaimTimePause();
 	}
 	return clicked;
 }
 
-void EditorWindow::DrawTimeScaleSlider(const char* id, RE::Calendar* calendar)
+void EditorWindow::DrawTimeScaleSlider(const char* id, const GameView& view)
 {
-	assert(calendar && calendar->timeScale);
-	if (timePaused)
-		timeScaleSlider = std::max(savedTimeScale, kTimeScaleMin);
-	else if (std::abs(calendar->timeScale->value - timeScaleSlider) > ThemeManager::Constants::CSE_TIME_SCALE_SYNC_EPSILON)
-		timeScaleSlider = calendar->timeScale->value;
+	const bool paused = IsTimePaused();
+	if (paused)
+		timeScaleSlider = std::max(savedTimeScale.load(), kTimeScaleMin);
+	else if (std::abs(view.timeScale - timeScaleSlider) > ThemeManager::Constants::CSE_TIME_SCALE_SYNC_EPSILON)
+		timeScaleSlider = view.timeScale;
 
-	ImGui::BeginDisabled(timePaused);
+	ImGui::BeginDisabled(paused);
 	if (ImGui::SliderFloat(id, &timeScaleSlider, kTimeScaleMin, kTimeScaleMax,
 			timeScaleSlider == kVanillaTimeScale ? T(TKEY("vanilla_speed"), "Vanilla Speed") : "%.1fx", ImGuiSliderFlags_Logarithmic))
-		calendar->timeScale->value = timeScaleSlider;
+		SetTimeScale(timeScaleSlider);
 	if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
 		ResetTimeScale();
 	ImGui::EndDisabled();
@@ -2508,13 +2629,9 @@ void EditorWindow::DrawTimeScaleSlider(const char* id, RE::Calendar* calendar)
 
 void EditorWindow::DrawTimeControls()
 {
-	auto calendar = Util::Climate::GetCalendar();
-	if (!calendar || !calendar->gameHour || !calendar->timeScale)
+	const auto view = PublishedGameView();
+	if (!view.hasCalendar)
 		return;
-
-	// An external timescale change (console, other mods, the menu guard) overrides our pause
-	if (timePaused && calendar->timeScale->value > 0.0f)
-		timePaused = false;
 
 	const float gap = ImGui::GetStyle().ItemSpacing.x;
 	const float iconSize = ImGui::GetFrameHeight();
@@ -2531,7 +2648,7 @@ void EditorWindow::DrawTimeControls()
 
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(sliderWidth);
-	DrawTimeScaleSlider("##TimeScale", calendar);
+	DrawTimeScaleSlider("##TimeScale", view);
 
 	ImGui::SameLine();
 	const ImVec4 textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
@@ -2543,7 +2660,7 @@ void EditorWindow::DrawTimeControls()
 
 bool EditorWindow::CanBeOpen()
 {
-	auto* player = globals::game::player;
+	auto* player = CS_ENGINE_READ(Player, Other, globals::game::player);
 	auto* state = globals::state;
 	// The live UI check catches a loading screen the cached menu flags have not caught up with yet.
 	return player && player->parentCell && state && !state->IsMainOrLoadingMenuOpen(GetUI());
@@ -2557,16 +2674,14 @@ bool EditorWindow::IsOpeningBlocked()
 	if (!ui)
 		return false;
 
-	// Gameplay menus own the cursor and input; the editor opening on top of them leaves both stuck.
-	static constexpr std::array kBlockingMenus{
-		RE::MainMenu::MENU_NAME, RE::LoadingMenu::MENU_NAME, RE::MapMenu::MENU_NAME, RE::InventoryMenu::MENU_NAME,
-		RE::MagicMenu::MENU_NAME, RE::StatsMenu::MENU_NAME, RE::TweenMenu::MENU_NAME, RE::JournalMenu::MENU_NAME,
-		RE::ContainerMenu::MENU_NAME, RE::BarterMenu::MENU_NAME, RE::GiftMenu::MENU_NAME, RE::LockpickingMenu::MENU_NAME,
-		RE::BookMenu::MENU_NAME, RE::SleepWaitMenu::MENU_NAME, RE::LevelUpMenu::MENU_NAME, RE::Console::MENU_NAME,
-		RE::RaceSexMenu::MENU_NAME, RE::FavoritesMenu::MENU_NAME, RE::TrainingMenu::MENU_NAME, RE::CraftingMenu::MENU_NAME,
-		RE::DialogueMenu::MENU_NAME, RE::MessageBoxMenu::MENU_NAME
-	};
-	return std::ranges::any_of(kBlockingMenus, [ui](std::string_view name) { return ui->IsMenuOpen(name); });
+	// Gameplay menus own the cursor and input; the editor opening on top of them leaves both stuck. The ImGui frame may run off the
+	// main thread, so it reads the menu event flags, not the UI's menu map.
+	using Util::MenuState::Menu;
+	static constexpr std::array kBlockingMenus{ Menu::Main, Menu::Loading, Menu::Map, Menu::Inventory, Menu::Magic, Menu::Stats,
+		Menu::Tween, Menu::Journal, Menu::Container, Menu::Barter, Menu::Gift, Menu::Lockpicking, Menu::Book, Menu::SleepWait,
+		Menu::LevelUp, Menu::Console, Menu::RaceSex, Menu::Favorites, Menu::Training, Menu::Crafting, Menu::Dialogue,
+		Menu::MessageBoxMenu };
+	return std::ranges::any_of(kBlockingMenus, [](Menu a_menu) { return Util::MenuState::Open(a_menu); });
 }
 
 void EditorWindow::WarnOpeningBlocked()
@@ -2581,16 +2696,17 @@ void EditorWindow::HideGameMenus()
 	if (gameMenusHidden)
 		return;
 
-	// ShowMenus(false) stops the game from rendering to the back buffer.
-	// Without d3d12SwapChain, blur reads directly from that buffer and would freeze.
-	if (!globals::features::upscaling.d3d12SwapChainActive)
+	// The viewport blur reads the live back buffer, which stops updating while game menus are hidden.
+	if (IsViewportActive())
 		return;
 
-	if (auto ui = RE::UI::GetSingleton()) {
-		ui->ShowMenus(false);
-		gameMenusHidden = true;
-		logger::info("Game menus hidden for CS editor");
-	}
+	gameMenusHidden = true;
+	GameThread::Write(GameWrite::kEditorHideMenus, [] {
+		if (auto ui = CS_ENGINE_READ(UI, Other, RE::UI::GetSingleton())) {
+			ui->ShowMenus(false);
+			logger::info("Game menus hidden for CS editor");
+		}
+	});
 }
 
 void EditorWindow::ShowGameMenus()
@@ -2598,11 +2714,13 @@ void EditorWindow::ShowGameMenus()
 	if (!gameMenusHidden)
 		return;
 
-	if (auto ui = RE::UI::GetSingleton()) {
-		ui->ShowMenus(true);
-		gameMenusHidden = false;
-		logger::info("Game menus restored after CS editor");
-	}
+	gameMenusHidden = false;
+	GameThread::Write(GameWrite::kEditorShowMenus, [] {
+		if (auto ui = CS_ENGINE_READ(UI, Other, RE::UI::GetSingleton())) {
+			ui->ShowMenus(true);
+			logger::info("Game menus restored after CS editor");
+		}
+	});
 }
 
 void EditorWindow::EnterPreviewMode(PreviewMode mode)
@@ -2629,8 +2747,10 @@ void EditorWindow::EnterPreviewMode(PreviewMode mode)
 
 	if (mode == PreviewMode::FreeCamera) {
 		flySpeed = kDefaultFlySpeed;
-		RE::Console::ExecuteCommand("tfc");
-		RE::Console::ExecuteCommand(std::format("sucsm {:.0f}", flySpeed).c_str());
+		GameThread::Write(GameWrite::kEditorEnterFreeCamera, [command = std::format("sucsm {:.0f}", flySpeed)] {
+			RE::Console::ExecuteCommand("tfc");
+			RE::Console::ExecuteCommand(command.c_str());
+		});
 	}
 
 	logger::info("Entered preview mode: {}", mode == PreviewMode::FreeCamera ? "FreeCamera" : "PlayMode");
@@ -2641,7 +2761,7 @@ void EditorWindow::ExitPreviewMode()
 	bool wasFlying = IsPreviewFlying();
 
 	if (previewMode == PreviewMode::FreeCamera || previewMode == PreviewMode::FreeCameraLocked)
-		RE::Console::ExecuteCommand("tfc");
+		GameThread::Write(GameWrite::kEditorLeaveFreeCamera, [] { RE::Console::ExecuteCommand("tfc"); });
 
 	logger::info("Exited preview mode");
 	previewMode = PreviewMode::None;
@@ -2677,7 +2797,7 @@ void EditorWindow::AdjustFlySpeed(float scrollDelta)
 		return;
 
 	flySpeed = std::clamp(flySpeed + scrollDelta * kFlySpeedScrollStep, kMinFlySpeed, kMaxFlySpeed);
-	RE::Console::ExecuteCommand(std::format("sucsm {:.0f}", flySpeed).c_str());
+	GameThread::Write(GameWrite::kEditorFreeCameraSpeed, [command = std::format("sucsm {:.0f}", flySpeed)] { RE::Console::ExecuteCommand(command.c_str()); });
 }
 
 bool EditorWindow::ShouldHandleEscapeKey()
@@ -2884,7 +3004,7 @@ void EditorWindow::AddToRecent(const std::string& widgetId, const std::string& c
 
 	TrimRecent();
 	Save();
-}
+	}
 
 void EditorWindow::TrimRecent()
 {

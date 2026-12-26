@@ -35,6 +35,8 @@ namespace
 
 namespace NativeMenu
 {
+	std::vector<Row> SSGIRows();
+
 	std::vector<Row> GraphicsRows()
 	{
 		std::vector<Row> rows{
@@ -49,6 +51,7 @@ namespace NativeMenu
 		};
 
 		AppendRows(rows, HDRRows());
+		AppendRows(rows, SSGIRows());
 		AppendRows(rows, GIRows());
 		AppendRows(rows, UpscalingRows());
 

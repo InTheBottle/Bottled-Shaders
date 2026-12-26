@@ -361,7 +361,7 @@ namespace
 			return {};
 		const auto& grade = grading->settings;
 		CameraFXModifiers::Blend blend;
-		blend.baseCinematic = { Util::ClampFinite(grade.gameCinematicBlend.x, 0.0f, 0.0f, 1.0f), Util::ClampFinite(grade.gameCinematicBlend.y, 0.0f, 0.0f, 1.0f),
+		blend.baseCinematic = float3{ Util::ClampFinite(grade.gameCinematicBlend.x, 0.0f, 0.0f, 1.0f), Util::ClampFinite(grade.gameCinematicBlend.y, 0.0f, 0.0f, 1.0f),
 			Util::ClampFinite(grade.gameCinematicBlend.z, 0.0f, 0.0f, 1.0f) };
 		blend.baseTint = Util::ClampFinite(grade.gameTintBlend, 0.0f, 0.0f, 1.0f);
 		blend.fade = Util::ClampFinite(grade.gameFadeBlend, 1.0f, 0.0f, 1.0f);
@@ -370,7 +370,7 @@ namespace
 
 	bool ProjectDirection(const RE::NiPoint3& a_direction, float2& o_uv, float& o_onScreen)
 	{
-		o_uv = { 0.5f, 0.5f };
+		o_uv = float2{ 0.5f, 0.5f };
 		o_onScreen = 0.0f;
 		auto* camera = RE::Main::WorldRootCamera();
 		if (!camera)
@@ -381,7 +381,7 @@ namespace
 		float z = 0.0f;
 		if (!camera->WorldPtToScreenPt3(point, x, y, z, 1e-5f) || z <= 0.0f || !std::isfinite(x) || !std::isfinite(y))
 			return false;
-		o_uv = { x, 1.0f - y };
+		o_uv = float2{ x, 1.0f - y };
 		const float inside = std::min({ x, y, 1.0f - x, 1.0f - y });
 		o_onScreen = Util::Smoothstep(-kScreenMargin, kScreenMargin, inside);
 		return o_onScreen > 0.0f;
@@ -631,21 +631,14 @@ CameraFX::SceneTarget CameraFX::GetSceneTarget() const
 {
 	auto& hdr = globals::features::hdrDisplay;
 	const bool hdrRequested = hdr.loaded && hdr.settings.enableHDR;
-	if (hdrRequested && hdr.hdrTexture && hdr.hdrTexture->rtv && hdr.GetHDROutputCS())
+	if (hdrRequested && hdr.hdrTexture && hdr.hdrTexture->rtv)
 		return { hdr.hdrTexture->resource.get(), hdr.hdrTexture->rtv.get(), true };
-
-	auto& upscaling = globals::features::upscaling;
-	if (upscaling.loaded && upscaling.d3d12SwapChainActive && !hdrRequested) {
-		auto* wrapped = upscaling.dx12SwapChain.swapChainBufferWrapped;
-		if (wrapped && wrapped->resource11 && wrapped->rtv)
-			return { wrapped->resource11, wrapped->rtv };
-	}
 
 	auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
 	auto* rtv = REX::W32::AsReal(framebuffer.RTV);
 	auto* texture = REX::W32::AsReal(framebuffer.texture);
 	// The DX11 swap chain's framebuffer slot has no texture, only the back buffer RTV.
-	if (!texture && rtv && !(upscaling.loaded && upscaling.d3d12SwapChainActive)) {
+	if (!texture && rtv) {
 		winrt::com_ptr<ID3D11Resource> resource;
 		rtv->GetResource(resource.put());
 		if (auto backBuffer = resource.try_as<ID3D11Texture2D>())
@@ -660,14 +653,6 @@ CameraFX::SceneTarget CameraFX::GetSceneTarget() const
 ID3D11RenderTargetView* CameraFX::GetLensTarget(const SceneTarget& a_scene, bool& o_uiLayer) const
 {
 	o_uiLayer = false;
-	auto& upscaling = globals::features::upscaling;
-	if (upscaling.loaded && upscaling.d3d12SwapChainActive && upscaling.ShouldUseFrameGenerationThisFrame()) {
-		auto* ui = upscaling.dx12SwapChain.uiBufferWrapped;
-		if (ui && ui->rtv) {
-			o_uiLayer = true;
-			return ui->rtv;
-		}
-	}
 	return a_scene.rtv;
 }
 
@@ -856,8 +841,8 @@ void CameraFX::UpdateThemeClocks(float a_deltaTime)
 		beastPhase = 0.0f;
 	}
 
-	frameData.ThemeParams = { pulse, eyelid, hungerPulse, time };
-	frameData.Transform = { beastLevel, beastVampire ? 1.0f : 0.0f, beastPulse, 0.0f };
+	frameData.ThemeParams = float4{ pulse, eyelid, hungerPulse, time };
+	frameData.Transform = float4{ beastLevel, beastVampire ? 1.0f : 0.0f, beastPulse, 0.0f };
 }
 
 float CameraFX::UpdateLowHealth(float a_presence, float a_step)
@@ -878,13 +863,13 @@ float CameraFX::UpdateLowHealth(float a_presence, float a_step)
 
 void CameraFX::UpdateLights(RE::Sky* a_sky)
 {
-	frameData.SunScreen = {};
-	frameData.SunColor = {};
-	frameData.MoonScreen[0] = {};
-	frameData.MoonScreen[1] = {};
-	visibilityData.Lights[0] = {};
-	visibilityData.Lights[1] = {};
-	visibilityData.Lights[2] = {};
+	frameData.SunScreen = float4{};
+	frameData.SunColor = float4{};
+	frameData.MoonScreen[0] = float4{};
+	frameData.MoonScreen[1] = float4{};
+	visibilityData.Lights[0] = float4{};
+	visibilityData.Lights[1] = float4{};
+	visibilityData.Lights[2] = float4{};
 
 	if (!a_sky || a_sky->mode.get() != RE::Sky::Mode::kFull || Util::IsInterior())
 		return;
@@ -896,12 +881,12 @@ void CameraFX::UpdateLights(RE::Sky* a_sky)
 		float onScreen = 0.0f;
 		if (ProjectDirection(sunDirection, uv, onScreen)) {
 			const float aspect = frameData.Resolution.x / std::max(frameData.Resolution.y, 1.0f);
-			frameData.SunScreen = { uv.x, uv.y, onScreen, aspect };
-			visibilityData.Lights[0] = { uv.x, uv.y, 1.0f, 0.0f };
+			frameData.SunScreen = float4{ uv.x, uv.y, onScreen, aspect };
+			visibilityData.Lights[0] = float4{ uv.x, uv.y, 1.0f, 0.0f };
 		}
 		const auto& sunColor = a_sky->skyColor[RE::TESWeather::ColorTypes::kSun];
 		const float peak = std::max({ sunColor.red, sunColor.green, sunColor.blue, 1e-3f });
-		frameData.SunColor = { sunColor.red / peak, sunColor.green / peak, sunColor.blue / peak, 0.0f };
+		frameData.SunColor = float4{ sunColor.red / peak, sunColor.green / peak, sunColor.blue / peak, 0.0f };
 	}
 
 	const float night = Util::Smoothstep(0.0f, 0.1f, -sunDirection.z);
@@ -914,8 +899,8 @@ void CameraFX::UpdateLights(RE::Sky* a_sky)
 		float onScreen = 0.0f;
 		if (!ProjectDirection(skySync.GetCelestialDirection(a_sky, caster), uv, onScreen))
 			continue;
-		frameData.MoonScreen[i] = { uv.x, uv.y, moonAmount[i] * onScreen, i == 0 ? kMasserRadius : kSecundaRadius };
-		visibilityData.Lights[i + 1] = { uv.x, uv.y, 1.0f, 0.0f };
+		frameData.MoonScreen[i] = float4{ uv.x, uv.y, moonAmount[i] * onScreen, i == 0 ? kMasserRadius : kSecundaRadius };
+		visibilityData.Lights[i + 1] = float4{ uv.x, uv.y, 1.0f, 0.0f };
 	}
 }
 
@@ -982,7 +967,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 	const float meltRate = kFrostMeltRate * (1.0f + 3.0f * weatherState.heat);
 	frost = frostTarget > frost ? std::min(frostTarget, frost + step * kFrostGrowRate) : std::max(frostTarget, frost - step * meltRate);
 
-	frameData.Themes = { theme(Theme::kLowHealth, settings.LowHealth, settings.LowHealthStrength),
+	frameData.Themes = float4{ theme(Theme::kLowHealth, settings.LowHealth, settings.LowHealthStrength),
 		theme(Theme::kExhaustion, settings.Exhaustion, settings.ExhaustionStrength),
 		theme(Theme::kHunger, settings.Hunger, settings.HungerStrength),
 		theme(Theme::kPoison, settings.Poison, settings.PoisonStrength) };
@@ -1027,7 +1012,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 				// The phase alone: the light colour's alpha is the sky blend, near 1 every night, which lit the flare
 				// for crescents and half moons as brightly as for a full moon.
 				const float phase = Util::Moon::GetPhaseIntensity(moons[i], syncSettings.NewMoonIntensity, syncSettings.CrescentMoonIntensity, syncSettings.FullMoonIntensity);
-				const float fullness = Util::Smoothstep(0.6f, 1.0f, phase / std::max(syncSettings.FullMoonIntensity, 1e-3f));
+				const float fullness = Util::Smoothstep(0.6f, 1.0f, phase / std::max(static_cast<float>(syncSettings.FullMoonIntensity), 1e-3f));
 				moonTargets[i] = GetMoonDiscVisibility(moons[i]) * fullness * night * clearSky * settings.MoonLensStrength * (i == 0 ? 1.0f : kSecundaLensScale);
 			}
 		}
@@ -1038,7 +1023,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 	UpdateLights(sky);
 
 	const auto& generic = resolved.generic;
-	frameData.Grade = { generic.cinematic.x, generic.cinematic.y, generic.cinematic.z, time };
+	frameData.Grade = float4{ generic.cinematic.x, generic.cinematic.y, generic.cinematic.z, time };
 	frameData.TintColor = generic.tint;
 	frameData.FadeColor = generic.fade;
 	// The game's own fade, which has already darkened the scene whenever Camera FX leaves the modifiers to the game
@@ -1050,27 +1035,27 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 		gameFade = Util::ClampFinite(data.modData.data[RE::ImageSpaceModData::kFadeAmount] * data.modAmount, 0.0f, 0.0f, 1.0f);
 	}
 	frameData.LensLook.w = gameFade;
-	frameData.Radial = { generic.radialStrength, generic.radialStart, generic.radialRampUp, generic.radialDownStart };
-	frameData.Radial2 = { generic.radialRampDown, generic.radialCenter.x, generic.radialCenter.y, 0.0f };
-	frameData.DepthOfField = { generic.dofDistance, generic.dofRange, generic.dofMode, 0.0f };
-	frameData.Lens = { frost, sunAmount, std::max(moonAmount[0], moonAmount[1]), settings.LensDirt };
+	frameData.Radial = float4{ generic.radialStrength, generic.radialStart, generic.radialRampUp, generic.radialDownStart };
+	frameData.Radial2 = float4{ generic.radialRampDown, generic.radialCenter.x, generic.radialCenter.y, 0.0f };
+	frameData.DepthOfField = float4{ generic.dofDistance, generic.dofRange, generic.dofMode, 0.0f };
+	frameData.Lens = float4{ frost, sunAmount, std::max(moonAmount[0], moonAmount[1]), settings.LensDirt };
 	frameData.CameraData = Util::GetCameraData();
 
 	const bool lensClear = !weatherState.underwater;
 	const float breathVisible = settings.ColdBreath && combatState.firstPerson && lensClear ? Util::Smoothstep(0.15f, 0.5f, weatherState.breathCold) : 0.0f;
 	const float extraDrops = lensClear ? std::max(weatherState.sheet * kSwimDropsFromSheet, weatherState.splash) : 0.0f;
 	const float thaw = lensClear ? std::clamp(weatherState.heat * 1.5f, 0.0f, 1.0f) * Util::Smoothstep(kThawStart, 0.3f, frost) : 0.0f;
-	frameData.Weather = { lensClear ? weatherState.rain : 0.0f, weatherState.lookUp, lensClear ? weatherState.sheet : 0.0f, weatherState.entryFog };
-	frameData.Weather2 = { lensClear ? weatherState.condensation : 0.0f, lensClear ? weatherState.ash : 0.0f, lensClear ? weatherState.dust : 0.0f, lensClear ? weatherState.embers : 0.0f };
-	frameData.Weather3 = { extraDrops, breathVisible, combatState.exhaleAge, combatState.exhaleStrength };
+	frameData.Weather = float4{ lensClear ? weatherState.rain : 0.0f, weatherState.lookUp, lensClear ? weatherState.sheet : 0.0f, weatherState.entryFog };
+	frameData.Weather2 = float4{ lensClear ? weatherState.condensation : 0.0f, lensClear ? weatherState.ash : 0.0f, lensClear ? weatherState.dust : 0.0f, lensClear ? weatherState.embers : 0.0f };
+	frameData.Weather3 = float4{ extraDrops, breathVisible, combatState.exhaleAge, combatState.exhaleStrength };
 	windOffset = wrapClock(windOffset + weatherState.wind.x * step, kWindOffsetPeriod);
-	frameData.Wind = { weatherState.wind.x, windOffset, weatherState.windSpeed, combatState.firstPerson ? 1.0f : 0.0f };
-	frameData.Combat = { combatState.flash, combatState.shock, combatState.fire, combatState.staminaLow };
-	frameData.Combat3 = { combatState.hitU, combatState.hitV, combatState.hitAge, settings.PhotosensitiveSafe ? 1.0f : 0.0f };
-	frameData.Combat4 = { combatState.shockAge, combatState.shockSeed, combatState.shockLasting, combatState.exhaleSeed };
+	frameData.Wind = float4{ weatherState.wind.x, windOffset, weatherState.windSpeed, combatState.firstPerson ? 1.0f : 0.0f };
+	frameData.Combat = float4{ combatState.flash, combatState.shock, combatState.fire, combatState.staminaLow };
+	frameData.Combat3 = float4{ combatState.hitU, combatState.hitV, combatState.hitAge, settings.PhotosensitiveSafe ? 1.0f : 0.0f };
+	frameData.Combat4 = float4{ combatState.shockAge, combatState.shockSeed, combatState.shockLasting, combatState.exhaleSeed };
 	frameData.LensLook.x = thaw;
-	frameData.HitBlur = { combatState.hitBlur, combatState.hitBlurU, combatState.hitBlurV, 0.0f };
-	frameData.Blurs = { settings.BloodBlur ? settings.BloodBlurStrength : 0.0f, settings.HeartbeatBlur ? 1.0f : 0.0f, 0.0f, 0.0f };
+	frameData.HitBlur = float4{ combatState.hitBlur, combatState.hitBlurU, combatState.hitBlurV, 0.0f };
+	frameData.Blurs = float4{ settings.BloodBlur ? settings.BloodBlurStrength : 0.0f, settings.HeartbeatBlur ? 1.0f : 0.0f, 0.0f, 0.0f };
 
 	const uint32_t splatCount = static_cast<uint32_t>(std::min<size_t>(combatState.splats.size(), CameraFXLens::kMaxSplats));
 	bool blurredSplats = false;
@@ -1080,10 +1065,10 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 		const float life = std::max(splat.life, 0.01f);
 		const float fadeIn = std::clamp(splat.age / 0.08f, 0.0f, 1.0f);
 		const float fadeOut = 1.0f - Util::Smoothstep(0.7f * life, life, splat.age);
-		frameData.Splats[i * 2] = { splat.u, splat.v, splat.radius, std::clamp(splat.strength, 0.0f, 1.0f) * fadeIn * fadeOut };
-		frameData.Splats[i * 2 + 1] = { static_cast<float>(splat.type), splat.seed, std::clamp(splat.age / life, 0.0f, 1.0f), splat.angle };
+		frameData.Splats[i * 2] = float4{ splat.u, splat.v, splat.radius, std::clamp(splat.strength, 0.0f, 1.0f) * fadeIn * fadeOut };
+		frameData.Splats[i * 2 + 1] = float4{ static_cast<float>(splat.type), splat.seed, std::clamp(splat.age / life, 0.0f, 1.0f), splat.angle };
 	}
-	frameData.Combat2 = { combatState.slash, combatState.slashAngle, combatState.flashWarmth, static_cast<float>(splatCount) };
+	frameData.Combat2 = float4{ combatState.slash, combatState.slashAngle, combatState.flashWarmth, static_cast<float>(splatCount) };
 	const bool breathing = breathVisible > kActiveEpsilon && combatState.exhaleAge < 2.8f;
 	const bool staminaPulse = combatState.staminaLow > kActiveEpsilon && combatState.exhaleAge < 1.0f;
 
@@ -1178,7 +1163,7 @@ void CameraFX::DrawBeforeInterface()
 
 	D3D11_TEXTURE2D_DESC targetDesc{};
 	target.texture->GetDesc(&targetDesc);
-	frameData.Resolution = { static_cast<float>(targetDesc.Width), static_cast<float>(targetDesc.Height), 1.0f / targetDesc.Width, 1.0f / targetDesc.Height };
+	frameData.Resolution = float4{ static_cast<float>(targetDesc.Width), static_cast<float>(targetDesc.Height), 1.0f / targetDesc.Width, 1.0f / targetDesc.Height };
 
 	auto* depthSRV = Util::GetCurrentSceneDepthSRV(false);
 	UpdateFrame(deltaTime, depthSRV != nullptr);
@@ -1239,7 +1224,7 @@ void CameraFX::DrawBeforeInterface()
 	const float heightScale = frameData.Resolution.y / kReferenceHeight;
 	const float lastMip = sceneCopy ? static_cast<float>(sceneCopy->desc.MipLevels - 1) : 0.0f;
 	const float blurRadius = generic.blurRadius > kMinBlurRadius ? generic.blurRadius * kBlurPixelsPerUnit * heightScale : 0.0f;
-	frameData.Blur = { blurRadius, generic.doubleVision * kDoubleVisionUVPerUnit, generic.dofStrength, lastMip };
+	frameData.Blur = float4{ blurRadius, generic.doubleVision * kDoubleVisionUVPerUnit, generic.dofStrength, lastMip };
 
 	float2 depthScale{ 1.0f, 1.0f };
 	float2 depthSize{ 1.0f, 1.0f };
@@ -1250,17 +1235,17 @@ void CameraFX::DrawBeforeInterface()
 		D3D11_TEXTURE2D_DESC depthDesc{};
 		if (depthResource && SUCCEEDED(depthResource->QueryInterface(IID_PPV_ARGS(depthTexture.put())))) {
 			depthTexture->GetDesc(&depthDesc);
-			depthSize = { static_cast<float>(depthDesc.Width), static_cast<float>(depthDesc.Height) };
+			depthSize = float2{ static_cast<float>(depthDesc.Width), static_cast<float>(depthDesc.Height) };
 			auto& upscaling = globals::features::upscaling;
 			const bool fullSize = depthDesc.Width + 1 >= targetDesc.Width;
 			if (fullSize)
-				depthScale = upscaling.loaded ? upscaling.resolutionScale : Util::ConvertToDynamic(float2{ 1.0f, 1.0f }, true);
+				depthScale = upscaling.loaded ? upscaling.resolutionScale : float2{ 1.0f, 1.0f };
 		}
 	}
 	const float reverseZ = globals::features::reverseZ.IsActive() ? 1.0f : 0.0f;
-	frameData.DepthParams = { depthSize.x * depthScale.x, depthSize.y * depthScale.y, reverseZ, depthSRV ? 1.0f : 0.0f };
+	frameData.DepthParams = float4{ depthSize.x * depthScale.x, depthSize.y * depthScale.y, reverseZ, depthSRV ? 1.0f : 0.0f };
 	const float overlayMode = pqUILayer ? kLensModeUIOverlay : (uiLayer ? kLensModeUI : kLensModeScene);
-	frameData.Output = { overlayMode, kContrastPivot, encoding, uiGain };
+	frameData.Output = float4{ overlayMode, kContrastPivot, encoding, uiGain };
 	frameConstants->Update(frameData);
 
 	auto copyScene = [&](bool a_mips) {
@@ -1280,8 +1265,8 @@ void CameraFX::DrawBeforeInterface()
 			const float alpha = 1.0f - std::exp(-kVisibilityRate * deltaTime);
 			for (auto& light : visibilityData.Lights)
 				light.w = alpha;
-			visibilityData.DepthParams = { depthSize.x * depthScale.x, depthSize.y * depthScale.y, reverseZ, 1.0f - std::exp(-kVisibilityFallRate * deltaTime) };
-			visibilityData.DepthSize = { depthSize.x, depthSize.y, 0.0f, 0.0f };
+			visibilityData.DepthParams = float4{ depthSize.x * depthScale.x, depthSize.y * depthScale.y, reverseZ, 1.0f - std::exp(-kVisibilityFallRate * deltaTime) };
+			visibilityData.DepthSize = float4{ depthSize.x, depthSize.y, 0.0f, 0.0f };
 			visibilityConstants->Update(visibilityData);
 
 			ID3D11Buffer* buffer = visibilityConstants->CB();

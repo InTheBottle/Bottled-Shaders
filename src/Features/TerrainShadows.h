@@ -4,11 +4,16 @@
 #include <filesystem>
 
 #include "Buffer.h"
+#include "Snapshot/FrameSnapshot.h"
+#include "Utils/Setting.h"
 
 /** @brief Adds heightmap-based terrain shadow casting that updates dynamically with sun position. */
 struct TerrainShadows : public Feature
 {
 public:
+	/** @brief Binds the settings that shape the frame. */
+	TerrainShadows();
+
 	virtual inline std::string GetName() override { return "Terrain Shadows"; }
 	virtual std::string GetDisplayName() override { return T("feature.terrain_shadows.name", "Terrain Shadows"); }
 	/** @brief Returns the short identifier name. */
@@ -30,14 +35,11 @@ public:
 
 	struct Settings
 	{
-		bool EnableTerrainShadow = true;
-		bool HalfResShadowMap = true;  ///< Shadow map at half the height map's resolution.
-		/** Leave loaded terrain out of the farthest sun shadow cascade and let the heightmap shadow it instead. */
-		bool ReplaceFarCascadeTerrain = false;
+		CS::Setting<bool> EnableTerrainShadow = true;
+		CS::Setting<bool> HalfResShadowMap = true;  ///< Shadow map at half the height map's resolution.
 	} settings;
 
-	bool needPrecompute = false;
-	bool shadowMapHalfRes = false;
+	bool needRefresh = false;  // a new heightmap's shadows were not asked for yet
 	uint shadowUpdateIdx = 0;
 	std::uint32_t handledTimeJumpRefreshGeneration = 0;
 	std::uint32_t handledHeightMapGeneration = 0;
@@ -53,7 +55,6 @@ public:
 		float2 ZRange;
 	} shadowUpdateCBData;
 	static_assert(sizeof(ShadowUpdateCB) % 16 == 0);
-	std::unique_ptr<ConstantBuffer> shadowUpdateCB = nullptr;
 
 	struct alignas(16) PerFrame
 	{
@@ -61,59 +62,62 @@ public:
 		float3 Scale;
 		float2 ZRange;
 		float2 Offset;
-		float ZBlur;  // world-space half-width of the shadow transition
-		float3 pad0;
+		float ZBlur;   // world-space half-width of the shadow transition
+		float2 UVMax;  // the heightmap's extent in the shadow height map's UVs
+		float pad0;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
 	/** @brief Builds the per-frame constant buffer data with terrain shadow scale, offset, and z-range. */
 	PerFrame GetCommonBufferData();
 
-	winrt::com_ptr<ID3D11ComputeShader> shadowUpdateProgram = nullptr;
+	/** @brief Terrain Shadows' snapshot block: the land worldspace and the sun light's direction, captured on the game thread. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::TerrainShadows;
 
-	std::unique_ptr<Texture2D> texShadowHeight = nullptr;
+		std::string landWorldspace;        // the editor ID of the worldspace that provides the land data, empty for none
+		bool sunLight = false;             // the shadow scene node has a directional sun light
+		RE::NiPoint3 sunLightDirection{};  // its world direction (NiDirectionalLight::GetWorldDirection)
+		bool operator==(const Block&) const = default;
+	};
+
+	/** @brief Fills the block. Registered with Snapshot::RegisterCapture in PostPostLoad. Game thread. */
+	static void Capture(Snapshot::Builder& a_builder);
 
 	/** @brief Checks whether a valid heightmap is loaded for the current worldspace. */
 	bool IsHeightMapReady();
 	/** @brief Checks whether shadows are enabled and the shadow height texture is computed for the current heightmap. */
 	bool IsShadowMapReady();
 
-	/** @brief Discovers heightmaps and creates constant buffers and compute shaders. */
+	/** @brief Discovers heightmaps and sets up the render graph's update. */
 	virtual void SetupResources() override;
-
-	/** @brief Compiles the shadow update compute shader from HLSL source. */
-	void CompileComputeShaders();
 
 	/** @brief Draws the ImGui settings panel for Terrain Shadows configuration. */
 	virtual void DrawSettings() override;
 	virtual bool HasDebugSection() const override { return true; }
 	virtual void DrawDebugSection() override;
 
-	/** @brief Loads heightmaps, precomputes shadow textures, and updates shadows in the early prepass. */
+	/** @brief Loads the worldspace's heightmap and queues this frame's shadow update. */
 	virtual void EarlyPrepass() override;
+	/** @brief What the feature decided and from what, for a diagnostic capture. Render thread. */
+	std::string DescribeState() const;
 	/** @brief Installs event-driven time-change hooks. */
 	virtual void PostPostLoad() override;
 	/** @brief Registers engine time-change and player-cell event handlers. */
 	virtual void DataLoaded() override;
 	/** @brief Requests celestial synchronization after loading an existing save. */
 	virtual void GameLoaded() override;
-	/** @brief Creates the shadow height texture after a new heightmap is loaded. */
-	void Precompute();
 	/**
-	 * @brief Dispatches the shadow update compute shader using the current sun direction.
+	 * @brief Queues the shadow update's stripes for the current sun direction.
 	 * @param a_refreshImmediately Whether to update the full map without temporal blending.
-	 * @return True when the compute dispatch was submitted.
+	 * @return True when the stripes were queued.
 	 */
 	bool UpdateShadow(bool a_refreshImmediately);
-
-	/** @brief Binds the shadow height texture to shader resource slots for reflection rendering. */
-	virtual void ReflectionsPrepass() override;
 
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 
 	virtual inline void RestoreDefaultSettings() override { settings = {}; }
-	/** @brief Releases the cached shadow update compute shader and recompiles it. */
-	virtual void ClearShaderCache() override;
 	virtual bool IsCore() const override { return true; };
 };

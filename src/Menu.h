@@ -127,10 +127,17 @@ public:
 
 	/** @brief Whether the main menu is open. */
 	bool IsOpen() const { return open; }
-	/** @brief Opens the main menu. */
+	/** @brief The ImGui frame's thread. Opens the main menu. Code outside the ImGui frame calls RequestOpen. */
 	void Open();
-	/** @brief Closes the main menu and saves the State::SELF_SAVING_SETTINGS that changed. */
+	/** @brief The ImGui frame's thread. Closes the main menu and saves the State::SELF_SAVING_SETTINGS that changed. */
 	void Close();
+	/** @brief Any thread. Opens (a_open) or closes the main menu at the start of the next ImGui frame. */
+	void RequestOpen(bool a_open);
+	/**
+	 * @brief Any thread. Runs a_task at the start of the next ImGui frame, on its thread, before the frame takes input.
+	 * For code outside the ImGui frame (test commands, the game's own menus) that changes UI state.
+	 */
+	void PostUiTask(std::function<void()> a_task);
 	float openFade = 0.0f;  // 0 = closed, 1 = fully open; eased toward IsOpen() each frame
 
 	/** @brief Eases openFade toward IsOpen(), or snaps to it when the menu fade setting is off. */
@@ -169,6 +176,8 @@ public:
 	void DrawOverlay();
 	/** @brief Draws the detached weather details editor window */
 	void DrawWeatherDetailsWindow();
+	/** @brief Draws the render graph's schedule and memory windows while they are open (RenderGraph/ScheduleWindow.h, MemoryWindow.h); nothing without the render graph */
+	void DrawRenderGraphWindows();
 
 	/** @brief Translates raw Skyrim input events into the internal key event queue */
 	void ProcessInputEvents(RE::InputEvent* const* a_events);
@@ -181,10 +190,23 @@ public:
 	void CancelToggleKeyRebind();
 	bool IsRebindingToggleKey() const;
 	std::string GetToggleKeyName() const;
-	/** @brief Keeps Skyrim's AFK vanity camera off while any CS UI is open (settings, editor, first-time setup). */
-	void SyncVanityCamera();
 	/** @brief Returns true if the free camera preview is in flying mode */
 	bool IsPreviewFlying();
+	/**
+	 * @brief The end of each ImGui frame. Publishes what the game thread reads of the UI: whether CS UI takes the game's input,
+	 * whether the editor camera flies, and whether the settings window drew. Any thread that runs the ImGui frame.
+	 */
+	void PublishInputState();
+	/** @brief Game thread. Whether the last ImGui frame's UI takes the game's input (ShouldSwallowInput, published). */
+	bool SwallowsGameInput() const { return publishedSwallow.load(std::memory_order_acquire); }
+	/** @brief Game thread. Whether the last ImGui frame's editor camera flies (IsPreviewFlying, published). */
+	bool PreviewFliesPublished() const { return publishedFlying.load(std::memory_order_acquire); }
+	/**
+	 * @brief Game thread, at the input poll. The UI's writes into game state: Skyrim's AFK vanity camera stays off while CS UI
+	 * is open, and the game's keyboard state is cleared after a focus change while the settings window is shown. The ImGui
+	 * half of the focus reset reaches the next ImGui frame as an event.
+	 */
+	void UpdateGameSide();
 	/**
 	 * @brief Claims the Escape press ImGui reports this frame for a widget, such as a search field
 	 * clearing its text or a popup closing, so the same press does not also close the CS Editor or
@@ -219,7 +241,6 @@ public:
 	// Input handling flags (made public for InputEventHandler access)
 	bool settingToggleKey = false;
 	bool settingSkipCompilationKey = false;
-	bool settingsEffectsToggle = false;
 	bool settingOverlayToggleKey = false;
 	bool settingShaderBlockPrevKey = false;  // Debug: capture shader block prev key
 	bool settingShaderBlockNextKey = false;  // Debug: capture shader block next key
@@ -231,6 +252,7 @@ public:
 	bool settingNeuralRenderingCompareKey = false;
 	bool settingNeuralRenderingScaleUpKey = false;
 	bool settingNeuralRenderingScaleDownKey = false;
+	bool settingDclfCaptureKey = false;      // diagnostic capture key
 
 	// Deferred reload systems (public for SettingsTabRenderer access)
 	bool pendingCursorReload = false;
@@ -239,10 +261,8 @@ public:
 	float2 lastDisplaySize{};
 	bool resetLayout = false;
 
-	// Used for resetting input keys to solve alt-tab stuck issue
+	// Used for resetting input keys to solve alt-tab stuck issue. Set by the window proc, taken by UpdateGameSide.
 	std::atomic<bool> focusChanged = false;
-	/** @brief Called on window focus change to reset stuck modifier key state */
-	void OnFocusChanged();
 
 	struct Constants
 	{
@@ -282,10 +302,9 @@ public:
 		}();
 
 		bool UseSimplePalette = false;      // DEPRECATED: No longer affects behavior. UI now shows both Simple and Advanced controls.
-		bool ShowFooter = true;             // whether to show the status bar at the bottom of the window
+		bool ShowFooter = true;          // whether to show the status bar at the bottom of the window
 		float TooltipHoverDelay = 0.5f;     // tooltip hover delay in seconds
-		bool BackgroundBlurEnabled = true;  // enable background blur effect
-		bool MenuFadeEnabled = true;        // fade the menu and its blur in and out when it is toggled
+		bool MenuFadeEnabled = true;        // fade the menu in and out when it is toggled
 		bool UseCustomCursor = true;        // use theme cursor images instead of default ImGui cursors (each bundled theme ships a set)
 		struct CursorImageSettings
 		{
@@ -316,7 +335,7 @@ public:
 			ImVec4 Background{ 0.04f, 0.04f, 0.05f, 0.88f };
 			ImVec4 Text{ 0.92f, 0.92f, 0.94f, 1.0f };
 			// Separated border controls for better theming granularity
-			ImVec4 WindowBorder{ 0.0f, 0.0f, 0.0f, 1.0f };   // Outer window borders
+			ImVec4 WindowBorder{ 0.0f, 0.0f, 0.0f, 1.0f };    // Outer window borders
 			ImVec4 FrameBorder{ 0.13f, 0.13f, 0.15f, 0.9f };  // Button, slider, input field borders
 			ImVec4 Separator{ 0.0f, 0.0f, 0.0f, 0.9f };       // Internal separators and dividers
 			ImVec4 ResizeGrip{ 0.35f, 0.35f, 0.38f, 0.8f };   // Window resize grips
@@ -461,7 +480,6 @@ public:
 	{
 		std::vector<InputCombo> ToggleKey = { InputCombo::Keyboard(VK_END) };
 		std::vector<InputCombo> SkipCompilationKey = { InputCombo::Keyboard(VK_ESCAPE) };
-		std::vector<InputCombo> EffectToggleKey = { InputCombo::Keyboard(VK_MULTIPLY) };                                     // toggle all effects
 		std::vector<InputCombo> OverlayToggleKey = { InputCombo::Keyboard(VK_F10) };                                         // Global overlay toggle key for all overlays
 		std::vector<InputCombo> ShaderBlockPrevKey = { InputCombo::Keyboard(VK_PRIOR) };                                     // Debug: cycle backward through shaders (PageUp)
 		std::vector<InputCombo> ShaderBlockNextKey = { InputCombo::Keyboard(VK_NEXT) };                                      // Debug: cycle forward through shaders (PageDown)
@@ -473,6 +491,7 @@ public:
 		std::vector<InputCombo> NeuralRenderingCompareKey = {};
 		std::vector<InputCombo> NeuralRenderingScaleUpKey = {};
 		std::vector<InputCombo> NeuralRenderingScaleDownKey = {};
+		std::vector<InputCombo> DclfCaptureKey = { InputCombo::Keyboard(VK_SHIFT), InputCombo::Keyboard(VK_F10) };           // diagnostic capture key
 		bool EnableShaderBlocking = false;                                                                                   // Enable shader blocking hotkeys for debugging
 		bool FirstTimeSetupCompleted = false;                                                                                // Track if first-time setup has been completed
 		bool SkipClearCacheConfirmation = false;                                                                             // Skip confirmation dialog when clearing shader cache
@@ -484,6 +503,7 @@ public:
 		FeatureSortMode FeatureListSort = FeatureSortMode::Category;                                                         // Feature list order in the left menu column
 		bool SkipConstraintWarning = false;                                                                                  // Skip popup when a setting change creates new constraints
 		bool RequireShiftToDock = true;                                                                                      // Require holding Shift to dock windows
+		bool UseHardwareCursor = true;                                                                                       // Windows shows the menu's cursor (HardwareCursor); off, it is drawn into the frame
 		bool UseResolutionFont = true;                                                                                       // When true, runtime font size scales with screen resolution; when persisted to theme files, FontSize is zeroed for backward compatibility
 		ThemeSettings Theme;
 		std::string SelectedThemePreset = "";     // Currently selected theme preset (empty = custom/user theme)
@@ -638,8 +658,19 @@ private:
 
 	// Input event handling
 	std::vector<KeyEvent> _keyEventQueue;
+	std::vector<std::function<void()>> _uiTasks;  // PostUiTask's, under _inputEventMutex
 	mutable std::shared_mutex _inputEventMutex;
 	std::atomic<int64_t> _directInputWheelDelta = 0;
+
+	// The UI state the game thread reads, published at the end of each ImGui frame (PublishInputState).
+	std::atomic<bool> publishedSwallow = false;
+	std::atomic<bool> publishedFlying = false;
+	std::atomic<bool> publishedSettingsDrawn = false;
+	bool settingsDrawnThisFrame = false;  // the ImGui frame's thread
+	// Set by the game thread after a focus change; the next settings frame clears ImGui's held keys.
+	std::atomic<bool> imguiKeysReset = false;
+	/** @brief Keeps Skyrim's AFK vanity camera off while any CS UI is open (settings, editor, first-time setup). Game thread. */
+	void SyncVanityCamera();
 
 	// Keys whose key-down was consumed (a combo hotkey fired, or the setup's open popup owned it).
 	// Their matching key-up skips single-key hotkeys, e.g. End after releasing a combo's modifier first.

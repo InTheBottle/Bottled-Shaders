@@ -1,13 +1,18 @@
 #pragma once
 
 #include "Buffer.h"
-#include "Utils/VersionedRelocation.h"
+#include "GrassShared/GrassFrame.h"
+#include "Snapshot/FrameSnapshot.h"
+#include "Utils/Setting.h"
 
 #include <numbers>
 
 struct GrassCollision : Feature
 {
 public:
+	/** @brief Binds the settings that shape the frame. */
+	GrassCollision();
+
 	virtual inline std::string GetName() override { return "Grass Collision"; }
 	virtual std::string GetDisplayName() override { return T("feature.grass_collision.name", "Grass Collision"); }
 	virtual inline std::string GetShortName() override { return "GrassCollision"; }
@@ -27,16 +32,9 @@ public:
 	/** @brief Returns true only for Grass shader type. */
 	bool HasShaderDefine(RE::BSShader::Type shaderType) override;
 
-	/** @brief Dispatches the collision update compute shader to write actor collision data into the collision texture. */
-	void UpdateCollisionTexture();
-	/** @brief Binds collision constants and texture to the vertex stage. */
-	void BindGrassShaderResources(ID3D11DeviceContext* context) const;
-	/** @brief Binds collision data to the blade generator at b11/t100. */
-	void BindProceduralGrassGenerationResources(ID3D11DeviceContext* context) const;
-
 	struct Settings
 	{
-		bool EnableGrassCollision = 1;
+		CS::Setting<bool> EnableGrassCollision = true;
 		bool TrackRagdolls = 1;
 		bool EnableBlur = 1;
 		// Grass wind: lean along the shared Wind service direction, and sway harder with storminess (0 = off).
@@ -63,7 +61,9 @@ public:
 		float2 MaxExtent = { 0, 0 };
 		uint IndexStart = 0;
 		uint IndexEnd = 0;
-		float2 pad0;
+		float2 pad0 = { 0, 0 };
+
+		bool operator==(const BoundingBoxPacked&) const = default;
 	};
 	STATIC_ASSERT_ALIGNAS_16(BoundingBoxPacked);
 
@@ -83,62 +83,73 @@ public:
 
 	Settings settings;
 
-	ConstantBuffer* perFrame = nullptr;
+	/**
+	* @brief The frame's colliders, gathered on the game thread from the actors near the main camera. Shapes are relative to the
+	* snapshot's main camera position, the eye the frame's update uses.
+	*/
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::GrassCollision;
+		/** @brief A box's actor and the presentation clock of its bodies (Simulation::Publication::Clock, or kNoClock: not blended). */
+		struct Source
+		{
+			RE::FormID formID = 0;
+			std::uint8_t clock = kNoClock;
+			bool operator==(const Source&) const = default;
+		};
+		static constexpr std::uint8_t kNoClock = 0xFF;
+		std::vector<BoundingBoxPacked> boxes;  // at most MAX_BOUNDING_BOXES
+		std::vector<float4> collisions;        // the shapes the boxes index: centre (relative to eye) and radius
+		std::vector<Source> sources;           // by box
+		RE::NiPoint3 eye{};                    // the game camera's position at the capture, which the shapes and boxes are relative to
 
-	eastl::unique_ptr<Buffer> collisionBoundingBoxes = nullptr;
-	eastl::unique_ptr<Buffer> collisionInstances = nullptr;
+		bool operator==(const Block&) const = default;
+	};
 
-	eastl::vector<BoundingBoxPacked> queuedBoundingBoxes;
-	eastl::vector<float4> queuedCollisions;
+	/** @brief Gathers the colliders into the block. Registered with Snapshot::RegisterCapture in PostPostLoad. Game thread. */
+	static void Capture(Snapshot::Builder& a_builder);
 
-	/** @brief Releases the cached collision update compute shader so it can be recompiled. */
-	virtual void ClearShaderCache() override;
+	/** @brief The adopted snapshot's block, or an empty one. */
+	static const Block& FrameBlock();
 
-	/** @brief Returns the collision update compute shader, compiling it on first use. */
-	ID3D11ComputeShader* GetCollisionUpdateCS();
-	ID3D11ComputeShader* collisionUpdateCS;
+	/**
+	* @brief Native with Motion Interpolation on: a_block with each actor's bodies at the render's presentation time, on its clock, as DCLF draws
+	* the actor's body. a_block itself when nothing blends. Render owner.
+	*/
+	static const Block& PresentedBlock(const Block& a_block);
 
-	Texture2D* collisionTexture = nullptr;
-	Texture2D* collisionTileMask = nullptr;
-
-	/** @brief Creates the collision texture, structured buffers for bounding boxes and collision instances. */
+	/** @brief Sets up the collision update on the render graph (ORGGrassCollision). */
 	virtual void SetupResources() override;
+
+	/** @brief Stages this frame's per-frame values and colliders for the EarlyPrepass anchor that runs right after, and publishes the values for DCLF's grass. */
+	virtual void EarlyPrepass() override;
 
 	/** @brief Draws the ImGui settings UI for grass collision options. */
 	virtual void DrawSettings() override;
 	/** @brief Draws the Wind section of the settings page. */
 	void DrawWindSettings();
-	/**
-	 * @brief Gathers collision shapes from nearby actors and queues them for GPU upload.
-	 *
-	 * Sorted by distance, limited to MAX_BOUNDING_BOXES actors with up to
-	 * MAX_COLLISIONS_PER_BOUNDING_BOX shapes each.
-	 */
-	void QueueCollisions();
-	/** @brief Uploads queued collision data and updates the collision texture once per frame. */
-	void UpdateCollisionData();
-	/**
-	 * @brief Updates the collision data and binds it to the grass vertex shader.
-	 *
-	 * Called from the grass shader setup geometry hook.
-	 */
-	void Update();
-	/** @brief Binds the collision constants and tile mask to the culling shader. */
-	void BindCullCollisionResources(ID3D11DeviceContext* context) const;
 
-	/** @brief Direction grass leans: the shared wind's, or the engine's when the setting or the feature is off. */
-	[[nodiscard]] float2 GetWindDirection(float2 a_engineDirection) const;
+	/** @brief The frame's per-frame values for a_eye and a_block; advances the clipmap origin and eye height kept from the last call. */
+	PerFrame NextPerFrame(const RE::NiPoint3& a_eye, const Block& a_block);
+
+	/** @brief Logs the colliders of a_block every 120 frames when CS_GRASS_COLLISION_STATS=1. */
+	static void LogColliders(const Block& a_block);
+
+	float2 prevCellID = { 0, 0 };
+	RE::NiPoint3 prevEyePos{};
+	bool hasPrevEye = false;
+	Snapshot::UpdateTick steppedSnapshot;  // the snapshot the collision decay last stepped for: a repeat does not step it
+
 	/** @brief Grass wind strength multiplier: 1 in calm weather, up to 1 + Storm Sway Boost in a full storm. */
 	[[nodiscard]] float GetWindSwayScale() const;
 
-	/** @brief Updates the grass wind constants for this cull; Grass Optimizations calls it for every cull. */
-	void UpdateWindConstants(const RE::NiPoint3& eyePosition);
-	/** @brief Binds the grass wind constants at b2 for the Grass Optimizations culling shader. */
-	void BindWindConstants(ID3D11DeviceContext* context) const;
+	struct GrassWindCB;
+	/** @brief The grass wind constants for this frame, stepped from the last call's. Once per drawn frame. */
+	GrassWindCB StepWindConstants(const RE::NiPoint3& eyePosition);
+	/** @brief GrassShared's wind source, for DCLF's grass draws. */
+	static bool StepSharedWind(const float (&a_eye)[3], float a_waveStep, GrassShared::WindFrame& a_out);
 	/** @brief Advances the storm wave time by the grass wave's own time step. */
 	void AdvanceStormTime(float a_step);
-	/** @brief Storm wave time now (x) and last frame (y) for a bucket, wrapped into [-kStormTimerWrap / 2, kStormTimerWrap / 2). */
-	[[nodiscard]] float2 GetStormTimers(float a_timeBase, float a_prevTimeBase, float a_wavePeriod) const;
 
 	// Gust envelope samples for the gust front: this many, spanning +/- this many seconds around now. Matches GustTable in GrassWind.hlsli.
 	static constexpr uint32_t kGustTableSize = 64;
@@ -153,9 +164,6 @@ public:
 	{
 		return -kGustTableHalfWindow + (2.0f * kGustTableHalfWindow) * static_cast<float>(i) / static_cast<float>(kGustTableSize - 1);
 	}
-
-	// Every sine in StormWindScalar (GrassWind.hlsli) repeats every 200 pi of its timer, so wrapping there is seamless.
-	static constexpr double kStormTimerWrap = 200.0 * std::numbers::pi;
 
 	// Matches GrassWindParams in GrassWind.hlsli.
 	struct alignas(16) GrassWindCB
@@ -186,43 +194,20 @@ public:
 	STATIC_ASSERT_ALIGNAS_16(GrassWindCB);
 	static_assert(sizeof(GrassWindCB) == 304 && offsetof(GrassWindCB, gustTable) == 32 && offsetof(GrassWindCB, gustPrevSeconds) == 296);
 
-	std::unique_ptr<ConstantBuffer> windCB;
-
 	// Extra storm wave time, now and last frame.
 	double stormTimeExtra = 0.0;
 	double stormTimeExtraPrev = 0.0;
-	// Seconds the gust table was shifted by the camera's distance along the front (UpdateWindConstants); the settings readout uses the same shift.
+	// Seconds the gust table was shifted by the camera's distance along the front (StepWindConstants); the settings readout uses the same shift.
 	float frontCameraDelay = 0.0f;
 	// The camera's travel along the front, in seconds of delay, and where it was last measured.
 	double frontTravelDelay = 0.0;
 	RE::NiPoint3 frontEyePosition{};
+	double windSeconds = -1.0;  // Wind::GetSeconds() at the last StepWindConstants
 
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
-	/** @brief Installs the BSGrassShader and main update hooks after all plugins have loaded. */
+	/** @brief Registers the capture, the actors' bodies sampler and the grass wind. */
 	virtual void PostPostLoad() override;
-
-	struct Hooks
-	{
-		struct BSGrassShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct MainUpdate_QueueCollisions
-		{
-			static void thunk();
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		static void Install()
-		{
-			stl::write_vfunc<0x6, BSGrassShader_SetupGeometry>(RE::VTABLE_BSGrassShader[0]);
-			stl::write_thunk_call<MainUpdate_QueueCollisions>(REL::RelocationID(35565, 36564).address() + Util::VersionedRelocation::Select(0x748, 0xC26, 0xC38));
-			logger::info("[GRASS COLLISION] Installed hooks");
-		}
-	};
 };

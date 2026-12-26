@@ -7,9 +7,11 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExponentialHeightFog/ORGExponentialHeightFog.h"
 #include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeShading.h"
 #include "Features/GrassLighting.h"
 #include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
@@ -20,15 +22,16 @@
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
 #include "Features/PhysicalSky.h"
+#include "Features/ProceduralAurora.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RealRain.h"
 #include "Features/Skin.h"
+#include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
 #include "Features/SoftBody.h"
-#include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
@@ -38,13 +41,12 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/WaterCustomization.h"
 #include "Features/WaterEffects.h"
-#include "Features/EyeShading.h"
 #include "Features/WetnessEffects.h"
 #include "State.h"
 #include "TruePBR.h"
 
 template <class... Ts>
-std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
+std::pair<unsigned char*, size_t> _GetFeatureBufferData(const Ts&... feat_datas)
 {
 	// The packed size is a compile-time constant, so reuse one aligned, thread-local buffer
 	// instead of allocating/freeing every UpdateSharedData call. The returned pointer is
@@ -55,19 +57,41 @@ std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
 	size_t offset = 0;
 
 	([&] {
-		*reinterpret_cast<decltype(feat_datas)*>(storage.data() + offset) = feat_datas;
-		offset += sizeof(decltype(feat_datas));
+		std::memcpy(storage.data() + offset, &feat_datas, sizeof(feat_datas));
+		offset += sizeof(feat_datas);
 	}(),
 		...);
 
 	return std::make_pair(storage.data(), storage.size());
 }
 
+namespace
+{
+	WetnessEffects::PerFrame WetnessBufferData()
+	{
+		auto& wetness = globals::features::wetnessEffects;
+		const auto data = wetness.GetCommonBufferData();
+		wetness.uploadedRaining = data.Raining;
+		return data;
+	}
+
+	// The render graph's fog volumes take a new slice count at the next frame boundary, so the readers use the count they have.
+	ViewAtmosphere::GpuSettings ViewAtmosphereBufferData()
+	{
+		auto data = globals::features::viewAtmosphere.GetCommonBufferData();
+		if (const auto slices = ORGExponentialHeightFog::Get().Slices()) {
+			data.nearSlices = slices->first;
+			data.middleSlices = slices->second;
+		}
+		return data;
+	}
+}
+
 std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 {
 	// A flat world map is a paper texture on LOD terrain, so terrain weather, shadows and LOD grading stay off it.
 	const bool flatMap = globals::state->IsFlatWorldMapOpen();
-	auto wetness = globals::features::wetnessEffects.GetCommonBufferData();
+	auto wetness = WetnessBufferData();
 	auto cloudShadows = globals::features::cloudShadows.GetCommonBufferData();
 	auto snowCover = globals::features::snowCover.GetCommonBufferData(a_inWorld);
 	auto iceCover = globals::features::snowCover.ice.GetCommonBufferData();
@@ -101,7 +125,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::extendedTranslucency.GetCommonBufferData(),
 		globals::features::linearLighting.GetCommonBufferData(),
 		globals::features::effects11.GetCommonBufferData(),
-		globals::features::terrainBlending.settings,
+		globals::features::terrainBlending.GetCommonBufferData(),
 		globals::features::exponentialHeightFog.GetCommonBufferData(),
 		globals::features::truePBR.settings,
 		globals::features::skin.GetCommonBufferData(),
@@ -115,7 +139,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::proceduralNightSky.GetCommonBufferData(),
 		fireColor,
 		globals::features::physicalSky.cbData,
-		globals::features::viewAtmosphere.settings,
+		ViewAtmosphereBufferData(),
 		globals::features::waterCustomization.GetCommonBufferData(),
 		globals::features::eyeShading.GetCommonBufferData(),
 		iceCover,
@@ -123,6 +147,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::radianceCascades.GetCommonBufferData(),
 		globals::features::softBody.GetCommonBufferData(),
 		globals::features::proceduralSun.GetCommonBufferData(),
+		globals::features::proceduralAurora.GetCommonBufferData(),
 		globals::features::atmosphericOptics.GetCommonBufferData(),
 		globals::features::snowDeformation.GetCommonBufferData());
 }

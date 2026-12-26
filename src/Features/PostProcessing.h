@@ -17,11 +17,11 @@
 #include "PostProcessing/PhysicalGlare.h"
 #include "PostProcessing/PhysicalLens.h"
 #include "PostProcessing/Vignette.h"
+#include "Snapshot/FrameSnapshot.h"
+#include "Snapshot/Publication.h"
 
 #include <chrono>
 #include <map>
-#include <optional>
-#include <tuple>
 
 struct PostProcessing : Feature
 {
@@ -67,14 +67,14 @@ struct PostProcessing : Feature
 	virtual void ApplyContextualDefaults(json& a_defaults) const override;
 
 	/**
-	 * @brief Whether Post Processing wants to replace the vanilla tonemap this frame.
+	 * @brief Whether Post Processing wants to replace the vanilla tonemap, with the main or loading menu open or not.
 	 */
-	bool WantsTonemapOwnership() const;
+	bool WantsTonemapOwnership(bool a_mainOrLoadingOpen) const;
 
 	/**
 	 * @brief Whether the sub-feature pipeline runs this frame: Post Processing mode and owner of the tonemap.
 	 *
-	 * Otherwise PreProcess draws no sub-features, so every other entry point must bail out too.
+	 * Otherwise the chain draws no sub-features, so every other entry point must bail out too.
 	 */
 	bool IsPipelineRunning() const;
 
@@ -115,20 +115,82 @@ struct PostProcessing : Feature
 
 	void UpdateVanillaEffects(bool active);
 
-	/// shared_ptr, not unique_ptr: see PostProcessFeature's weak_ptr callback contract.
-	std::array<std::shared_ptr<PostProcessFeature>, static_cast<size_t>(FeaturePipelineIndex::COUNT)> pipeline;
+	/** @brief Binds a sub-feature's on/off to its frame variable, "PostProcessing.<slot>.enabled". At each new instance. */
+	static void BindPipelineSettings(PostProcessFeature& a_feature, FeaturePipelineIndex a_index);
+
+	/** @brief Updates the auto-enabled sub-features. The chain starts with it. */
+	void UpdatePipeline();
+
+	/**
+	 * @brief The sub-features the tonemap chain draws this frame, in draw order: the pipeline's order, those drawn
+	 * after Color Grading last. Empty while bypassed. Call after UpdatePipeline.
+	 */
+	std::vector<FeaturePipelineIndex> ChainOrder() const;
+
+	std::array<std::unique_ptr<PostProcessFeature>, static_cast<size_t>(FeaturePipelineIndex::COUNT)> pipeline;
 
 	BokehResources bokehResources;
 
 	CinematicCamera::Controller cinematicCamera;
 
-	[[nodiscard]] const CinematicCamera::PhysicalCameraState* GetActivePhysicalCameraState() const
+	/**
+	* @brief What the post chain reads of the game, captured once per game update: the ImageSpace data, the Cinematic Camera's
+	* state, and the focus targets DoF and Physical Lens resolve.
+	*/
+	struct Block
 	{
-		return cinematicCamera.GetState();
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::PostProcessing;
+
+		RE::ImageSpaceData imageSpace{};  // the ImageSpace manager's data, with the override or current base data as its base
+
+		bool cameraValid = false;                       // the Cinematic Camera published a state
+		CinematicCamera::PhysicalCameraState camera{};  // valid while cameraValid
+
+		/** @brief The focus target, by the DoF console-selection preference: console pick, TDM lock, dialogue speaker. */
+		struct Target
+		{
+			bool found = false;      // a reference was selected this update
+			bool projected = false;  // it is on screen: focus at coord
+			float2 coord = { 0.5f, 0.5f };
+			float distance = 0.0f;  // game units from the camera
+			bool hasPoint = false;  // point is the reference's focus point
+			RE::NiPoint3 point{};
+			/** @brief This target measured from the drawn camera (FocusResolver::DrawnFocus), when it has a point. Render owner. */
+			Target Drawn() const;
+			bool operator==(const Target&) const = default;
+		};
+		CinematicCamera::FocusResolver::TargetFocusResult cameraTarget{};  // the Cinematic Camera's Target mode (holds a lost target)
+		Target dofTarget{};                                                // DoF's own target focus, while it is on
+		bool consoleRefSet = false;                                        // console selection was allowed: consoleRef is current
+		uint consoleRef = 0;                                               // the console pick's form id, for the DoF settings readout
+		bool raceMenu = false;                                             // RaceMenu is open: focus on the player
+		Target player{};
+
+		bool operator==(const Block& a_other) const
+		{
+			return std::memcmp(&imageSpace, &a_other.imageSpace, sizeof(imageSpace)) == 0 && cameraValid == a_other.cameraValid &&
+			       camera == a_other.camera && cameraTarget == a_other.cameraTarget && dofTarget == a_other.dofTarget &&
+			       consoleRefSet == a_other.consoleRefSet && consoleRef == a_other.consoleRef && raceMenu == a_other.raceMenu &&
+			       player == a_other.player;
+		}
+	};
+
+	/**
+	* @brief Fills the block. Runs the Cinematic Camera's update here too: its FOV write is game state. Registered in PostPostLoad.
+	* Game thread.
+	*/
+	static void Capture(Snapshot::Builder& a_builder);
+
+	/** @brief The Cinematic Camera's state in the adopted snapshot, or null while it publishes none. */
+	[[nodiscard]] static const CinematicCamera::PhysicalCameraState* GetActivePhysicalCameraState()
+	{
+		const Block* block = Snapshot::CurrentBlock<Block>();
+		return block && block->cameraValid ? &block->camera : nullptr;
 	}
 
 	[[nodiscard]] CinematicCamera::Controller& GetCinematicCamera() { return cinematicCamera; }
 
+	/** @brief Render thread, including the menu. Another thread reads a setting by name (CS::AdoptedSetting). */
 	template <typename T>
 	T* GetPipelineFeature(FeaturePipelineIndex idx)
 	{
@@ -141,16 +203,15 @@ struct PostProcessing : Feature
 	virtual void Reset() override;
 
 	virtual void PostPostLoad() override;
+	/** @brief What the feature decided and from what, for a diagnostic capture. Render thread. */
+	std::string DescribeState() const;
 	virtual void Prepass() override;
 
-	/// Returns the untouched scene target when ISHDR must tonemap it directly.
-	std::optional<RE::RENDER_TARGET> PreProcess(RE::RENDER_TARGET a_input);
-	void DrawBeforeUpscaling();
-	void DrawFeature(PostProcessFeature& feature, PostProcessFeature::TextureInfo& lastTexColor);
-
-	/// Render-thread scratch for the serial color chain. The returned target
-	/// differs from input, which must be the only chain texture still needed.
-	Texture2D* GetColorTarget(ID3D11Texture2D* input, DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN);
+	/**
+	 * @brief Whether a Post Processing bloom replaces the vanilla bloom this frame, so the post chain skips the HDR effect's
+	 * bloom blur outside the UI's 3D scenes.
+	 */
+	static bool SkipsVanillaBloom();
 
 	enum class Gamut : uint
 	{
@@ -166,10 +227,16 @@ struct PostProcessing : Feature
 		float scale = 1.f;
 	};
 
+	/**
+	 * @brief The conversion applied when the chain's output is written into the main target.
+	 * @param a_colorGraded Whether Color Grading drew this frame: its output is in the display's gamut.
+	 * @param a_exposureResolved Whether Composite removed the scene pre-exposure. When false the copy divides it out.
+	 */
+	CopyCB OutputConversion(bool a_colorGraded, bool a_exposureResolved = true) const;
+
 	/////////////////////////////////////////////////////////////////////////////////
 
 	bool bypass = false;
-	bool isrefraction = false;
 
 	struct ImageSpaceManager
 	{
@@ -177,60 +244,4 @@ struct PostProcessing : Feature
 	};
 
 	std::unique_ptr<ImageSpaceManager> imageSpaceManager = std::make_unique<ImageSpaceManager>();
-
-	/// Format-conversion copy pass (fullscreen triangle PS draw).
-	winrt::com_ptr<ID3D11PixelShader> copyPS = nullptr;
-	std::unique_ptr<ConstantBuffer> copyCB;
-
-	/// Shared fullscreen-triangle vertex shader for every raster pass in the
-	/// pipeline (compiled from PostProcessing/fullscreen.hlsli).
-	winrt::com_ptr<ID3D11VertexShader> fullscreenVS = nullptr;
-
-	/**
-	 * @brief Vertex shader every rasterized sub-feature draws with.
-	 * @return The shared fullscreen-triangle VS, or null until SetupResources
-	 *         succeeds; raster passes must skip when null.
-	 */
-	ID3D11VertexShader* GetFullscreenVS() const { return fullscreenVS.get(); }
-
-	/////////////////////////////////////////////////////////////////////////////////
-
-	// Tonemap-time entry is driven by PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render
-	// (Hooks.cpp), which arbitrates between this feature and Effects11. Only the refraction
-	// hook remains here, and it just flags which buffer the scene currently lives in.
-
-	struct BSImagespaceShaderRefraction_SetupTechnique
-	{
-		static void thunk(RE::BSShader* a_shader, RE::BSShaderMaterial* a_material)
-		{
-			globals::features::postProcessing.isrefraction = true;
-			func(a_shader, a_material);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-private:
-	struct RenderTargetCopy
-	{
-		ID3D11Texture2D* target;
-		PostProcessFeature::TextureInfo source;
-		Texture2D* scratch;
-		CopyCB conversion;
-	};
-
-	std::optional<RenderTargetCopy> PrepareRenderTargetCopy(
-		ID3D11Texture2D* target, PostProcessFeature::TextureInfo source, const CopyCB& conversion);
-	void CopyToRenderTarget(const RenderTargetCopy& copy);
-	bool BeginLinearProcessing(PostProcessFeature::TextureInfo& texture);
-	Texture2D* GetColorTarget(ID3D11Texture2D* input, UINT width, UINT height, DXGI_FORMAT format);
-
-	D3D11_TEXTURE2D_DESC sceneColorDesc{};
-	D3D11_TEXTURE2D_DESC mainColorDesc{};
-	/** @brief Frees pooled color targets no pass has requested for a while, e.g. after an effect is turned off or the render size changes. */
-	void ReleaseIdleColorTargets();
-
-	std::vector<std::unique_ptr<Texture2D>> colorTargets;
-	std::vector<uint32_t> colorTargetLastUse;  // frame each pooled target was last requested, parallel to colorTargets
-	uint32_t colorTargetSerial = 0;            // keeps scratch target names unique after idle ones are freed
-	std::map<std::tuple<UINT, UINT, DXGI_FORMAT, UINT>, std::chrono::steady_clock::time_point> colorTargetRetry;
 };

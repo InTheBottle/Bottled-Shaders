@@ -11,10 +11,12 @@
 #include "Menu/FeatureListRenderer.h"
 #include "Menu/Fonts.h"
 #include "Menu/Icons/helpers/IconFonts.h"
+#include "Menu/ImGuiRenderer.h"
 #include "Menu/MenuIcons.h"
 #include "Menu/ThemeManager.h"
 #include "PerfUtils.h"
 #include "ShaderCache.h"
+#include "Snapshot/EngineReads.h"
 #include "State.h"
 #include "Utils/UIAnim.h"
 #include "Utils/UISurface.h"
@@ -48,7 +50,15 @@
 #include <mutex>
 #include <numbers>
 #include <sstream>
+#if defined(__clang__) && defined(_MSC_VER)
+#	pragma push_macro("__cpuid")
+#	undef __cpuid
+#	define __cpuid(regs, leaf) __cpuidex(regs, leaf, 0)
+#endif
 #include <stb_image.h>
+#if defined(__clang__) && defined(_MSC_VER)
+#	pragma pop_macro("__cpuid")
+#endif
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -94,6 +104,11 @@ namespace Util
 
 		g_lastWindowWidth = rect.right;
 		g_lastWindowHeight = rect.bottom;
+	}
+
+	ImVec2 GetScreenScaleRatio()
+	{
+		return g_screenScaleRatio;
 	}
 
 	void UpdateImGuiInput(HWND hwnd, float bufferWidth, float bufferHeight)
@@ -234,30 +249,19 @@ namespace Util
 		return editorID && std::ranges::any_of(a_list, [editorID](const std::string& listed) { return !_stricmp(listed.c_str(), editorID); });
 	}
 
-	bool WorldspaceListEditor(std::vector<std::string>& a_list, std::mutex& a_mutex)
+	bool WorldspaceListEditor(std::vector<std::string>& a_list)
 	{
-		std::vector<std::string> list;
-		{
-			const std::scoped_lock lock(a_mutex);
-			list = a_list;
-		}
-		const auto commit = [&] {
-			const std::scoped_lock lock(a_mutex);
-			a_list = std::move(list);
-			return true;
-		};
-
 		std::optional<size_t> removed;
 		if (ImGui::BeginTable("##WorldspaceList", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
 			ImGui::TableSetupColumn(T("ui.worldspace_list.editor_id", "Worldspace Editor ID"), ImGuiTableColumnFlags_WidthStretch);
 			ImGui::TableSetupColumn("##Remove", ImGuiTableColumnFlags_WidthFixed);
 			ImGui::TableHeadersRow();
-			for (size_t i = 0; i < list.size(); ++i) {
+			for (size_t i = 0; i < a_list.size(); ++i) {
 				// By index, since a hand-edited list may hold duplicates
 				ImGui::PushID(static_cast<int>(i));
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(list[i].c_str());
+				ImGui::TextUnformatted(a_list[i].c_str());
 				ImGui::TableNextColumn();
 				if (ImGui::SmallButton("X"))
 					removed = i;
@@ -267,18 +271,18 @@ namespace Util
 			ImGui::EndTable();
 		}
 		if (removed) {
-			list.erase(list.begin() + *removed);
-			return commit();
+			a_list.erase(a_list.begin() + *removed);
+			return true;
 		}
 
-		const auto player = RE::PlayerCharacter::GetSingleton();
+		const auto player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
 		const auto worldspace = player ? player->GetWorldspace() : nullptr;
 		const std::string editorID = worldspace && worldspace->GetFormEditorID() ? worldspace->GetFormEditorID() : "";
-		auto addGuard = DisableGuard(editorID.empty() || IsWorldspaceListed(list, worldspace));
+		auto addGuard = DisableGuard(editorID.empty() || IsWorldspaceListed(a_list, worldspace));
 		const auto addLabel = I18n::GetSingleton()->Format("ui.worldspace_list.add_current", { { "name", editorID.empty() ? std::string("-") : editorID } }, "Add Current Worldspace ({name})");
 		if (Button(addLabel.c_str())) {
-			list.push_back(editorID);
-			return commit();
+			a_list.push_back(editorID);
+			return true;
 		}
 		return false;
 	}
@@ -1083,6 +1087,67 @@ namespace Util
 		if (retval && !SceneWidgetInterceptor::IsArmed())
 			(*data) = percentageData / kPercentageScale;
 		return retval;
+	}
+
+	namespace
+	{
+		/** @brief Draws a control over a copy of a_setting held as Shown, and sets the setting on an edit. */
+		template <class Shown, class T, class Draw>
+		bool EditSettingCopy(CS::Setting<T>& a_setting, Draw&& a_draw)
+		{
+			// The control binds a copy, so name the setting it stands for or scene authoring misses it.
+			SceneWidgetInterceptor::ProxyScope sceneProxy(a_setting.Raw(), 1.0f);
+			Shown shown = static_cast<Shown>(a_setting.Get());
+			const bool changed = a_draw(shown);
+			// A scene replica edits its scene entry, not the setting.
+			if (changed && !SceneWidgetInterceptor::IsArmed()) {
+				if constexpr (std::is_unsigned_v<T> && std::is_signed_v<Shown>)
+					a_setting.Set(static_cast<T>(std::max<Shown>(shown, 0)));
+				else
+					a_setting.Set(static_cast<T>(shown));
+			}
+			return changed;
+		}
+	}
+
+	bool Checkbox(const char* label, CS::Setting<bool>& setting)
+	{
+		return EditSettingCopy<bool>(setting, [&](bool& a_value) { return ImGui::Checkbox(label, &a_value); });
+	}
+
+	bool Checkbox(const char* label, CS::Setting<std::uint32_t>& setting)
+	{
+		return EditSettingCopy<bool>(setting, [&](bool& a_value) { return ImGui::Checkbox(label, &a_value); });
+	}
+
+	bool SliderInt(const char* label, CS::Setting<int>& setting, int min, int max, const char* format, ImGuiSliderFlags flags)
+	{
+		return EditSettingCopy<int>(setting, [&](int& a_value) { return ImGui::SliderInt(label, &a_value, min, max, format, flags); });
+	}
+
+	bool SliderInt(const char* label, CS::Setting<std::uint32_t>& setting, int min, int max, const char* format, ImGuiSliderFlags flags)
+	{
+		return EditSettingCopy<int>(setting, [&](int& a_value) { return ImGui::SliderInt(label, &a_value, min, max, format, flags); });
+	}
+
+	bool SliderFloat(const char* label, CS::Setting<float>& setting, float min, float max, const char* format, ImGuiSliderFlags flags)
+	{
+		return EditSettingCopy<float>(setting, [&](float& a_value) { return ImGui::SliderFloat(label, &a_value, min, max, format, flags); });
+	}
+
+	bool Combo(const char* label, CS::Setting<int>& setting, const char* const items[], int itemCount, int popupMaxHeightInItems)
+	{
+		return EditSettingCopy<int>(setting, [&](int& a_value) { return ImGui::Combo(label, &a_value, items, itemCount, popupMaxHeightInItems); });
+	}
+
+	bool Combo(const char* label, CS::Setting<std::uint32_t>& setting, const char* const items[], int itemCount, int popupMaxHeightInItems)
+	{
+		return EditSettingCopy<int>(setting, [&](int& a_value) { return ImGui::Combo(label, &a_value, items, itemCount, popupMaxHeightInItems); });
+	}
+
+	bool RadioButton(const char* label, CS::Setting<int>& setting, int v_button)
+	{
+		return EditSettingCopy<int>(setting, [&](int& a_value) { return ImGui::RadioButton(label, &a_value, v_button); });
 	}
 
 	/** @brief ImGui's colour drag step, one 8-bit level per pixel. */
@@ -2538,8 +2603,8 @@ namespace Util
 		// The list shows the (possibly translated) display name and category label, so match those as well as the English names
 		const std::string shortName = feat->GetShortName();
 		if (contains(shortName) ||
-			contains(feat->GetName()) ||
-			contains(feat->GetDisplayName()) ||
+		       contains(feat->GetName()) ||
+		       contains(feat->GetDisplayName()) ||
 			contains(FeatureListRenderer::TranslateCategory(feat->GetCategory())))
 			return true;
 
@@ -3240,7 +3305,7 @@ namespace Util
 	{
 		std::unordered_map<std::string, std::chrono::steady_clock::time_point> g_buttonFlashTimers;
 		std::mutex g_buttonFlashMutex;
-	}
+			}
 
 	bool IsButtonFlashing(const char* label, int flashDurationMs)
 	{
@@ -3276,16 +3341,16 @@ namespace Util
 		const ImVec4 flashHovered(flashColor.x * C::FLASH_HOVER_SCALE, flashColor.y * C::FLASH_HOVER_SCALE, flashColor.z * C::FLASH_HOVER_SCALE, flashColor.w);
 		const ImVec4 flashActive(flashColor.x * C::FLASH_ACTIVE_SCALE, flashColor.y * C::FLASH_ACTIVE_SCALE, flashColor.z * C::FLASH_ACTIVE_SCALE, flashColor.w);
 
-		ImGui::PushStyleColor(ImGuiCol_Button, flashColor);
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, flashHovered);
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, flashActive);
+				ImGui::PushStyleColor(ImGuiCol_Button, flashColor);
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, flashHovered);
+				ImGui::PushStyleColor(ImGuiCol_ButtonActive, flashActive);
 		m_styleChanged = true;
-	}
+			}
 
 	ButtonFlashGuard::~ButtonFlashGuard()
 	{
 		if (m_styleChanged)
-			ImGui::PopStyleColor(3);
+				ImGui::PopStyleColor(3);
 	}
 
 	bool ButtonWithFlash(const char* label, const ImVec2& size, int flashDurationMs)
@@ -3320,21 +3385,21 @@ namespace Util
 			return false;
 		}
 
+		// ImGui samples the top level only
 		D3D11_TEXTURE2D_DESC desc = {};
 		desc.Width = image_width;
 		desc.Height = image_height;
-		desc.MipLevels = 0;
+		desc.MipLevels = 1;
 		desc.ArraySize = 1;
 		desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 		desc.SampleDesc.Count = 1;
 		desc.SampleDesc.Quality = 0;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		desc.CPUAccessFlags = 0;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+		desc.Usage = D3D11_USAGE_IMMUTABLE;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
+		const D3D11_SUBRESOURCE_DATA initial{ image_data, desc.Width * 4, 0 };
 		ID3D11Texture2D* pTexture = nullptr;
-		device->CreateTexture2D(&desc, nullptr, &pTexture);
+		device->CreateTexture2D(&desc, &initial, &pTexture);
 		if (!pTexture) {
 			stbi_image_free(image_data);
 			return false;
@@ -3342,32 +3407,21 @@ namespace Util
 		const auto name = PathHelpers::ToUtf8(path);
 		Util::SetResourceName(pTexture, "Util::LoadTextureFromFile %s", name.c_str());
 
-		ID3D11DeviceContext* context = nullptr;
-		device->GetImmediateContext(&context);
-		if (context) {
-			context->UpdateSubresource(pTexture, 0, nullptr, image_data, desc.Width * 4, 0);
-		}
-
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 		srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = static_cast<UINT>(-1);
+		srvDesc.Texture2D.MipLevels = 1;
 		srvDesc.Texture2D.MostDetailedMip = 0;
 
 		HRESULT hr = device->CreateShaderResourceView(pTexture, &srvDesc, out_srv);
 		if (FAILED(hr)) {
 			pTexture->Release();
 			stbi_image_free(image_data);
-			if (context)
-				context->Release();
 			return false;
 		}
 		Util::SetResourceName(*out_srv, "Util::LoadTextureFromFile %s SRV", name.c_str());
-
-		if (context) {
-			context->GenerateMips(*out_srv);
-			context->Release();
-		}
+		ImGuiRenderer::KeepImage(*out_srv, desc.Width, desc.Height,
+			{ reinterpret_cast<const std::byte*>(image_data), static_cast<size_t>(desc.Width) * desc.Height * 4 });
 
 		pTexture->Release();
 		stbi_image_free(image_data);

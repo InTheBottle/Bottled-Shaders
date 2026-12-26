@@ -3,7 +3,9 @@
 #include "EngineFix.h"
 
 #include <array>
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -17,6 +19,8 @@ struct LandscapeSeamsFix : EngineFix
 	void Install() override;
 
 	static LandscapeSeamsFix& GetInstance();
+	/** @brief Start-up: the fix's rows in the holder table (Snapshot/Holders.h). */
+	static bool RegisterHolders();
 
 	static constexpr uint32_t GridSize = 17;
 	static constexpr uint32_t GridVertices = GridSize * GridSize;
@@ -76,11 +80,11 @@ struct LandscapeSeamsFix : EngineFix
 
 	struct Resources
 	{
+		/// Slices 0 and 1 hold the weights, and row 0 of slice 2 the layer ids: two of 16 bits a texel, low byte first.
 		winrt::com_ptr<ID3D11ShaderResourceView> weights;
 		winrt::com_ptr<ID3D11ShaderResourceView> data;
 		std::array<std::array<RE::NiSourceTexturePtr, TexturesPerExtra>, MaxExtraLayers> extras;
-		std::array<RE::NiSourceTexturePtr, MaxExtraLayers> displacements;
-		LayerIds layerIds{};
+		QuadData quad{};  // data's contents, for renderers that keep their own table of quads
 	};
 
 	struct Quad
@@ -92,10 +96,9 @@ struct LandscapeSeamsFix : EngineFix
 		std::shared_ptr<Resources> resources;
 		uint64_t generation = 0;
 		size_t blendHash = 0;  // Healed::hash last applied, 0 before the first
-		LayerIds layerIds{};
 		bool pbr = false;
 
-		/** @brief Completes a quad whose slots and additional layers' weights are read: the base weights, the border and the layer ids. */
+		/** @brief Completes a quad whose slots and additional layers' weights are read: the base weights and the border. */
 		void FinishRead();
 	};
 
@@ -106,20 +109,23 @@ struct LandscapeSeamsFix : EngineFix
 		std::array<std::array<uint8_t, GridVertices>, MaxLayers> weights{};
 		LayerIds layerIds{};
 		size_t hash = 0;
-		bool active = false;  // false when the quad's own weights already meet its neighbours'
+		bool active = false;  // false for a single layer whose weights already meet the neighbours'
 		bool pbr = false;
 	};
 
-	/** @brief Releases land geometry the engine has dropped. Runs every frame, also outside the world or with the shader cache off. */
+	/**
+	 * @brief Releases land geometry the engine has dropped. Game side, once per update (State::WriteCsEngineState: graph
+	 * modes after the capture, plain D3D11 at each frame's end), also outside the world or with the shader cache off.
+	 */
 	void Reset();
 	/** @brief True when this land quad geometry has blend resources and its passes should carry the seams bit. */
 	bool IsBlended(RE::BSGeometry* a_geometry);
-	/** @brief Binds the quad's weights, quad data and borrowed textures to t117-t124 when blended, and takes its layer ids. Render thread only, before the draw. */
-	void Bind(RE::BSGeometry* a_geometry, bool a_blended);
-	/** @brief Binds the last bound quad's borrowed height maps for a terrain page bake (LandscapeSeams.hlsli, EM_VT_BAKE). */
-	void BindDisplacements(ID3D11DeviceContext* a_context, uint32_t a_slot) const;
-	/** @brief Layer ids of the last bound quad. */
-	const LayerIds& GetLayerIds() const { return boundLayerIds; }
+	/** @brief Holds a quad's immutable seam resources for a batched renderer's frame capture. */
+	std::shared_ptr<const Resources> CaptureResources(RE::BSGeometry* a_geometry);
+	/** @brief Any thread: a count that changes after any quad's resources or loaded geometry change. Read it before CaptureResources. */
+	uint64_t ResourceChanges() const { return changes.load(std::memory_order_acquire); }
+	/** @brief Binds the quad's weights, quad data and borrowed textures to t117-t124. Render thread only, before the draw. */
+	void Bind(RE::BSGeometry* a_geometry);
 	/** @brief Reads a newly set up land record's quads and rebuilds them and the quads they influence. */
 	void TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land);
 
@@ -155,6 +161,10 @@ private:
 	Healed Heal(const QuadKey& a_key, const Quad& a_quad, ExtrasCache& a_cache) const;
 	static std::shared_ptr<Resources> CreateResources(const QuadKey& a_key, const Healed& a_healed);
 	void Rebuild(const std::vector<QuadKey>& a_keys);
+	/** @brief Queues a_keys for the build lane, and resources to let go of there. Any thread. */
+	void QueueRebuild(const std::vector<QuadKey>& a_keys, std::vector<std::shared_ptr<Resources>>&& a_release);
+	/** @brief The build lane's pass: rebuilds the queued quads and lets go of the queued resources. */
+	void DrainRebuilds();
 	/** @brief Drops the other worldspaces' unloaded quads. */
 	void EnterWorldSpace(uint32_t a_worldSpace);
 
@@ -167,12 +177,13 @@ private:
 	std::unordered_map<RE::BSGeometry*, QuadKey> loadedQuads;
 	std::vector<RE::BSGeometry*> retiredGeometry;
 	std::unordered_set<QuadKey, QuadKeyHash> pendingQuads;  // loaded, to blend anew: distant land appeared beside them
-	std::vector<QuadKey> changedQuads;
+	std::unordered_set<QuadKey, QuadKeyHash> changedQuads;
 	uint32_t currentWorldSpace = 0;
 	size_t pruneAt = MaxQuads;
 	bool installed = false;
-
-	// Render thread: the last bound quad.
-	std::shared_ptr<Resources> bound;
-	LayerIds boundLayerIds{ 0, 1, 2, 3, 4, 5, 6, 7 };
+	std::atomic<uint64_t> changes{ 0 };  // bumped under the unique lock after each change
+	// Quads waiting for the build lane, and resources it lets go of. Device creates and frees stay off the land attach.
+	std::mutex queueMutex;
+	std::vector<QuadKey> queuedKeys;
+	std::vector<std::shared_ptr<Resources>> queuedReleases;
 };

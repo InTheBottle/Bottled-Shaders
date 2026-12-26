@@ -1,6 +1,7 @@
 #include "Menu.h"
 #include "Menu/FeatureUndo.h"
 #include "Menu/FontAtlasState.h"
+#include "Snapshot/EngineReads.h"
 #include "Utils/Logging.h"
 #include "Utils/Notifications.h"
 
@@ -13,7 +14,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
@@ -28,20 +28,22 @@
 #include "Feature.h"
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
+#include "Features/DrawcallLimitFix.h"
 #include "Features/RenderDoc.h"
 #include "Features/Upscaling.h"
 #include "I18n/I18n.h"
 #include "Menu/AdvancedSettingsRenderer.h"
-#include "Menu/BackgroundBlur.h"
+#include "Menu/CaptureControls.h"
 #include "Menu/CursorLoader.h"
 #include "Menu/FeatureListRenderer.h"
 #include "Menu/Fonts.h"
-#include "Menu/SetupRenderer.h"
+#include "Menu/ImGuiRenderer.h"
 #include "Menu/MenuHeaderRenderer.h"
 #include "Menu/MenuShortcuts.h"
 #include "Menu/OverlayRenderer.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "Menu/SettingsTabRenderer.h"
+#include "Menu/SetupRenderer.h"
 #include "Menu/StatusBarRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "SaveManager.h"
@@ -63,6 +65,8 @@
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/ScreenshotFeature.h"
+#include "RenderGraph/MemoryWindow.h"
+#include "RenderGraph/ScheduleWindow.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::PaletteColors,
@@ -175,7 +179,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	UseSimplePalette,
 	ShowFooter,
 	TooltipHoverDelay,
-	BackgroundBlurEnabled,
 	MenuFadeEnabled,
 	UseCustomCursor,
 	Cursor,
@@ -190,7 +193,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::Settings,
 	ToggleKey,
 	SkipCompilationKey,
-	EffectToggleKey,
 	OverlayToggleKey,
 	ShaderBlockPrevKey,
 	ShaderBlockNextKey,
@@ -205,6 +207,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FeatureListSort,
 	SkipConstraintWarning,
 	RequireShiftToDock,
+	UseHardwareCursor,
 	UseResolutionFont,
 	Theme,
 	SelectedThemePreset)
@@ -418,13 +421,10 @@ Menu::~Menu()
 {
 	Util::CursorLoader::Shutdown();
 
-	// Clean up blur resources
-	BackgroundBlur::Cleanup();
-
 	if (!initialized)
 		return;
 
-	ImGui_ImplDX11_Shutdown();
+	ImGuiRenderer::Shutdown();
 	ImGui_ImplWin32_Shutdown();
 	ImGui::DestroyContext();
 	dxgiAdapter3 = nullptr;
@@ -453,7 +453,6 @@ void Menu::Load(json& o_json)
 
 	migrateKey(o_json, "ToggleKey", settings.ToggleKey);
 	migrateKey(o_json, "SkipCompilationKey", settings.SkipCompilationKey);
-	migrateKey(o_json, "EffectToggleKey", settings.EffectToggleKey);
 	migrateKey(o_json, "OverlayToggleKey", settings.OverlayToggleKey);
 	migrateKey(o_json, "ShaderBlockPrevKey", settings.ShaderBlockPrevKey);
 	migrateKey(o_json, "ShaderBlockNextKey", settings.ShaderBlockNextKey);
@@ -465,6 +464,7 @@ void Menu::Load(json& o_json)
 	migrateKey(o_json, "NeuralRenderingCompareKey", settings.NeuralRenderingCompareKey);
 	migrateKey(o_json, "NeuralRenderingScaleUpKey", settings.NeuralRenderingScaleUpKey);
 	migrateKey(o_json, "NeuralRenderingScaleDownKey", settings.NeuralRenderingScaleDownKey);
+	migrateKey(o_json, "DclfCaptureKey", settings.DclfCaptureKey);
 
 	// Helper for new smart serialization with error handling
 	auto loadComboList = [](const json& j, const char* keyName, std::vector<InputCombo>& target) {
@@ -480,7 +480,6 @@ void Menu::Load(json& o_json)
 
 	loadComboList(o_json, "ToggleKey", settings.ToggleKey);
 	loadComboList(o_json, "SkipCompilationKey", settings.SkipCompilationKey);
-	loadComboList(o_json, "EffectToggleKey", settings.EffectToggleKey);
 	loadComboList(o_json, "OverlayToggleKey", settings.OverlayToggleKey);
 	loadComboList(o_json, "ShaderBlockPrevKey", settings.ShaderBlockPrevKey);
 	loadComboList(o_json, "ShaderBlockNextKey", settings.ShaderBlockNextKey);
@@ -492,6 +491,7 @@ void Menu::Load(json& o_json)
 	loadComboList(o_json, "NeuralRenderingCompareKey", settings.NeuralRenderingCompareKey);
 	loadComboList(o_json, "NeuralRenderingScaleUpKey", settings.NeuralRenderingScaleUpKey);
 	loadComboList(o_json, "NeuralRenderingScaleDownKey", settings.NeuralRenderingScaleDownKey);
+	loadComboList(o_json, "DclfCaptureKey", settings.DclfCaptureKey);
 
 	// Feature list filters; bits from a newer or hand-edited config that no chip uses are dropped
 	settings.FeatureListFilter = 0;
@@ -559,7 +559,6 @@ void Menu::Save(json& o_json)
 	// Manually save input combos using the smart serializer
 	InputCombo::ComboList::to_json(o_json["ToggleKey"], settings.ToggleKey);
 	InputCombo::ComboList::to_json(o_json["SkipCompilationKey"], settings.SkipCompilationKey);
-	InputCombo::ComboList::to_json(o_json["EffectToggleKey"], settings.EffectToggleKey);
 	InputCombo::ComboList::to_json(o_json["OverlayToggleKey"], settings.OverlayToggleKey);
 	InputCombo::ComboList::to_json(o_json["ShaderBlockPrevKey"], settings.ShaderBlockPrevKey);
 	InputCombo::ComboList::to_json(o_json["ShaderBlockNextKey"], settings.ShaderBlockNextKey);
@@ -571,6 +570,7 @@ void Menu::Save(json& o_json)
 	InputCombo::ComboList::to_json(o_json["NeuralRenderingCompareKey"], settings.NeuralRenderingCompareKey);
 	InputCombo::ComboList::to_json(o_json["NeuralRenderingScaleUpKey"], settings.NeuralRenderingScaleUpKey);
 	InputCombo::ComboList::to_json(o_json["NeuralRenderingScaleDownKey"], settings.NeuralRenderingScaleDownKey);
+	InputCombo::ComboList::to_json(o_json["DclfCaptureKey"], settings.DclfCaptureKey);
 
 	o_json["FeatureListFilter"] = settings.FeatureListFilter;
 }
@@ -599,9 +599,6 @@ void Menu::LoadTheme(json& o_json)
 			settings.Theme.FontRoles[static_cast<size_t>(FontRole::Body)] = defaults;
 			settings.Theme.FontName = defaults.File;
 		}
-
-		// Apply background blur enabled state from theme
-		BackgroundBlur::SetEnabled(settings.Theme.BackgroundBlurEnabled);
 	} catch (const std::exception& e) {
 		logger::warn("Error loading theme: {}", e.what());
 		settings.Theme = backupTheme;
@@ -671,9 +668,6 @@ bool Menu::LoadThemePreset(const std::string& themeName)
 
 			pendingCursorReload = true;
 
-			// Apply background blur enabled state from theme
-			BackgroundBlur::SetEnabled(settings.Theme.BackgroundBlurEnabled);
-
 			logger::info("Applied theme preset: {}", themeName);
 			return true;
 		} catch (const std::exception& e) {
@@ -730,7 +724,10 @@ void Menu::Init()
 	}
 
 	auto& imgui_io = ImGui::GetIO();
-	imgui_io.ConfigFlags = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_DockingEnable;
+	// The Win32 backend must not call SetCursor: that call acts only on the calling thread's input queue, and the ImGui frame need not
+	// run on the window's thread. HardwareCursor sets the cursor there, or the menu draws it (MouseDrawCursor).
+	imgui_io.ConfigFlags = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_DockingEnable |
+	                       ImGuiConfigFlags_NoMouseCursorChange;
 	// Skyrim delivers input as a frame-sized batch. ImGui's default trickle mode may consume only
 	// part of such a batch to spread rapid transitions over subsequent frames. High-rate wheel input
 	// can therefore grow InputEventsQueue without bound and replay stale cursor/input state seconds
@@ -757,7 +754,7 @@ void Menu::Init()
 		float w, ht;
 		int side;
 		if (sscanf(line, "DisplaySize=%f,%f", &w, &ht) == 2) {
-			menu->lastDisplaySize = { w, ht };
+			menu->lastDisplaySize = float2{ w, ht };
 		} else if (sscanf(line, "SidePanel=%d", &side) == 1) {
 			menu->sidePanelLayout = side != 0;
 		} else if (text.starts_with("Pinned=")) {
@@ -810,7 +807,7 @@ void Menu::Init()
 
 	// Setup Platform/Renderer backends
 	ImGui_ImplWin32_Init(desc.OutputWindow);
-	ImGui_ImplDX11_Init(globals::d3d::device, globals::d3d::context);
+	ImGuiRenderer::Init(globals::d3d::device, globals::d3d::context);
 
 	ThemeManager::ReloadFont(*this, MenuFonts::GetAtlasState().cachedFontSize);
 
@@ -824,11 +821,6 @@ void Menu::Init()
 		}
 	}
 	Util::CursorLoader::Reload(this);
-
-	// Initialize background blur system
-	if (!BackgroundBlur::Initialize()) {
-		logger::warn("Menu::Init() - Failed to initialize background blur system");
-	}
 
 	// Detours must land before any feature draws, and this is the first guaranteed render-thread
 	// point; Install logs its own failure and leaves the interceptor inert.
@@ -853,10 +845,11 @@ void Menu::Init()
  */
 void Menu::DrawSettings()
 {
-	if (focusChanged) {
-		OnFocusChanged();
-		focusChanged = false;
-	}
+	settingsDrawnThisFrame = true;
+	// The ImGui half of a focus change's reset (the game thread cleared the game's keyboard): allows tab to work again after
+	// alt+tabbing back in.
+	if (imguiKeysReset.exchange(false, std::memory_order_acq_rel))
+		ImGui::GetIO().ClearInputKeys();
 
 	// Outside the feature body and its baseline interceptor scope, before anything reads the settings this frame
 	ApplyPendingUndo();
@@ -941,6 +934,8 @@ void Menu::DrawSettings()
 		Util::DrawRestoreSavedSettingsConfirmation();
 	}
 	ImGui::End();
+
+	DrawRenderGraphWindows();
 
 	// After every watched feature has drawn; records the change an interaction that ended this frame made
 	undoHistory.EndFrame();
@@ -1128,7 +1123,6 @@ void Menu::DrawGeneralSettings()
 	// Prepare settings state for the renderer
 	SettingsTabRenderer::SettingsState state{
 		.settingToggleKey = settingToggleKey,
-		.settingsEffectsToggle = settingsEffectsToggle,
 		.settingSkipCompilationKey = settingSkipCompilationKey,
 		.settingOverlayToggleKey = settingOverlayToggleKey,
 		.settingShaderBlockPrevKey = settingShaderBlockPrevKey,
@@ -1140,7 +1134,8 @@ void Menu::DrawGeneralSettings()
 		.settingNeuralRenderingToggleKey = settingNeuralRenderingToggleKey,
 		.settingNeuralRenderingCompareKey = settingNeuralRenderingCompareKey,
 		.settingNeuralRenderingScaleUpKey = settingNeuralRenderingScaleUpKey,
-		.settingNeuralRenderingScaleDownKey = settingNeuralRenderingScaleDownKey
+		.settingNeuralRenderingScaleDownKey = settingNeuralRenderingScaleDownKey,
+		.settingDclfCaptureKey = settingDclfCaptureKey
 	};
 
 	// Render settings using extracted component
@@ -1339,6 +1334,15 @@ static void StepNeuralRenderingScale(float delta)
  */
 void Menu::ProcessInputEventQueue()
 {
+	// Posted UI tasks first, outside the lock: a task may post again (for the next frame).
+	std::vector<std::function<void()>> tasks;
+	{
+		std::unique_lock<std::shared_mutex> mutex(_inputEventMutex);
+		tasks.swap(_uiTasks);
+	}
+	for (auto& task : tasks)
+		task();
+
 	std::unique_lock<std::shared_mutex> mutex(_inputEventMutex);
 	ImGuiIO& io = ImGui::GetIO();
 	bool toggleKeyRebound = false;
@@ -1386,13 +1390,14 @@ void Menu::ProcessInputEventQueue()
 			const bool wasCapturingHotkey = IsCapturingHotkeyInput();
 
 			// Dispatch bound hotkey actions for `key`. Combo bindings (modifier + key)
-			// fire on key-down for responsiveness; single-key bindings fire on key-up.
+			// and actions marked onPress fire on key-down for responsiveness; other single-key bindings fire on key-up.
 			bool effects11EditorToggled = false;
-			auto dispatchHotkeyActions = [this, key, &effects11EditorToggled](bool combosOnly) {
+			auto dispatchHotkeyActions = [this, key, &effects11EditorToggled](bool keyDown) {
 				struct KeyAction
 				{
 					std::vector<InputCombo>& settingKey;
 					std::function<void()> action;
+					bool onPress = false;
 				};
 				auto shaderCache = globals::shaderCache;
 				KeyAction keyActions[] = {
@@ -1409,8 +1414,8 @@ void Menu::ProcessInputEventQueue()
 							 SetupRenderer::MarkFirstTimeSetupComplete();
 						 }
 					 } },
-					{ settings.SkipCompilationKey, [this, shaderCache]() { if (!ShouldSwallowInput() && shaderCache->IsCompiling()) shaderCache->SetBackgroundCompilation(true); } },
-					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); } },
+					// Also skips DCLF's startup pipeline step, whose builds go on in the background.
+					{ settings.SkipCompilationKey, [this, shaderCache]() { if (!ShouldSwallowInput() && (shaderCache->IsCompiling() || globals::features::drawcallLimitFix.GetPipelinePrecompileProgress().pending)) shaderCache->SetBackgroundCompilation(true); } },
 					{ settings.ShaderBlockPrevKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(); } },
 					{ settings.ShaderBlockNextKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(false); } },
 					{ settings.OverlayToggleKey, []() { auto& overlay = globals::features::performanceOverlay; if (overlay.loaded) overlay.SetShowInOverlay(!overlay.IsOverlayVisible()); } },
@@ -1463,13 +1468,15 @@ void Menu::ProcessInputEventQueue()
 					 } },
 					{ settings.NeuralRenderingScaleUpKey, []() { StepNeuralRenderingScale(0.05f); } },
 					{ settings.NeuralRenderingScaleDownKey, []() { StepNeuralRenderingScale(-0.05f); } },
+					// On press: the problem to record may be gone by the time the key is released.
+					{ settings.DclfCaptureKey, &CaptureControls::RequestNow, true },
 				};
 				// RenderDoc's capture key is a single, unmodified key; only consider it on key-up.
-				if (!combosOnly && globals::features::renderDoc.HandleCaptureHotkey(key))
+				if (!keyDown && globals::features::renderDoc.HandleCaptureHotkey(key))
 					return true;
 				for (const auto& ka : keyActions) {
-					const bool isCombo = ka.settingKey.size() > 1;
-					if (isCombo == combosOnly && InputCombo::MatchesKeyboardCombo(ka.settingKey, key)) {
+					const bool firesOnPress = ka.onPress || ka.settingKey.size() > 1;
+					if (firesOnPress == keyDown && InputCombo::MatchesKeyboardCombo(ka.settingKey, key)) {
 						ka.action();
 						return true;
 					}
@@ -1496,7 +1503,6 @@ void Menu::ProcessInputEventQueue()
 							 settings.CSEditorToggleKey = DeriveCSEditorKey(keys);
 					 } },
 					{ &settings.SkipCompilationKey, &settingSkipCompilationKey, [this](std::vector<InputCombo> keys) { settings.SkipCompilationKey = keys; settingSkipCompilationKey = false; } },
-					{ &settings.EffectToggleKey, &settingsEffectsToggle, [this](std::vector<InputCombo> keys) { settings.EffectToggleKey = keys; settingsEffectsToggle = false; } },
 					{ &settings.OverlayToggleKey, &settingOverlayToggleKey, [this](std::vector<InputCombo> keys) { settings.OverlayToggleKey = keys; settingOverlayToggleKey = false; } },
 					{ &settings.ShaderBlockPrevKey, &settingShaderBlockPrevKey, [this](std::vector<InputCombo> keys) { settings.ShaderBlockPrevKey = keys; settingShaderBlockPrevKey = false; } },
 					{ &settings.ShaderBlockNextKey, &settingShaderBlockNextKey, [this](std::vector<InputCombo> keys) { settings.ShaderBlockNextKey = keys; settingShaderBlockNextKey = false; } },
@@ -1508,6 +1514,7 @@ void Menu::ProcessInputEventQueue()
 					{ &settings.NeuralRenderingCompareKey, &settingNeuralRenderingCompareKey, [this](std::vector<InputCombo> keys) { settings.NeuralRenderingCompareKey = keys; settingNeuralRenderingCompareKey = false; } },
 					{ &settings.NeuralRenderingScaleUpKey, &settingNeuralRenderingScaleUpKey, [this](std::vector<InputCombo> keys) { settings.NeuralRenderingScaleUpKey = keys; settingNeuralRenderingScaleUpKey = false; } },
 					{ &settings.NeuralRenderingScaleDownKey, &settingNeuralRenderingScaleDownKey, [this](std::vector<InputCombo> keys) { settings.NeuralRenderingScaleDownKey = keys; settingNeuralRenderingScaleDownKey = false; } },
+					{ &settings.DclfCaptureKey, &settingDclfCaptureKey, [this](std::vector<InputCombo> keys) { settings.DclfCaptureKey = keys; settingDclfCaptureKey = false; } },
 				};
 				// Single-key hotkeys fire on key-up; skip them if this key's key-down was already consumed,
 				// even if that press closed the popup that owned it. Every release clears the record.
@@ -1597,7 +1604,7 @@ void Menu::ProcessInputEventQueue()
 					}
 				}
 			} else if (event.IsDown() && !wasCapturingHotkey) {
-				// Fire combo hotkeys on the key-down transition so they respond on
+				// Fire combo and onPress hotkeys on the key-down transition so they respond on
 				// press rather than release. IsDown() (not IsPressed()) ensures we
 				// trigger only once instead of every frame the key is held.
 				if (dispatchHotkeyActions(true) || setupPopupOwnsKey)
@@ -1609,7 +1616,7 @@ void Menu::ProcessInputEventQueue()
 			// Don't forward hotkey events to ImGui when input is captured (prevents e.g. End key scrolling the feature list)
 			// SkipCompilationKey (ESC) is excluded — ESC must reach ImGui for menu/dialog close.
 			const std::vector<InputCombo>* hotkeys[] = {
-				&settings.ToggleKey, &settings.EffectToggleKey,
+				&settings.ToggleKey,
 				&settings.OverlayToggleKey, &settings.ShaderBlockPrevKey, &settings.ShaderBlockNextKey,
 				&settings.CSEditorToggleKey,
 				&settings.ScreenshotKey,
@@ -1618,7 +1625,8 @@ void Menu::ProcessInputEventQueue()
 				&settings.NeuralRenderingToggleKey,
 				&settings.NeuralRenderingCompareKey,
 				&settings.NeuralRenderingScaleUpKey,
-				&settings.NeuralRenderingScaleDownKey
+				&settings.NeuralRenderingScaleDownKey,
+				&settings.DclfCaptureKey
 			};
 			bool isHotkey = ShouldSwallowInput() && std::any_of(std::begin(hotkeys), std::end(hotkeys),
 														[key](const auto* combo) { return InputCombo::MatchesKeyboardCombo(*combo, key); });
@@ -1680,10 +1688,10 @@ void Menu::RecordDirectInputWheelDelta(std::int32_t delta)
 
 bool Menu::IsCapturingHotkeyInput() const
 {
-	return settingToggleKey || settingSkipCompilationKey || settingsEffectsToggle ||
+	return settingToggleKey || settingSkipCompilationKey ||
 	       settingOverlayToggleKey || settingShaderBlockPrevKey || settingShaderBlockNextKey || settingCSEditorToggleKey || settingScreenshotKey || settingEffects11ToggleKey ||
 	       settingEffects11EditorKey || settingNeuralRenderingToggleKey || settingNeuralRenderingCompareKey ||
-	       settingNeuralRenderingScaleUpKey || settingNeuralRenderingScaleDownKey;
+	       settingNeuralRenderingScaleUpKey || settingNeuralRenderingScaleDownKey || settingDclfCaptureKey;
 }
 
 void Menu::addToEventQueue(KeyEvent e)
@@ -1692,15 +1700,25 @@ void Menu::addToEventQueue(KeyEvent e)
 	_keyEventQueue.emplace_back(e);
 }
 
-void Menu::OnFocusChanged()
+void Menu::PublishInputState()
 {
+	publishedSwallow.store(ShouldSwallowInput(), std::memory_order_release);
+	publishedFlying.store(IsPreviewFlying(), std::memory_order_release);
+	publishedSettingsDrawn.store(std::exchange(settingsDrawnThisFrame, false), std::memory_order_release);
+}
+
+void Menu::UpdateGameSide()
+{
+	SyncVanityCamera();
+	// A focus change is handled while the settings window shows; until then it waits.
+	if (!publishedSettingsDrawn.load(std::memory_order_acquire) || !focusChanged.exchange(false, std::memory_order_acq_rel))
+		return;
 	// Solves the alt+tab stuck issue, but disables tab after tabbing back in.
 	if (const auto& inputMgr = RE::BSInputDeviceManager::GetSingleton()) {
 		if (const auto& device = inputMgr->GetKeyboard())
 			device->ClearInputState();
 	}
-	// Allows tab to work again after alt+tabbing back in.
-	ImGui::GetIO().ClearInputKeys();
+	imguiKeysReset.store(true, std::memory_order_release);
 }
 
 void Menu::ProcessInputEvents(RE::InputEvent* const* a_events)
@@ -1767,10 +1785,10 @@ std::string Menu::GetToggleKeyName() const
 
 void Menu::SyncVanityCamera()
 {
-	const bool wantDisabled = ShouldSwallowInput();
+	const bool wantDisabled = SwallowsGameInput();
 	static RE::Setting* setting = nullptr;
 	if (!setting)
-		setting = RE::GetINISetting("fAutoVanityModeDelay:Camera");
+		setting = CS_ENGINE_READ(Ini, Other, RE::GetINISetting("fAutoVanityModeDelay:Camera"));
 	if (!setting)
 		return;
 
@@ -1795,6 +1813,22 @@ bool Menu::IsPreviewFlying()
 void Menu::Open()
 {
 	open = true;
+}
+
+void Menu::RequestOpen(bool a_open)
+{
+	PostUiTask([this, a_open] {
+		if (a_open)
+			Open();
+		else
+			Close();
+	});
+}
+
+void Menu::PostUiTask(std::function<void()> a_task)
+{
+	std::unique_lock<std::shared_mutex> mutex(_inputEventMutex);
+	_uiTasks.push_back(std::move(a_task));
 }
 
 void Menu::Close()
@@ -1823,4 +1857,15 @@ void Menu::DrawWeatherDetailsWindow()
 	if (!csEditor.WeatherDetailsWindow.Enabled || !csEditor.loaded)
 		return;
 	csEditor.RenderWeatherDetailsWindow(&csEditor.WeatherDetailsWindow.Enabled, !globals::features::performanceOverlay.settings.ShowWeatherPicker);
+}
+
+/**
+ * @brief Renders the render graph's schedule and memory windows while they are open
+ *
+ * Opened from Drawcall Limit Fix's settings; drawn with the menu. The schedule window owns its tracing switch (RenderGraph/ScheduleWindow.h).
+ */
+void Menu::DrawRenderGraphWindows()
+{
+	RenderGraphSchedule::DrawWindow();
+	RenderGraphMemory::DrawWindow();
 }

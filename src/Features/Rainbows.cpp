@@ -1,7 +1,6 @@
 #include "Rainbows.h"
 
 #include "Deferred.h"
-#include "Features/Effects11/D3D11StateBackup.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Rainbows/RainbowOptics.h"
@@ -323,7 +322,7 @@ void Rainbows::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto state = globals::state;
-	if (!state || !state->inWorld || state->isMapMenuOpen || !globals::shaderCache->IsEnabled())
+	if (!state || !state->inWorld || state->isMapMenuOpen)
 		return;
 	if (auto water = RE::TESWaterSystem::GetSingleton(); water && water->playerUnderwater)
 		return;
@@ -360,7 +359,7 @@ void Rainbows::Draw()
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
 	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const float2 resolution = Util::RenderSize();
 
 	FrameData frameData{};
 	if (auto smState = globals::game::smState) {
@@ -368,7 +367,7 @@ void Rainbows::Draw()
 			if (auto& fog = sceneNode->GetRuntimeData().fogProperty) {
 				const float range = fog->farDistance - fog->nearDistance;
 				if (range > 1.0f && std::isfinite(range))
-					frameData.FogParams = { fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
+					frameData.FogParams = float4{ fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
 			}
 		}
 	}
@@ -382,9 +381,6 @@ void Rainbows::Draw()
 	frameData.RainDensity = kRainDensity;
 	frameData.RainStart = rainStart;
 	frameConstants->Update(frameData);
-
-	Effects11Util::D3D11FullStateBackup backup;
-	backup.Save(context);
 
 	auto profiler = globals::profiler;
 	profiler->BeginPass("Rainbows");
@@ -418,7 +414,6 @@ void Rainbows::Draw()
 	context->Draw(3, 0);
 
 	profiler->EndPass();
-	backup.Restore(context);
 
 	debug.renderedFrames++;
 }

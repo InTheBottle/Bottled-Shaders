@@ -7,9 +7,9 @@
 /**
  * @brief The thin status bar at the bottom of the main menu window (Theme.ShowFooter).
  *
- * The left side shows what needs attention, each part only while it applies: effects turned off, feature issues,
- * unsaved changes, shader compile progress and failed shaders. The right side shows the GPU, the game runtime and
- * version and the D3D12 swap chain state, ellipsized when the left side needs the room, then the shortcut hints.
+ * The left side shows what needs attention, each part only while it applies: feature issues, unsaved changes, shader
+ * compile progress and failed shaders. The right side shows the GPU and the game runtime and version, ellipsized when
+ * the left side needs the room, then the shortcut hints.
  */
 namespace StatusBarRenderer
 {

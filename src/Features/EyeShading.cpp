@@ -23,15 +23,14 @@ namespace
 	constexpr uint32_t kExcludedFlags = static_cast<uint32_t>(Flags::EyeShading) | static_cast<uint32_t>(Flags::WorldMap) |
 	                                    static_cast<uint32_t>(Flags::TruePbr) | static_cast<uint32_t>(Flags::FurShells) |
 	                                    static_cast<uint32_t>(Flags::FurShellsDepth);
+}
 
-	// The iris and lid maths follow the human eye texture; beast races and creatures lay theirs out differently.
-	bool HasHumanEyes(const RE::BSGeometry& a_geometry)
-	{
-		const auto* reference = a_geometry.GetUserData();
-		const auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
-		const auto* race = actor ? actor->GetRace() : nullptr;
-		return race && race->data.flags.any(RE::RACE_DATA::Flag::kFaceGenHead) && !race->HasKeywordString("IsBeastRace");
-	}
+// The iris and lid maths follow the human eye texture; beast races and creatures lay theirs out differently.
+bool EyeShading::HasHumanEyes(const RE::TESObjectREFR& a_reference)
+{
+	const auto* actor = a_reference.As<RE::Actor>();
+	const auto* race = actor ? actor->GetRace() : nullptr;
+	return race && race->data.flags.any(RE::RACE_DATA::Flag::kFaceGenHead) && !race->HasKeywordString("IsBeastRace");
 }
 
 void EyeShading::Sanitize(Settings& a_settings)
@@ -117,5 +116,6 @@ bool EyeShading::IsEyePass(uint32_t a_descriptor, const RE::BSRenderPass* a_pass
 {
 	const bool eye = SIE::ShaderCache::GetLightingTechnique(a_descriptor) == Techniques::Eye ||
 	                 (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsEye)) != 0;
-	return eye && a_pass && a_pass->geometry && HasHumanEyes(*a_pass->geometry);
+	const auto* reference = eye && a_pass && a_pass->geometry ? a_pass->geometry->GetUserData() : nullptr;
+	return reference && HasHumanEyes(*reference);
 }

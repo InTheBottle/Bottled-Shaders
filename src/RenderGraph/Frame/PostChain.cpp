@@ -1,0 +1,366 @@
+#include "RenderGraph/Frame/PostChain.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameCamera.h"
+
+#include "Deferred.h"
+#include "Features/Upscaling.h"
+#include "Features/VolumetricLighting/ORGVolumetricLighting.h"
+#include "Globals.h"
+#include "EnginePorts/Engine.h"
+#include "EnginePorts/ImageSpace/ImageSpace.h"
+#include "EnginePorts/ImageSpace/ImageSpaceBlock.h"
+#include "EnginePorts/ImageSpace/WorldSteps.h"
+#include "RenderGraph/Native/Native.h"
+#include "RenderGraph/Native/WorldPass.h"
+#include "RenderGraph/Frame/FrameDriver.h"
+#include "RenderGraph/Frame/OneShot.h"
+#include "RenderGraph/Frame/Variables.h"
+#include "RenderGraph/FrameAnchors.h"
+#include "RenderGraph/RenderGraphRuntime.h"
+#include "State.h"
+#include "Utils/Game.h"
+#include "Utils/Runtime.h"
+#include "Utils/VersionedRelocation.h"
+
+#include <algorithm>
+#include <array>
+#include <unordered_map>
+
+namespace RenderGraph::Frame::PostChain
+{
+	namespace
+	{
+		// Engine globals the chain reads, each the value the engine's own test reads (SE 1.5.97 / AE 1.6.1170).
+		// The refraction effect's IsActive: set where refraction geometry draws and cleared by the effect, both on the render side.
+		constexpr REL::RelocationID kRefractionDrawn{ 528346, 415292 };
+		// ImageSpaceEffectHDR::Render (100465 / 107183) state. The adapt target is below 0 when there is none.
+		// The last-level parity flips on each render.
+		constexpr REL::RelocationID kAdaptTarget{ 513465, 391303 };
+		constexpr REL::RelocationID kLuminanceStopAt2{ 513488, 391336 };
+		constexpr REL::RelocationID kLuminanceStopOverride{ 528106, 415051 };
+		constexpr REL::RelocationID kLuminanceParity{ 528109, 415054 };
+
+		// RenderWorld scope state. The minify loop in RenderSSAO (100520 / 107245) runs levels 1 to count - 1.
+		constexpr REL::RelocationID kSaoLevels{ 528105, 415050 };
+		constexpr REL::RelocationID kSaoContrast{ 528124, 415069 };
+		// When set every SAO target index is one higher.
+		constexpr REL::RelocationID kSaoHalf{ 528122, 415067 };
+		// Tested by the composite together with GetPortalGraph (98984 / 105637).
+		constexpr REL::RelocationID kSaoFog{ 528125, 415070 };
+		constexpr REL::RelocationID kGetPortalGraph{ 98984, 105637 };
+		constexpr REL::RelocationID kPortalIndex{ 513241, 390982 };
+		// ISSAORawAO when set, else ISSAORawAONoTemporal.
+		constexpr REL::RelocationID kSaoTemporal{ 513569, 391450 };
+		// When set the SSR pass (100428 / 107146) blurs through the compute helper (100487).
+		// The SAO composite then reads kSSR_BLURRED0 instead of kSSR_RAW.
+		constexpr REL::RelocationID kSsrBlur{ 528114, 415059 };
+		// The normal mask is downsampled when this is set and the mode is above 1. Mode 4 is the compute form.
+		constexpr REL::RelocationID kSsrDownsample{ 513568, 391448 };
+		constexpr REL::RelocationID kSsrDownsampleMode{ 513454, 391287 };
+		// gFrameCounter: the normals target (WorldPass::NormalsTargetOf) and the water history follow its parity.
+		constexpr REL::RelocationID kFrameCounter{ 525008, 411489 };
+		constexpr std::uintptr_t kReflections = 0x1c0;  // ray march at +0x00, active at +0x10
+		// The SAO helper. +0x50 is the composites' flag and +0x54 its counter.
+		constexpr std::uintptr_t kSao = 0x1c8;
+
+		// ImageSpaceManager members, the same on SE and AE. Raw offsets where CommonLib's names are wrong.
+		constexpr std::uintptr_t kBloomRadius = 0xcc;  // float
+		constexpr std::uintptr_t kFade = 0x118;        // above 0 picks the tonemap's fade form
+
+		constexpr std::uint32_t kDownsampleTarget = 26;  // kHDR_DOWNSAMPLE0, whose size sets the luminance chain's level count
+
+		template <class T>
+		T Member(std::uintptr_t a_object, std::uintptr_t a_offset)
+		{
+			return *reinterpret_cast<const T*>(a_object + a_offset);
+		}
+
+		template <class T>
+		T Global(const REL::RelocationID& a_id)
+		{
+			return *reinterpret_cast<const T*>(a_id.address());
+		}
+
+		struct State
+		{
+			bool inChain = false;  // while RunWorld runs
+			// UpdateJitter's index into the State tables.
+			std::uint32_t jitterIndex = 0;
+			bool jitterIndexRead = false;
+			PostFields lastChain;  // of the last frame that drew the chain
+		};
+
+		State& Get()
+		{
+			static State state;
+			return state;
+		}
+
+		/** @brief The luminance chain's levels from kHDR_DOWNSAMPLE0's size, as ImageSpaceEffectHDR::Render loops over them. */
+		std::uint32_t Levels()
+		{
+			const auto& size = RE::BSGraphics::RenderTargetManager::GetSingleton()->GetRenderTargetProperties(kDownsampleTarget);
+			const std::int32_t least = Global<bool>(kLuminanceStopAt2) && !Global<bool>(kLuminanceStopOverride) ? 2 : 1;
+			std::int32_t width = static_cast<std::int32_t>(size.width), height = static_cast<std::int32_t>(size.height);
+			std::uint32_t levels = 0;
+			while ((least < width || least < height) && levels < 32) {
+				width = std::max((width + 3) / 4, least);
+				height = std::max((height + 3) / 4, least);
+				++levels;
+			}
+			return levels;
+		}
+	}
+
+	void RunWorld(std::uint32_t a_target)
+	{
+		auto& state = Get();
+		state.inChain = true;
+		// The world stages end here at the latest, in frame order, so the post+UI stage, which opens last, takes the chain's taps.
+		for (std::uint32_t segment = 0; segment < static_cast<std::uint32_t>(SegmentId::Ui); ++segment)
+			(void)FrameAnchors::TapPoint(static_cast<SegmentId>(segment));
+		Engine::ImageSpace::WorldPostProcess(a_target);
+		state.inChain = false;
+	}
+
+	void RunEndOfFrame(std::int32_t a_source, std::int32_t a_final)
+	{
+		Engine::ImageSpace::OnEndOfFrame(true, a_source, a_final);
+		Engine::ImageSpace::WorldEndOfFrame(a_source, a_final);
+		Engine::ImageSpace::OnEndOfFrame(false, 0, 0);
+		// The post chain's steps end here. A later tap at their anchors, such as a menu scene's tonemap, is not the world's.
+		FrameAnchors::EndWorldSteps(SegmentId::Ui);
+	}
+
+	bool OwnsJitter()
+	{
+		// SE's State layout was matched statically; untested at runtime.
+		return Engine::GraphMode();
+	}
+
+	std::array<float, 2> UpdateJitter(RE::BSGraphics::State* a_state)
+	{
+		// BSGraphics::State (AE 411479): the table index at +0xC0, x and y tables of eight at +0xC4 and +0xE4 (SE 8 bytes lower, AE 1.7.104
+		// 16 higher), the screen size at +0x24 / +0x28. The engine's UpdateJitter (AE 77518, SE 75709) reads the same.
+		auto& state = Get();
+		auto* base = reinterpret_cast<std::byte*>(a_state);
+		const auto at = [&](std::uintptr_t a_offset) { return reinterpret_cast<float*>(base + a_offset); };
+		const std::uintptr_t table = Util::VersionedRelocation::Select<std::uintptr_t>(0xB8, 0xC0, 0xD0);
+		auto* index = reinterpret_cast<std::uint32_t*>(base + table);
+		// CS's own index from the first call on. The engine's starts it, so the sequence continues where the engine left it.
+		if (!std::exchange(state.jitterIndexRead, true))
+			state.jitterIndex = *index;
+		std::array<float, 2> jitter{};
+		if (Util::GetTemporal()) {
+			state.jitterIndex = (state.jitterIndex + 1) & 7;
+			const auto width = static_cast<float>(*reinterpret_cast<const std::uint32_t*>(base + 0x24));
+			const auto height = static_cast<float>(*reinterpret_cast<const std::uint32_t*>(base + 0x28));
+			const float x = *at(table + 4 + state.jitterIndex * 4);
+			const float y = *at(table + 0x24 + state.jitterIndex * 4);
+			jitter = { (x + x - 1.0f) / width, (y + y - 1.0f) / height };
+		}
+		return jitter;
+	}
+
+	float* JitterCopy(RE::BSGraphics::State* a_state)
+	{
+		if (!a_state || Util::Runtime::Running() != Util::Runtime::Game::Ae17104)
+			return nullptr;
+		return reinterpret_cast<float*>(reinterpret_cast<std::byte*>(a_state) + 0x4C);
+	}
+
+	PostFields Read()
+	{
+		PostFields fields;
+		// What the game decides comes from the snapshot, as the effects CS draws do. Refraction's slot is render state: its geometry turns it
+		// on. The adaptation resets by the snapshot's count.
+		const auto* in = Engine::ImageSpace::SnapshotInputs();
+		if (!in || !in->read)
+			return fields;
+		fields.read = true;
+		fields.volumetric = ORGVolumetricLighting::NativeActive();
+		fields.sil = in->sil;
+		fields.lensFlares = in->iblf;
+		fields.eof = in->eof;
+		fields.ldr = in->usesLdr;
+		fields.slots = in->eof ? static_cast<std::uint8_t>(in->gameSlots | (Global<bool>(kRefractionDrawn) ? 2u : 0u)) : std::uint8_t(0);
+		fields.dofCompute = in->dofCompute;
+		fields.hdr = in->hdr;
+		fields.effects11 = globals::state && globals::state->PeekTonemapOwner() == ::State::TonemapOwner::kEffects11;
+		fields.bloom = static_cast<std::uint8_t>(std::clamp(static_cast<std::int32_t>(in->At(kBloomRadius)) - 1, 0, 6));
+		fields.fade = in->At(kFade) > 0.0f;
+		fields.adapt = Global<std::int32_t>(kAdaptTarget) >= 0;
+		fields.lumLevels = static_cast<std::uint8_t>(Levels());
+		fields.taa = Util::GetTemporal();
+		fields.taaMode = static_cast<std::uint8_t>(Engine::Native::WorldPass::TaaForm());
+		fields.taaWater = in->taaWater;
+		// The dynamic-resolution upsample (100548) is not read: a ratio is no build input. Its group is always on, gated.
+		fields.screenshot = Engine::ImageSpace::SaveScreenshotDue();
+		// Upscaling turns the engine's TAA on just before the end-of-frame effects and off after, so the flag at Begin says nothing.
+		auto& upscaling = globals::features::upscaling;
+		// The adopted revision's method, so the evaluate switches in with its build and textures.
+		const auto method = upscaling.FrameUpscaleMethod();
+		if (upscaling.loaded)
+			fields.taa = !Upscaling::IsUpscalerSuspended() && method == Upscaling::UpscaleMethod::kTAA;
+		fields.upscaler = upscaling.loaded && !Upscaling::IsUpscalerSuspended() &&
+		                  (method == Upscaling::UpscaleMethod::kDLSS || method == Upscaling::UpscaleMethod::kFSR || method == Upscaling::UpscaleMethod::kXeSS);
+		return fields;
+	}
+
+	OneShot& MenuBackground()
+	{
+		static OneShot background("the menu background's copy",
+			[] { return FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGET::kMENUBG)).Version(); });
+		return background;
+	}
+
+	bool InChain()
+	{
+		return Get().inChain;
+	}
+
+	std::uint32_t LuminanceLevels()
+	{
+		return Levels();
+	}
+
+	std::uint32_t LuminanceParity()
+	{
+		return static_cast<std::uint32_t>(Global<std::int32_t>(kLuminanceParity)) & 1u;
+	}
+
+	std::uint32_t VolumetricParity()
+	{
+		// CS's VL counter: the engine's VL render does not run.
+		return ORGVolumetricLighting::NativeParity();
+	}
+
+	void OnBegin(Description& a_frame)
+	{
+		if (!Engine::GraphMode())
+			return;
+		// A frame without the chain keeps the last one's fields. The post+UI stage's schedules are recorded ahead from them when a build
+		// attaches behind a menu, and the first world frame after the menu runs those. Recorded for a chain that is off, they hold only
+		// its gated passes: the upsample would scale the menu's finished image up once more.
+		auto& last = Get().lastChain;
+		if (a_frame.kind == Kind::World || (a_frame.kind == Kind::FrozenWorld && a_frame.capture)) {
+			if (const auto now = Read(); now.read)
+				last = now;
+		}
+		a_frame.post = last;
+	}
+
+	namespace
+	{
+		/**
+		* @brief The first SAO level that draws with the contrast form: the first whose source is at most 16 high. Heights halve from the
+		* camera depth's adopted one, which native mode sizes by the render size (Targets::NativeCameraZExtent).
+		*/
+		std::uint8_t SaoContrastLevel(std::uint32_t a_levels)
+		{
+			const auto height = Vars::Adopted(Vars::EngineTargetShapes()).colours[RE::RENDER_TARGET::kSAO_CAMERAZ].height;
+			for (std::uint32_t level = 1; level < a_levels; ++level)
+				if ((height >> (level - 1)) <= 16)
+					return static_cast<std::uint8_t>(level);
+			return 0;
+		}
+
+		/** @brief The SAO parity: RenderSSAO increments its counter (helper +0x54) and wraps it at 2 before drawing. Render state. */
+		std::uint8_t SaoParity()
+		{
+			const auto* manager = RE::ImageSpaceManager::GetSingleton();
+			const auto sao = manager ? Member<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(manager), kSao) : 0;
+			if (!sao)
+				return 0;
+			const auto counter = Member<std::int32_t>(sao, 0x54) + 1;
+			return static_cast<std::uint8_t>(counter > 1 ? 0 : counter);
+		}
+
+		/** @brief ReadWorld from the snapshot's world settings and frame counter (native). */
+		WorldFields ReadWorldFrom(Scope a_scope, WorldFields a_fields, const Engine::ImageSpace::WorldSettings& a_world, const Engine::ImageSpace::GameInputs& a_inputs)
+		{
+			const auto a_frameCounter = a_inputs.frameCounter;
+			a_fields.read = true;
+			a_fields.normals = static_cast<std::uint8_t>(Engine::Native::WorldPass::NormalsTargetOf(a_world.ssrOn, a_frameCounter));
+			a_fields.ssrBlur = a_world.ssrBlur;
+			a_fields.saoHalf = a_world.saoHalf;
+			switch (a_scope) {
+			case Scope::Reflections:
+				a_fields.ssr = a_world.ssrOn;
+				a_fields.ssrDownsample = 0;
+				if (a_world.ssrDownsample && a_world.ssrDivider > 1)
+					a_fields.ssrDownsample = a_world.ssrDivider == 4 ? 2 : 1;
+				break;
+			case Scope::Ssao:
+				// The native scope stages the same steps (NativeWorld's SsaoSteps).
+				a_fields.saoDraws = Engine::ImageSpace::SaoDraws(a_world);
+				a_fields.saoFocus = a_inputs.FocusFromDepth();
+				a_fields.saoLevels = static_cast<std::uint8_t>(Engine::ImageSpace::WorldSaoLevels(a_world.saoLevels));
+				a_fields.saoTemporal = a_world.saoTemporal;
+				a_fields.saoParity = SaoParity();
+				a_fields.saoContrast = a_world.saoContrastOn ? SaoContrastLevel(a_world.saoLevels) : std::uint8_t(0);
+				break;
+			case Scope::SsaoComposite:
+				{
+					const bool fog = a_world.saoFog && a_world.portalFog;
+					a_fields.saoForm = static_cast<std::uint8_t>(Engine::ImageSpace::SaoDraws(a_world) ? (fog ? 1 : 0) : (fog ? 2 : 3));
+					a_fields.saoComposite = Engine::ImageSpace::WorldCompositeDraws(a_world);
+					break;
+				}
+			default:
+				break;
+			}
+			return a_fields;
+		}
+	}
+
+	WorldFields ReadWorld(Scope a_scope, const WorldFields& a_base)
+	{
+		WorldFields fields = a_base;
+		// Native: the snapshot's values, which the native scopes draw from. Only the SAO counter and kMAIN's height, render state, are
+		// read from the engine there.
+		if (const auto* world = Engine::ImageSpace::SnapshotWorld()) {
+			if (const auto* inputs = Engine::ImageSpace::SnapshotInputs(); inputs && inputs->read)
+				return ReadWorldFrom(a_scope, fields, *world, *inputs);
+		}
+		auto* manager = CS_ENGINE_READ(ImageSpace, RecordTime, RE::ImageSpaceManager::GetSingleton());
+		if (!manager)
+			return fields;
+		const auto base = reinterpret_cast<std::uintptr_t>(manager);
+		fields.read = true;
+		const auto reflections = Member<std::uintptr_t>(base, kReflections);
+		const bool ssr = reflections && Member<bool>(reflections, 0x10);
+		fields.normals = static_cast<std::uint8_t>(Engine::Native::WorldPass::NormalsTargetOf(ssr, Global<std::uint32_t>(kFrameCounter)));
+		fields.ssrBlur = Global<bool>(kSsrBlur);
+		fields.saoHalf = Global<bool>(kSaoHalf);
+		switch (a_scope) {
+		case Scope::Reflections:
+			fields.ssr = ssr;
+			fields.ssrDownsample = 0;
+			if (Global<bool>(kSsrDownsample) && Global<std::int32_t>(kSsrDownsampleMode) > 1)
+				fields.ssrDownsample = Global<std::int32_t>(kSsrDownsampleMode) == 4 ? 2 : 1;
+			break;
+		case Scope::Ssao:
+			{
+				fields.saoLevels = static_cast<std::uint8_t>(Engine::ImageSpace::WorldSaoLevels(Global<std::uint32_t>(kSaoLevels)));
+				fields.saoTemporal = Global<bool>(kSaoTemporal);
+				// The raw AO target is 62 + 2 * the parity.
+				fields.saoParity = SaoParity();
+				fields.saoContrast = Global<bool>(kSaoContrast) ? SaoContrastLevel(fields.saoLevels) : std::uint8_t(0);
+				break;
+			}
+		case Scope::SsaoComposite:
+			{
+				const auto sao = Member<std::uintptr_t>(base, kSao);
+				const bool form = sao && Member<bool>(sao, 0x50);
+				static REL::Relocation<std::uintptr_t (*)(std::int32_t)> portalGraph{ kGetPortalGraph };
+				const bool fog = Global<bool>(kSaoFog) && portalGraph(Global<std::int32_t>(kPortalIndex)) != 0;
+				fields.saoForm = static_cast<std::uint8_t>(form ? (fog ? 1 : 0) : (fog ? 2 : 3));
+				break;
+			}
+		default:
+			break;
+		}
+		return fields;
+	}
+}

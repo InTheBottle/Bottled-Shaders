@@ -475,7 +475,7 @@ void CapsuleShadows::Draw()
 	context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height) });
+	const float2 resolution = Util::RenderSize();
 	const uint32_t width = (static_cast<uint32_t>(resolution.x) + 1) / 2;
 	const uint32_t height = (static_cast<uint32_t>(resolution.y) + 1) / 2;
 	context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);

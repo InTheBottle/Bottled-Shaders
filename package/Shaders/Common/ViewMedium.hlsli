@@ -8,7 +8,14 @@
 #endif
 
 #ifdef MEDIUM_COMPOSITE
-Texture2D<float4> TexMediumCloudDepth : register(t41);
+// The composite's ORG build reads it by its handle (ViewAtmosphere/Composite.cs.hlsl).
+ORG_HEADER_SRV(Texture2D<float4>, TexMediumCloudDepth, 41)
+#elif defined(DCLF_BINDLESS)
+// DCLF's pixel object rows hold t116, so its draws read the cloud depth at t105.
+Texture2D<float4> TexMediumCloudDepth : register(t105);
+#elif defined(CS_ORG_BINDLESS) && defined(ORG_HEADER_RESOURCES)
+// An ORG engine draw family reads it by the handle its includer declares (Common/PhysicalSkyOrgHandles.hlsli).
+ORG_HEADER_SRV(Texture2D<float4>, TexMediumCloudDepth, 116)
 #elif defined(PSHADER)
 Texture2D<float4> TexMediumCloudDepth : register(t56);
 #else
@@ -45,17 +52,17 @@ namespace ViewMedium
 	ViewAtmosphere::Medium SampleViewMedium(float3 position, float2 screenUV, SamplerState samplerState, bool fullCloudRay, float cloudFadeShare)
 	{
 		if (fullCloudRay && ViewAtmosphere::Enabled())
-			position = normalize(position) * ViewAtmosphere::Data[0].grids[2].depth.y;
+			position = normalize(position) * VIEW_ATMOSPHERE_PARAMETERS.grids[2].depth.y;
 		ViewAtmosphere::Medium medium = SampleHeightMedium(position, screenUV, samplerState);
 
 #ifdef PHYSICAL_SKY
-		if (!SharedData::physSkyData.enabled || !SharedData::physSkyData.enableVolumetricClouds)
+		// One compare: after an `||` of the two flags AMD's RDNA2 compiler takes `enabled` for false in the rest of the shader.
+		if (min(uint(SharedData::physSkyData.enabled), uint(SharedData::physSkyData.enableVolumetricClouds)) == 0u)
 			return medium;
-		const float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV);
-		uint2 dimensions;
-		TexMediumCloudDepth.GetDimensions(dimensions.x, dimensions.y);
-		const float2 maximum = max(floor(float2(dimensions) * FrameBuffer::DynamicResolutionParams1.xy) - 0.5, 0.5);
-		const float2 sampleUv = clamp(uv * float2(dimensions), 0.5, maximum) / float2(dimensions);
+		// In render-rectangle pixels, clamped inside it, then over the screen: the cloud targets are the screen's size, BufferDim.
+		const float2 render = SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy;
+		const float2 maximum = max(floor(render) - 0.5, 0.5);
+		const float2 sampleUv = clamp(screenUV * render, 0.5, maximum) / SharedData::BufferDim.xy;
 		const float4 metadata = TexMediumCloudDepth.SampleLevel(samplerState, sampleUv, 0);
 		const float cloudDistance = metadata.x * 1000.0 / GAME_UNIT_TO_M;
 		const float distance = length(position);
@@ -91,7 +98,8 @@ namespace ViewMedium
 		float3 luminance = medium.luminance;
 #if defined(PHYSICAL_SKY) && defined(MEDIUM_COMPOSITE)
 		if (SharedData::physSkyData.lightningColorIntensity.w > 0.0) {
-			const float4 channel = PhysSky::TexLightningChannels.SampleLevel(samplerState, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV), 0);
+			const float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV);
+			const float4 channel = PhysSky::TexLightningChannels.SampleLevel(samplerState, uv, 0);
 			const float distance = channel.a * 1000.0 / GAME_UNIT_TO_M;
 			if (distance > 0.0 && (fullCloudRay || distance < length(position)))
 				luminance += channel.rgb * SampleHeightMedium(normalize(position) * distance, screenUV, samplerState).transmittance;

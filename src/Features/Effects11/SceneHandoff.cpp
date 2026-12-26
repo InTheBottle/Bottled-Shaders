@@ -15,6 +15,7 @@ namespace E11Handoff
 			"CloudShadows",
 			"ExponentialHeightFog",
 			"RadianceCascades",
+			"ProceduralAurora",
 			"PhysicalSky"
 		};
 

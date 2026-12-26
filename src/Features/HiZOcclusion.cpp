@@ -827,7 +827,7 @@ bool HiZOcclusion::InitHiZResources()
 	}
 
 	float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
-	auto renderSize = Util::ConvertToDynamic(screenSize);
+	auto renderSize = Util::RenderSize();
 	uint32_t desiredW = std::clamp<uint32_t>(static_cast<uint32_t>(std::lround(renderSize.x)), 1u, depthDesc.Width);
 	uint32_t desiredH = std::clamp<uint32_t>(static_cast<uint32_t>(std::lround(renderSize.y)), 1u, depthDesc.Height);
 

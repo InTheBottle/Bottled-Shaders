@@ -1,16 +1,19 @@
 #include "Effects11.h"
+#include "Snapshot/CoreFrame.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameCamera.h"
+#include "Snapshot/Publication.h"
 
-#include "Effects11/D3D11StateBackup.h"
 #include "Effects11/ENBExtender.h"
-#include "Effects11/ENBHelper.h"
 #include "Effects11/Editor/Effects11Editor.h"
 #include "Effects11/EffectManager.h"
+#include "Effects11/ORG/ORGFxRuntime.h"
+#include "Effects11/ORGSunRays.h"
 #include "Effects11/PresetManager.h"
 #include "Effects11/SettingManager.h"
 #include "Effects11/WeatherManager.h"
 
 #include "CloudShadows.h"
-#include "Deferred.h"
 #include "Globals.h"
 #include "IBL.h"
 #include "InteriorSun.h"
@@ -18,15 +21,38 @@
 #include "PostProcessing.h"
 #include "PostProcessingMode.h"
 #include "Presets/UnifiedPresetCatalog.h"
-#include "Utils/Sun.h"
 #include "ShaderCache.h"
 #include "SkySync.h"
 #include "State.h"
 #include "TerrainShadows.h"
-#include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/Moon.h"
+#include "Utils/ThreadSide.h"
 #include "VolumetricLighting.h"
+
+#include <mutex>
+
+Effects11::Effects11()
+{
+	raysToggles.Bind(CS::SettingRegistry::Declare("Effects11.raysToggles"));
+	shaderCacheClears.Bind(CS::SettingRegistry::Declare("Effects11.shaderCacheClears"));
+}
+
+void Effects11::NoteSettingsWrite()
+{
+	// Writers come from the render, menu and cs-test threads. Under the lock the last write is of the newest settings.
+	static std::mutex s_mutex;
+	const std::lock_guard lock(s_mutex);
+	auto& settingManager = SettingManager::GetSingleton();
+	std::uint32_t toggles = 0;
+	if (settingManager.GetValue<bool>("EnableVolumetricRays", "EFFECT"))
+		toggles |= kVolumetricRaysBit;
+	if (settingManager.GetValue<bool>("EnableSunRays", "EFFECT"))
+		toggles |= kSunRaysBit;
+	if (settingManager.GetValue<bool>("EnableMoonRays", "EFFECT"))
+		toggles |= kMoonRaysBit;
+	raysToggles = toggles;
+}
 
 bool Effects11::HasShaderDefine(RE::BSShader::Type)
 {
@@ -42,61 +68,7 @@ namespace
 		return globals::features::interiorSun.loaded && tes && InteriorSun::IsInteriorWithSun(tes->interiorCell);
 	}
 
-	/** @brief A screen-sized 2D texture with an SRV, plus an RTV and/or UAV on request. */
-	std::unique_ptr<Texture2D> CreateScreenTexture(uint32_t a_width, uint32_t a_height, DXGI_FORMAT a_format, bool a_renderTarget, bool a_unorderedAccess, const char* a_name)
-	{
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = a_width;
-		desc.Height = a_height;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = a_format;
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		if (a_renderTarget)
-			desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
-		if (a_unorderedAccess)
-			desc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
-
-		auto texture = std::make_unique<Texture2D>(desc, a_name);
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = a_format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-		texture->CreateSRV(srvDesc);
-
-		if (a_renderTarget) {
-			D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
-			rtvDesc.Format = a_format;
-			rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-			texture->CreateRTV(rtvDesc);
-		}
-
-		if (a_unorderedAccess) {
-			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-			uavDesc.Format = a_format;
-			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-			texture->CreateUAV(uavDesc);
-		}
-
-		return texture;
-	}
-
-	void BindFullscreenQuad(ID3D11DeviceContext* a_context, EffectManager& a_effectManager)
-	{
-		UINT stride = 20;
-		UINT offset = 0;
-		ID3D11Buffer* vertexBuffers[] = { a_effectManager.quadVertexBuffer.get() };
-		a_context->IASetVertexBuffers(0, 1, vertexBuffers, &stride, &offset);
-		a_context->IASetInputLayout(a_effectManager.inputLayout.get());
-		a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-		a_context->VSSetShader(a_effectManager.copyVertexShader.get(), nullptr, 0);
-		a_context->RSSetState(a_effectManager.rasterizerState.get());
-		a_context->OMSetDepthStencilState(nullptr, 0);
-	}
-
+	/** @brief The sky body the sun rays stream from this frame. */
 	struct SunRaysLight
 	{
 		float3 color;
@@ -106,52 +78,29 @@ namespace
 		bool isSun = false;
 	};
 
-	struct SunRaysData
-	{
-		float2 lightUV;
-		float2 uvScale;
-		float2 uvMax;
-		float blurFactor;
-		uint32_t stepCount;
-		float3 lightDirection;
-		float lightBillboardTan;
-		float3 raysColor;
-		float maskBrightness;
-		float maskExponent;
-		uint32_t weightedSteps;
-		uint32_t useNoise;
-		float invScreenWidth;
-	};
-	static_assert(sizeof(SunRaysData) == 80);
-
 	/** @brief Picks the visible sun, else the Sky Sync moon when moon rays are on; false when neither qualifies. */
-	bool SelectSunRaysLight(RE::Sky* a_sky, const Effects11::PerFrame& a_perFrame, bool a_sunRays, bool a_moonRays, SunRaysLight& a_light)
+	bool SelectSunRaysLight(const Effects11::Block& a_frame, const Effects11::PerFrame& a_perFrame, bool a_sunRays, bool a_moonRays, SunRaysLight& a_light)
 	{
 		// The sun disc's mask falls off much more sharply than the larger, softer moon discs
 		static constexpr float sunMaskExponent = 32.0f;
 		static constexpr float moonMaskExponent = 4.0f;
-		const auto& skySync = globals::features::skySync;
 
-		if (a_sunRays && Util::Sun::GetVisibility() > 0.0f && a_sky->sun && a_sky->sun->sunBase) {
-			if (const auto prop = skyrim_cast<RE::BSSkyShaderProperty*>(a_sky->sun->sunBase->GetGeometryRuntimeData().shaderProperty.get())) {
-				const auto& blend = prop->kBlendColor;
-				a_light = { float3(blend.red, blend.green, blend.blue) * blend.alpha, skySync.GetCelestialDirection(a_sky, SkySync::Caster::Sun), a_perFrame.SunBillboardTan, sunMaskExponent, true };
-				return true;
-			}
+		if (a_sunRays && a_frame.sunVisibility > 0.0f && a_frame.sunBlendValid) {
+			const auto& blend = a_frame.sunBlend;
+			a_light = { float3(blend.x, blend.y, blend.z) * blend.w, RE::NiPoint3(a_frame.sunDirection.x, a_frame.sunDirection.y, a_frame.sunDirection.z), a_perFrame.SunBillboardTan, sunMaskExponent, true };
+			return true;
 		}
 
 		if (!a_moonRays)
 			return false;
 
-		const auto caster = skySync.GetMoonLightCaster(a_sky);
+		const auto caster = static_cast<SkySync::Caster>(a_frame.moonCaster);
 		if (caster == SkySync::Caster::Zenith)
 			return false;
 
 		const bool masser = caster == SkySync::Caster::Masser;
-		const auto moonColor = Util::Moon::GetLightColor(masser ? a_sky->masser : a_sky->secunda, masser ? Util::Moon::MasserBaseColor : Util::Moon::SecundaBaseColor,
-			skySync.settings.NewMoonIntensity, skySync.settings.CrescentMoonIntensity, skySync.settings.FullMoonIntensity)
-		                           .GetColor();
-		a_light = { float3(moonColor.x, moonColor.y, moonColor.z), skySync.GetCelestialDirection(a_sky, caster), masser ? a_perFrame.MasserBillboardTan : a_perFrame.SecundaBillboardTan, moonMaskExponent, false };
+		const auto& moonColor = a_frame.moonColor;
+		a_light = { float3(moonColor.x, moonColor.y, moonColor.z), RE::NiPoint3(a_frame.moonDirection.x, a_frame.moonDirection.y, a_frame.moonDirection.z), masser ? a_perFrame.MasserBillboardTan : a_perFrame.SecundaBillboardTan, moonMaskExponent, false };
 		return true;
 	}
 
@@ -179,12 +128,14 @@ void Effects11::UpdateSkyScattering(PerFrame& a_data)
 		return settingManager.GetInterpolatedTimeOfDayValue(a_key, a_category);
 	};
 
-	auto sky = globals::game::sky;
-	if (sky && sky->sun) {
-		auto direction = globals::features::skySync.GetCelestialDirection(sky, SkySync::Caster::Sun);
-		if (Util::Sun::GetVisibility() <= 0.0f && direction.z > 0.0f)
+	const auto& frame = FrameBlock();
+
+	// Mirror the direction below the horizon while the sun is hidden (e.g. by a weather)
+	if (frame.hasSun) {
+		auto direction = frame.sunDirection;
+		if (frame.sunVisibility <= 0.0f && direction.z > 0.0f)
 			direction.z = -direction.z;
-		scatteringSunDirection = { direction.x, direction.y, direction.z };
+		scatteringSunDirection = float3{ direction.x, direction.y, direction.z };
 	}
 
 	const float sunHeight = scatteringSunDirection.z;
@@ -202,7 +153,7 @@ void Effects11::UpdateSkyScattering(PerFrame& a_data)
 	const float colorPeak = std::max({ color.x, color.y, color.z, 1e-6f });
 	const float dustDensity = timeOfDay("DustDensity");
 	const float dustTint = 2.0f * dustDensity * dustDensity;
-	a_data.SkyScatteringDustTint = {
+	a_data.SkyScatteringDustTint = float3{
 		std::max(0.0f, 1.0f - color.x / colorPeak) * dustTint,
 		std::max(0.0f, 1.0f - color.y / colorPeak) * dustTint,
 		std::max(0.0f, 1.0f - color.z / colorPeak) * dustTint
@@ -237,7 +188,7 @@ void Effects11::UpdateSkyScattering(PerFrame& a_data)
 	const float cloudsIntensity = timeOfDay("CloudsIntensity", "SKY");
 	const auto cloudsColorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("CloudsColorFilter", "SKY");
 	a_data.CloudsIntensity = cloudsIntensity;
-	a_data.CloudsColorFilter = { cloudsColorFilter.x, cloudsColorFilter.y, cloudsColorFilter.z };
+	a_data.CloudsColorFilter = float3{ cloudsColorFilter.x, cloudsColorFilter.y, cloudsColorFilter.z };
 	a_data.CloudsVertexAlphaBoost = timeOfDay("CloudsVertexAlphaBoost", "SKY");
 	a_data.CloudsEdgeClamp = settingManager.GetValue<float>("CloudsEdgeClamp", "SKY");
 	a_data.CloudsEdgeFadePower = 64.0f - 60.0f * settingManager.GetValue<float>("CloudsEdgeFadeRange", "SKY");
@@ -251,18 +202,9 @@ void Effects11::UpdateSkyScattering(PerFrame& a_data)
 	a_data.CloudsLightingDensity = std::max(0.0f, timeOfDay("CloudsLightingDensity"));
 
 	// Fallback sun size matches the vanilla sun billboard; moons without a bound get no rim or glow
-	a_data.SunBillboardTan = 425.0f / 400.0f;
-	a_data.MasserBillboardTan = 0.0f;
-	a_data.SecundaBillboardTan = 0.0f;
-	if (sky && sky->root) {
-		const auto& viewer = sky->root->world.translate;
-		if (sky->sun && sky->sun->sunBase)
-			a_data.SunBillboardTan = Util::GetBillboardHalfTan(sky->sun->sunBase.get(), viewer, a_data.SunBillboardTan);
-		if (sky->masser && sky->masser->moonMesh)
-			a_data.MasserBillboardTan = Util::GetBillboardHalfTan(sky->masser->moonMesh.get(), viewer, 0.0f);
-		if (sky->secunda && sky->secunda->moonMesh)
-			a_data.SecundaBillboardTan = Util::GetBillboardHalfTan(sky->secunda->moonMesh.get(), viewer, 0.0f);
-	}
+	a_data.SunBillboardTan = frame.sunBillboardTan;
+	a_data.MasserBillboardTan = frame.masserBillboardTan;
+	a_data.SecundaBillboardTan = frame.secundaBillboardTan;
 }
 
 Effects11::PerFrame Effects11::GetCommonBufferData()
@@ -308,9 +250,9 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 		data.VolumetricRaysDesaturation = interiorSunSettings.Effects11VolumetricDesaturation;
 		data.VolumetricRaysColorFilter = interiorSunSettings.Effects11VolumetricColorFilter;
 	} else {
-		data.VolumetricRaysDesaturation = settingManager.GetInterpolatedTimeOfDayValue("Desaturation", "GAMEVOLUMETRICRAYS");
-		auto colorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("ColorFilter", "GAMEVOLUMETRICRAYS");
-		data.VolumetricRaysColorFilter = { colorFilter.x, colorFilter.y, colorFilter.z };
+	data.VolumetricRaysDesaturation = settingManager.GetInterpolatedTimeOfDayValue("Desaturation", "GAMEVOLUMETRICRAYS");
+	auto colorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("ColorFilter", "GAMEVOLUMETRICRAYS");
+	data.VolumetricRaysColorFilter = float3{ colorFilter.x, colorFilter.y, colorFilter.z };
 	}
 
 	data.UseProceduralGradientWeights = enableEffect && settingManager.GetValue<bool>("UseProceduralGradientWeights", "SKY");
@@ -342,10 +284,8 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 	data.VolumetricRaysSkyColorAmount = settingManager.GetInterpolatedTimeOfDayValue("SkyColorAmount", "VOLUMETRICRAYS");
 	static constexpr uint32_t volumetricRaysSamples[4] = { 24, 16, 12, 8 };
 	data.VolumetricRaysSampleCount = volumetricRaysSamples[std::clamp(static_cast<int>(std::lround(settingManager.GetValue<float>("Quality", "VOLUMETRICRAYS"))) + 1, 0, 3)];
-	if (const auto sky = globals::game::sky) {
-		const auto& horizonColor = sky->skyColor[RE::TESWeather::ColorTypes::kHorizon];
-		data.VolumetricRaysSkyColor = { horizonColor.red, horizonColor.green, horizonColor.blue };
-	}
+	if (const auto& frame = FrameBlock(); frame.hasSky)
+		data.VolumetricRaysSkyColor = frame.horizonColor;
 
 	data.EnableCloudsScattering = enableEffect && settingManager.GetValue<bool>("EnableCloudsScattering", "EFFECT");
 	UpdateSkyScattering(data);
@@ -354,7 +294,7 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 	data.FireCurve = settingManager.GetInterpolatedTimeOfDayValue("Curve", "FIRE");
 
 	const auto fogColorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("ColorFilter", "VOLUMETRICFOG");
-	data.VolumetricFogColorFilter = { fogColorFilter.x, fogColorFilter.y, fogColorFilter.z };
+	data.VolumetricFogColorFilter = float3{ fogColorFilter.x, fogColorFilter.y, fogColorFilter.z };
 	data.VolumetricFogIntensity = settingManager.GetInterpolatedTimeOfDayValue("Intensity", "VOLUMETRICFOG");
 	data.VolumetricFogCurve = settingManager.GetInterpolatedTimeOfDayValue("Curve", "VOLUMETRICFOG");
 	data.VolumetricFogOpacity = settingManager.GetInterpolatedTimeOfDayValue("Opacity", "VOLUMETRICFOG");
@@ -439,7 +379,101 @@ void Effects11::Load()
 	ENBExtender::SuppressHelperPrompt();
 }
 
-void Effects11::SetupResources()
+void Effects11::PostPostLoad()
+{
+	Snapshot::RegisterCapture(&Effects11::Capture);
+}
+
+const Effects11::Block& Effects11::FrameBlock(std::source_location a_where)
+{
+	static const Block empty{};
+	const Block* block = Snapshot::CurrentBlock<Block>(a_where);
+	return block ? *block : empty;
+}
+
+const Effects11::Block& Effects11::GameSideBlock(std::source_location a_where)
+{
+	if (!ThreadSide::GameSideOfRunningSplit())
+		return FrameBlock(a_where);
+	// The render thread owns the adopted snapshot. The game side reads the snapshot its own update built.
+	static const Block empty{};
+	const auto& building = Snapshot::Building();
+	const Block* block = building ? building->Block<Block>() : nullptr;
+	return block ? *block : empty;
+}
+
+void Effects11::Capture(Snapshot::Builder& a_builder)
+{
+	if (!globals::features::effects11.loaded)
+		return;
+	Block block{};
+	const auto toFloat3 = [](const auto& a_v) { return float3{ a_v.x, a_v.y, a_v.z }; };
+
+	if (const auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky)) {
+		block.hasSky = true;
+		block.skyMode = sky->mode.underlying();
+		block.skyHidden = sky->flags.any(RE::Sky::Flags::kHideSky);
+		block.weatherPct = sky->currentWeatherPct;
+		block.gameHour = sky->currentGameHour;
+		const auto& horizon = sky->skyColor[(uint)RE::TESWeather::ColorTypes::kHorizon];
+		block.horizonColor = float3{ horizon.red, horizon.green, horizon.blue };
+
+		// The outgoing weather is held past the transition, as the effects always blended from it.
+		static RE::TESWeather* heldLastWeather = nullptr;
+		if (sky->lastWeather)
+			heldLastWeather = sky->lastWeather;
+		const auto* lastWeather = sky->lastWeather ? sky->lastWeather : heldLastWeather;
+		auto& weatherManager = WeatherManager::GetSingleton();
+		constexpr auto localMask = WeatherManager::LocalFormIDMask;
+		block.currentWeather = weatherManager.GetEffectiveWeatherID(sky->currentWeather ? sky->currentWeather->formID & localMask : 0);
+		block.previousWeather = weatherManager.GetEffectiveWeatherID(lastWeather ? lastWeather->formID & localMask : 0);
+
+		const auto& skySync = globals::features::skySync;
+		if (auto* sun = sky->sun) {
+			block.hasSun = true;
+			block.sunPlaced = sun->root && sky->root;
+			block.sunVisibility = Util::GetSunVisibility(sun);
+			block.sunDirection = toFloat3(skySync.GetCelestialDirection(sky, SkySync::Caster::Sun));
+			if (block.sunPlaced)
+				block.sunOffset = toFloat3(sun->root->world.translate - sky->root->world.translate);
+			if (sun->sunBase)
+				if (const auto* property = skyrim_cast<RE::BSSkyShaderProperty*>(sun->sunBase->GetGeometryRuntimeData().shaderProperty.get())) {
+					const auto& blend = property->kBlendColor;
+					block.sunBlendValid = true;
+					block.sunBlend = float4{ blend.red, blend.green, blend.blue, blend.alpha };
+				}
+		}
+		if (sky->root) {
+			const auto& viewer = sky->root->world.translate;
+			if (sky->sun && sky->sun->sunBase)
+				block.sunBillboardTan = Util::GetBillboardHalfTan(sky->sun->sunBase.get(), viewer, block.sunBillboardTan);
+			if (sky->masser && sky->masser->moonMesh)
+				block.masserBillboardTan = Util::GetBillboardHalfTan(sky->masser->moonMesh.get(), viewer, 0.0f);
+			if (sky->secunda && sky->secunda->moonMesh)
+				block.secundaBillboardTan = Util::GetBillboardHalfTan(sky->secunda->moonMesh.get(), viewer, 0.0f);
+		}
+		const auto caster = skySync.GetMoonLightCaster(sky);
+		block.moonCaster = static_cast<std::uint32_t>(caster);
+		if (caster != SkySync::Caster::Zenith) {
+			const bool masser = caster == SkySync::Caster::Masser;
+			block.moonColor = Util::Moon::GetLightColor(masser ? sky->masser : sky->secunda, masser ? Util::Moon::MasserBaseColor : Util::Moon::SecundaBaseColor,
+				skySync.settings.NewMoonIntensity.Adopted(), skySync.settings.CrescentMoonIntensity.Adopted(), skySync.settings.FullMoonIntensity.Adopted())
+			                      .GetColor();
+			block.moonDirection = toFloat3(skySync.GetCelestialDirection(sky, caster));
+		}
+	}
+	// The FOV the world is drawn with, fovOffset included.
+	block.worldFOV = Util::GetWorldFOVDegrees();
+	if (const auto* imageSpace = CS_ENGINE_READ(ImageSpace, CapturePoint, globals::game::imageSpaceManager))
+		block.imageSpace = imageSpace->GetRuntimeData().data;
+	static const auto* multipleReferences = CS_ENGINE_READ(Ini, CapturePoint, RE::GetINISetting("bUseMultipleLuminanceReferences:Display"));
+	block.multipleLuminanceReferences = multipleReferences && multipleReferences->GetBool();
+	static const auto* reinhardWhiteScale = CS_ENGINE_READ(Ini, CapturePoint, RE::GetINISetting("fReinhardWhiteScale:Display"));
+	block.reinhardWhiteScale = reinhardWhiteScale ? reinhardWhiteScale->GetFloat() : 1.0f;
+	a_builder.Set(block);
+}
+
+void Effects11::SetupPreset()
 {
 	// The active preset pack decides the preset; without one, or when it is gone, the default stays.
 	auto& presetManager = PresetManager::GetSingleton();
@@ -447,13 +481,15 @@ void Effects11::SetupResources()
 	if (const auto presetId = UnifiedPresetCatalog::GetSingleton().GetActiveEffects11PresetId(); !presetId.empty())
 		presetManager.SetActivePreset(presetId);
 	EffectManager::GetSingleton().Initialize();
+	// No shader has compiled against presetActive yet, so boot skips the Reload and its wait on queued compiles.
+	resourcesReady = true;
+	SyncPresetActive(false);
 }
 
-void Effects11::PostSetupResources()
+void Effects11::SetupResources()
 {
-	resourcesReady = true;
-	// No shader has compiled against presetActive yet, so boot skips the Reload and its wait on queued compiles.
-	SyncPresetActive(false);
+	// After SetupPreset: the rays' programs resolve their defines here.
+	ORGSunRays::Get().Setup();
 }
 
 void Effects11::Reset()
@@ -485,34 +521,10 @@ void Effects11::SyncPresetActive(bool a_reloadShaders)
 
 void Effects11::ClearShaderCache()
 {
-	if (raymarchVolumetricRaysPS) {
-		raymarchVolumetricRaysPS->Release();
-		raymarchVolumetricRaysPS = nullptr;
-	}
-	if (applyVolumetricRaysPS) {
-		applyVolumetricRaysPS->Release();
-		applyVolumetricRaysPS = nullptr;
-	}
-	if (blurHCS) {
-		blurHCS->Release();
-		blurHCS = nullptr;
-	}
-	if (blurVCS) {
-		blurVCS->Release();
-		blurVCS = nullptr;
-	}
-	for (auto** shader : { &sunRaysMaskPS, &sunRaysBlurPS, &sunRaysCompositePS }) {
-		if (*shader) {
-			(*shader)->Release();
-			*shader = nullptr;
-		}
-	}
-
-	auto& effectManager = EffectManager::GetSingleton();
-	effectManager.enbEffectPrePass.ClearShaderCache();
-	effectManager.enbSunSprite.ClearShaderCache();
-	if (effectManager.IsInitialized())
-		effectManager.ReloadShaders();
+	// The rays' graph programs are a function of this count: the next revision builds them again off the render thread, with the
+	// defines resolved here, after the reload changed them.
+	ORGSunRays::Get().ResolveDefines();
+	shaderCacheClears = shaderCacheClears.Get() + 1u;
 }
 
 float3 Curve(float3 color, float power)
@@ -661,9 +673,8 @@ float3 Effects11::GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTyp
 		// A near-zero scale would blow up the divide below, so treat it as unset
 		static constexpr float minSunlightScale = 1e-3f;
 		float sunlightScale = 1.0f;
-		auto imageSpaceManager = globals::game::imageSpaceManager;
-		if (imageSpaceManager) {
-			const float rawSunlightScale = imageSpaceManager->GetRuntimeData().data.baseData.hdr.sunlightScale;
+		if (const auto& frame = GameSideBlock(); frame.hasSky) {
+			const float rawSunlightScale = frame.imageSpace.baseData.hdr.sunlightScale;
 			sunlightScale = rawSunlightScale > minSunlightScale ? rawSunlightScale : 1.0f;
 		}
 		dirLightColorF3 *= sunlightScale;
@@ -944,21 +955,23 @@ void Effects11::CheckCommonData()
 		enableEffect = false;
 		return;
 	}
+	// The common data is the render side's. Native's game side (the Sky::Update hooks) runs while the render thread renders and reads
+	// what the render side last made: updating it there cleared and refilled it under the render thread's readers.
+	if (ThreadSide::GameSideOfRunningSplit())
+		return;
 
 	static Util::FrameChecker checker;
 	if (checker.IsNewFrame()) {
-		ENBHelper::Update();
 
 		auto& settingManager = SettingManager::GetSingleton();
 		auto& effectManager = EffectManager::GetSingleton();
 
-		enableEffect = !globals::state->IsFullScreenMenuOpen() && globals::shaderCache->IsEnabled() && effectManager.IsPresetLoaded();
+		enableEffect = !globals::state->IsFullScreenMenuOpen() && effectManager.IsPresetLoaded();
 
 		effectManager.UpdateCommonData();
 
 		const auto& commonData = effectManager.GetCommonData();
 		settingManager.SetTimeOfDayData(commonData.timeOfDay1, commonData.timeOfDay2);
-
 		settingManager.SetWeatherBlendFactors(effectManager.currentWeatherID, effectManager.previousWeatherID, commonData.weather[2]);
 
 		pointLighting.curve = settingManager.GetInterpolatedTimeOfDayValue("PointLightingCurve", "ENVIRONMENT");
@@ -1043,8 +1056,44 @@ void Effects11::BlendGradedAmbient(RE::Sky* a_sky, DirectionalAmbientColors& a_g
 	}
 }
 
+const SettingManager::Factors* Effects11::GameFactors()
+{
+	if (!ThreadSide::GameSideOfRunningSplit())
+		return nullptr;
+	const auto& building = Snapshot::Building();
+	if (!building)
+		return nullptr;
+	if (building->id != gameFactorsSnapshot) {
+		gameFactorsSnapshot = building->id;
+		static const Block empty{};
+		const Block* frame = building->Block<Block>();
+		if (!frame)
+			frame = &empty;
+		const auto* core = building->Block<Snapshot::CoreFrame>();
+		// The render side's UpdateCommonData makes the same from the snapshot it renders.
+		EffectManager::CommonVariableData data{};
+		EffectManager::GetSingleton().TimeOfDayInto(*frame, core ? core->noSky : true, data);
+		std::copy(std::begin(data.timeOfDay1), std::end(data.timeOfDay1), gameFactors.timeOfDay1.begin());
+		std::copy(std::begin(data.timeOfDay2), std::end(data.timeOfDay2), gameFactors.timeOfDay2.begin());
+		gameFactors.currentWeatherID = frame->hasSky ? frame->currentWeather : 0;
+		gameFactors.lastWeatherID = frame->hasSky ? frame->previousWeather : 0;
+		gameFactors.weatherBlend = frame->hasSky ? frame->weatherPct : 0.0f;
+	}
+	return &gameFactors;
+}
+
+Effects11::GameSideFactors::GameSideFactors()
+{
+	auto& effects11 = globals::features::effects11;
+	if (!effects11.IsActive())
+		return;
+	if (const auto* factors = effects11.GameFactors())
+		scope.emplace(*factors);
+}
+
 void Effects11::OnSkyUpdateColors(RE::Sky* a_sky)
 {
+	const GameSideFactors factors;
 	sunlightGraded = false;
 	gameVolumetricRaysIntensityApplied = false;
 	CheckCommonData();
@@ -1064,7 +1113,7 @@ void Effects11::FinishSkyUpdateColors(RE::Sky* a_sky)
 		volumetricSunColor = ungradedSunlight * globals::features::skySync.GetSunlightFactor();
 	} else if (sunlightGraded && !Util::IsInterior()) {
 		auto ungrade = [](float a_final, float a_ungraded, float a_graded) { return a_graded > 1e-6f ? a_final * a_ungraded / a_graded : a_final; };
-		volumetricSunColor = { ungrade(volumetricSunColor.x, ungradedSunlight.x, gradedSunlight.x),
+		volumetricSunColor = float3{ ungrade(volumetricSunColor.x, ungradedSunlight.x, gradedSunlight.x),
 			ungrade(volumetricSunColor.y, ungradedSunlight.y, gradedSunlight.y),
 			ungrade(volumetricSunColor.z, ungradedSunlight.z, gradedSunlight.z) };
 	}
@@ -1093,36 +1142,22 @@ bool Effects11::WantsTonemapOwnership()
 		return false;
 
 	// Post Processing tonemapping and Effects 11 tonemapping cannot share the frame; when PP
-	// wants ownership, this preset yields (avoids a black screen).
+	// wants ownership, this preset yields (avoids a black screen). Only asked with no main or loading menu open.
 	auto& postProcessing = globals::features::postProcessing;
-	if (postProcessing.loaded && postProcessing.WantsTonemapOwnership())
+	if (postProcessing.loaded && postProcessing.WantsTonemapOwnership(false))
 		return false;
 
 	return enableEffect && !SettingManager::GetSingleton().GetValue<bool>("UseOriginalPostProcessing", "EFFECT");
 }
 
-void Effects11::DrawBeforeUpscaling()
+bool Effects11::RenderTonemap()
 {
-	if (!loaded || !enableEffect || globals::state->GetTonemapOwner() != State::TonemapOwner::kEffects11)
-		return;
-
-	EffectManager::GetSingleton().ExecutePrePassBeforeUpscaling();
-}
-
-bool Effects11::RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
-{
-	auto& effectManager = EffectManager::GetSingleton();
-	if (!effectManager.IsInitialized())
+	// The ORG FX runtime ran the chain in the Tonemap anchor's epoch, just before this. A frame it has no chain for draws the game's tonemap.
+	if (!ORGFxRuntime::Get().RanThisFrame())
 		return false;
-
-	auto& renderTargets = globals::game::renderer->GetRuntimeData().renderTargets;
-	// Only report replacement after the effect chain actually wrote the output.
-	if (effectManager.ExecuteEffects(renderTargets[a_input], renderTargets[a_output])) {
-		tonemapReplacedFrame = globals::state->frameCount;
-		tonemappedLastImage = true;
-		return true;
-	}
-	return false;
+	tonemapReplacedFrame = globals::state->frameCount;
+	tonemappedLastImage = true;
+	return true;
 }
 
 bool Effects11::ReplacedTonemapperThisFrame() const
@@ -1138,237 +1173,20 @@ void Effects11::DrawVolumetricRays()
 	if (Util::IsInterior())
 		return;
 
-	auto sky = globals::game::sky;
-	if (!sky || sky->flags.any(RE::Sky::Flags::kHideSky))
+	const auto& frame = FrameBlock();
+	if (!frame.hasSky || frame.skyHidden)
 		return;
 
 	if (globals::state->IsFullScreenMenuOpen() || globals::state->isMapMenuOpen)
 		return;
 
-	auto& settingManager = SettingManager::GetSingleton();
-	const bool volumetricRays = settingManager.GetValue<bool>("EnableVolumetricRays", "EFFECT");
-
-	// The apply pass lights the rays with SunColor, which is premultiplied by the sun's visibility, so with
-	// the sun faded out (overcast, rain, fog, night) the raymarch and blurs would only ever add black.
-	if (!volumetricRays || Util::Sun::GetVisibility() <= 0.0f || GetCommonBufferData().VolumetricRaysIntensity == 0.0f)
+	// The apply pass lights the rays with SunColor, which is premultiplied by the sun's visibility,
+	// so with the sun faded out (overcast, rain, fog, night) the passes would only add black
+	// The adopted revision's toggle decides, so the rays switch with the revision that registers their passes.
+	if (!(raysToggles.Adopted() & kVolumetricRaysBit) || frame.sunVisibility <= 0.0f || GetCommonBufferData().VolumetricRaysIntensity == 0.0f)
 		return;
 
-	auto& effectManager = EffectManager::GetSingleton();
-	if (!effectManager.IsInitialized() || !effectManager.copyVertexShader)
-		return;
-
-	if (!raymarchVolumetricRaysPS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::cloudShadows.loaded)
-			defines.push_back({ "CLOUD_SHADOWS", nullptr });
-		if (globals::features::terrainShadows.loaded)
-			defines.push_back({ "TERRAIN_SHADOWS", nullptr });
-
-		raymarchVolumetricRaysPS = static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\RaymarchVolumetricRaysPS.hlsl", defines, "ps_5_0"));
-		if (!raymarchVolumetricRaysPS)
-			return;
-	}
-
-	if (!applyVolumetricRaysPS) {
-		applyVolumetricRaysPS = static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\ApplyVolumetricRaysPS.hlsl", {}, "ps_5_0"));
-		if (!applyVolumetricRaysPS)
-			return;
-	}
-
-	if (!blurHCS) {
-		blurHCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\BlurVolumetricRaysCS.hlsl", { { "HORIZONTAL", nullptr } }, "cs_5_0"));
-		if (!blurHCS)
-			return;
-	}
-
-	if (!blurVCS) {
-		blurVCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\BlurVolumetricRaysCS.hlsl", {}, "cs_5_0"));
-		if (!blurVCS)
-			return;
-	}
-
-	if (!EnsureScatteringBlendState())
-		return;
-
-	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-
-	D3D11_TEXTURE2D_DESC mainTexDesc{};
-	REX::W32::AsReal(main.texture)->GetDesc(&mainTexDesc);
-	float2 resolution = { static_cast<float>(mainTexDesc.Width), static_cast<float>(mainTexDesc.Height) };
-	resolution = Util::ConvertToDynamic(resolution);
-	uint32_t dynWidth = static_cast<uint32_t>(resolution.x);
-	uint32_t dynHeight = static_cast<uint32_t>(resolution.y);
-
-	// Raymarch + blurs run at half resolution; the apply pass upsamples bilaterally.
-	const uint32_t halfTexWidth = (mainTexDesc.Width + 1) / 2;
-	const uint32_t halfTexHeight = (mainTexDesc.Height + 1) / 2;
-	const uint32_t halfDynWidth = (dynWidth + 1) / 2;
-	const uint32_t halfDynHeight = (dynHeight + 1) / 2;
-
-	if (!vlTexA || vlTexA->desc.Width != halfTexWidth || vlTexA->desc.Height != halfTexHeight) {
-		vlTexA = CreateScreenTexture(halfTexWidth, halfTexHeight, DXGI_FORMAT_R16_FLOAT, true, true, "Effects11::VLTexA");
-		vlTexB = CreateScreenTexture(halfTexWidth, halfTexHeight, DXGI_FORMAT_R16_FLOAT, false, true, "Effects11::VLTexB");
-		vlDepthHalf = CreateScreenTexture(halfTexWidth, halfTexHeight, DXGI_FORMAT_R32_FLOAT, true, false, "Effects11::VLDepthHalf");
-	}
-
-	// Shared by the raymarch, the blurs and the apply pass: half-res dimensions.
-	struct VLData
-	{
-		int32_t screenX, screenY, screenXMin1, screenYMin1;
-	};
-	static_assert(sizeof(VLData) == 16);
-
-	if (!vlBlurCB)
-		vlBlurCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<VLData>(), "Effects11::VLBlurCB");
-
-	VLData vlData = {
-		static_cast<int32_t>(halfDynWidth), static_cast<int32_t>(halfDynHeight),
-		static_cast<int32_t>(halfDynWidth) - 1, static_cast<int32_t>(halfDynHeight) - 1
-	};
-	vlBlurCB->Update(vlData);
-	ID3D11Buffer* vlDataCB = vlBlurCB->CB();
-
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
-	stateBackup.Save(context);
-
-	ID3D11SamplerState* sampler = Deferred::GetSingleton()->linearSampler;
-	D3D11_VIEWPORT viewport{ 0, 0, resolution.x, resolution.y, 0, 1 };
-	D3D11_VIEWPORT halfViewport{ 0, 0, static_cast<float>(halfDynWidth), static_cast<float>(halfDynHeight), 0, 1 };
-
-	auto* profiler = globals::profiler;
-
-	BindFullscreenQuad(context, effectManager);
-
-	// Pass 1: Raymarch shadow + depth → half-res textures (MRT)
-	{
-		profiler->BeginPass("Effects11::VolumetricRays Pass 0");
-
-		ID3D11RenderTargetView* rtvs[2] = { vlTexA->rtv.get(), vlDepthHalf->rtv.get() };
-		context->OMSetRenderTargets(2, rtvs, nullptr);
-		context->RSSetViewports(1, &halfViewport);
-
-		context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-		context->PSSetShader(raymarchVolumetricRaysPS, nullptr, 0);
-		context->PSSetSamplers(0, 1, &sampler);
-		context->PSSetConstantBuffers(1, 1, &vlDataCB);
-
-		context->Draw(4, 0);
-
-		ID3D11RenderTargetView* nullRTVs[2] = { nullptr, nullptr };
-		context->OMSetRenderTargets(2, nullRTVs, nullptr);
-
-		profiler->EndPass();
-	}
-
-	// Blur setup
-	static constexpr uint32_t tgDim = 256;
-	static constexpr uint32_t blurWindow = 12;
-	static constexpr uint32_t effectiveGroupSize = tgDim - blurWindow * 2;
-
-	auto blurPass = [&](ID3D11ComputeShader* shader, Texture2D* source, Texture2D* destination, uint32_t groupsX, uint32_t groupsY, const char* name) {
-		profiler->BeginPass(name);
-		context->CSSetShader(shader, nullptr, 0);
-
-		ID3D11ShaderResourceView* csSRVs[2] = { source->srv.get(), vlDepthHalf->srv.get() };
-		context->CSSetShaderResources(0, 2, csSRVs);
-
-		ID3D11UnorderedAccessView* csUAVs[1] = { destination->uav.get() };
-		context->CSSetUnorderedAccessViews(0, 1, csUAVs, nullptr);
-
-		ID3D11Buffer* csCBs[2] = { nullptr, vlDataCB };
-		context->CSSetConstantBuffers(0, 2, csCBs);
-
-		context->Dispatch(groupsX, groupsY, 1);
-
-		ID3D11ShaderResourceView* nullSRVs[2] = { nullptr, nullptr };
-		context->CSSetShaderResources(0, 2, nullSRVs);
-		ID3D11UnorderedAccessView* nullUAVs[1] = { nullptr };
-		context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
-		profiler->EndPass();
-	};
-
-	const uint32_t blurGroupsX = (halfDynWidth + effectiveGroupSize - 1) / effectiveGroupSize;
-	const uint32_t blurGroupsY = (halfDynHeight + effectiveGroupSize - 1) / effectiveGroupSize;
-
-	blurPass(blurHCS, vlTexA.get(), vlTexB.get(), blurGroupsX, halfDynHeight, "Effects11::VolumetricRays Pass 1");
-	blurPass(blurVCS, vlTexB.get(), vlTexA.get(), halfDynWidth, blurGroupsY, "Effects11::VolumetricRays Pass 2");
-	context->CSSetShader(nullptr, nullptr, 0);
-
-	// Pass 4: Apply blurred shadow with color → main RT (additive)
-	{
-		profiler->BeginPass("Effects11::VolumetricRays Pass 3");
-		ID3D11RenderTargetView* rtv = REX::W32::AsReal(main.RTV);
-		context->OMSetRenderTargets(1, &rtv, nullptr);
-		context->RSSetViewports(1, &viewport);
-
-		context->OMSetBlendState(scatteringBlendState.get(), nullptr, 0xFFFFFFFF);
-		context->PSSetShader(applyVolumetricRaysPS, nullptr, 0);
-
-		ID3D11ShaderResourceView* srvs[2] = { vlTexA->srv.get(), vlDepthHalf->srv.get() };
-		context->PSSetShaderResources(0, 2, srvs);
-		context->PSSetSamplers(0, 1, &sampler);
-
-		// Half-res dimensions for the bilateral upsample.
-		context->PSSetConstantBuffers(1, 1, &vlDataCB);
-
-		context->Draw(4, 0);
-		profiler->EndPass();
-	}
-
-	stateBackup.Restore(context);
-	stateBackup.Release();
-}
-
-bool Effects11::EnsureScatteringBlendState()
-{
-	if (scatteringBlendState)
-		return true;
-
-	D3D11_BLEND_DESC blendDesc{};
-	blendDesc.RenderTarget[0].BlendEnable = TRUE;
-	blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
-	blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_SRC_ALPHA;
-	blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-	blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
-	blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
-	blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-	if (FAILED(globals::d3d::device->CreateBlendState(&blendDesc, scatteringBlendState.put())))
-		return false;
-	Util::SetResourceName(scatteringBlendState.get(), "Effects11::ScatteringBlendState");
-	return true;
-}
-
-bool Effects11::EnsureSunRaysResources(uint32_t a_width, uint32_t a_height)
-{
-	auto compile = [](ID3D11PixelShader*& a_shader, const char* a_mode, bool a_cloudShadows) {
-		if (a_shader)
-			return true;
-		std::vector<std::pair<const char*, const char*>> defines = { { a_mode, nullptr } };
-		if (a_cloudShadows)
-			defines.push_back({ "CLOUD_SHADOWS", nullptr });
-		a_shader = static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\SunRaysPS.hlsl", defines, "ps_5_0"));
-		return a_shader != nullptr;
-	};
-	if (!compile(sunRaysMaskPS, "MASK", globals::features::cloudShadows.loaded) ||
-		!compile(sunRaysBlurPS, "BLUR", false) ||
-		!compile(sunRaysCompositePS, "COMPOSITE", false))
-		return false;
-
-	if (!EnsureScatteringBlendState())
-		return false;
-
-	if (!sunRaysTexA || sunRaysTexA->desc.Width != a_width || sunRaysTexA->desc.Height != a_height) {
-		sunRaysTexA = CreateScreenTexture(a_width, a_height, DXGI_FORMAT_R16_FLOAT, true, false, "Effects11::SunRaysTexA");
-		sunRaysTexB = CreateScreenTexture(a_width, a_height, DXGI_FORMAT_R16_FLOAT, true, false, "Effects11::SunRaysTexB");
-	}
-
-	if (!sunRaysCB)
-		sunRaysCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SunRaysData>(), "Effects11::SunRaysCB");
-
-	return true;
+	ORGSunRays::Get().VolumetricRays();
 }
 
 void Effects11::DrawSunRays()
@@ -1376,33 +1194,30 @@ void Effects11::DrawSunRays()
 	if (!enableEffect || Util::IsInterior())
 		return;
 
-	auto sky = globals::game::sky;
-	if (!sky || sky->flags.any(RE::Sky::Flags::kHideSky))
+	const auto& frame = FrameBlock();
+	if (!frame.hasSky || frame.skyHidden)
 		return;
 
 	if (globals::state->IsFullScreenMenuOpen() || globals::state->isMapMenuOpen)
 		return;
 
-	auto& settingManager = SettingManager::GetSingleton();
-	const bool sunRays = settingManager.GetValue<bool>("EnableSunRays", "EFFECT");
-	const bool moonRays = settingManager.GetValue<bool>("EnableMoonRays", "EFFECT");
+	// The adopted revision's toggles decide, so the rays switch with the revision that registers their passes.
+	const std::uint32_t adoptedToggles = raysToggles.Adopted();
+	const bool sunRays = (adoptedToggles & kSunRaysBit) != 0;
+	const bool moonRays = (adoptedToggles & kMoonRaysBit) != 0;
 	if (!sunRays && !moonRays)
-		return;
-
-	auto& effectManager = EffectManager::GetSingleton();
-	if (!effectManager.IsInitialized() || !effectManager.copyVertexShader)
 		return;
 
 	const PerFrame perFrame = GetCommonBufferData();
 	SunRaysLight light;
-	if (!SelectSunRaysLight(sky, perFrame, sunRays, moonRays, light))
+	if (!SelectSunRaysLight(frame, perFrame, sunRays, moonRays, light))
 		return;
 
 	const float lightPeak = std::max({ light.color.x, light.color.y, light.color.z });
 	if (lightPeak <= 1e-4f || light.billboardTan <= 0.0f)
 		return;
 
-	const auto viewProj = globals::game::frameBufferCached.GetCameraViewProj().Transpose();
+	const auto viewProj = Snapshot::FrameCamera::Post().GetCameraViewProj().Transpose();
 	const auto clip = DirectX::SimpleMath::Vector4::Transform(DirectX::SimpleMath::Vector4(light.direction.x, light.direction.y, light.direction.z, 0.0f), viewProj);
 	if (clip.w <= 1e-6f)
 		return;
@@ -1411,19 +1226,7 @@ void Effects11::DrawSunRays()
 	if (std::max(std::abs(lightNdc.x), std::abs(lightNdc.y)) * 0.4f >= 0.99999f)
 		return;
 
-	auto context = globals::d3d::context;
-	auto& main = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-
-	D3D11_TEXTURE2D_DESC mainTexDesc{};
-	REX::W32::AsReal(main.texture)->GetDesc(&mainTexDesc);
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(mainTexDesc.Width), static_cast<float>(mainTexDesc.Height) });
-	const uint32_t halfTexWidth = (mainTexDesc.Width + 1) / 2;
-	const uint32_t halfTexHeight = (mainTexDesc.Height + 1) / 2;
-	const uint32_t halfDynWidth = (static_cast<uint32_t>(resolution.x) + 1) / 2;
-	const uint32_t halfDynHeight = (static_cast<uint32_t>(resolution.y) + 1) / 2;
-
-	if (!EnsureSunRaysResources(halfTexWidth, halfTexHeight))
-		return;
+	auto& settingManager = SettingManager::GetSingleton();
 
 	// Step counts are indexed by [RAYS] Quality + 2, blur factors by Type, or MoonType for moon rays
 	static constexpr uint32_t blurSteps[3][5] = { { 7, 6, 5, 4, 4 }, { 7, 6, 6, 5, 4 }, { 7, 7, 6, 5, 4 } };
@@ -1433,67 +1236,37 @@ void Effects11::DrawSunRays()
 	const int qualityIndex = std::clamp(static_cast<int>(std::lround(settingManager.GetValue<float>("Quality", "RAYS"))) + 2, 0, 4);
 	const int type = std::clamp(static_cast<int>(std::lround(settingManager.GetValue<float>(light.isSun ? "Type" : "MoonType", "RAYS"))), 0, 4);
 
+	// Each pass's constants, in order: the mask, three blurs and the composite. ORGSunRays fills in the areas it draws.
+	std::array<SunRaysData, ORGSunRays::kSunRaysPasses> passes{};
 	SunRaysData data{};
-	data.lightUV = { lightNdc.x * 0.5f + 0.5f, 0.5f - lightNdc.y * 0.5f };
-	data.uvScale = { static_cast<float>(halfDynWidth) / halfTexWidth, static_cast<float>(halfDynHeight) / halfTexHeight };
-	data.uvMax = { (halfDynWidth - 0.5f) / halfTexWidth, (halfDynHeight - 0.5f) / halfTexHeight };
-	data.lightDirection = { light.direction.x, light.direction.y, light.direction.z };
+	data.lightUV = float2{ lightNdc.x * 0.5f + 0.5f, 0.5f - lightNdc.y * 0.5f };
+	data.lightDirection = float3{ light.direction.x, light.direction.y, light.direction.z };
 	data.lightBillboardTan = light.billboardTan;
 	data.raysColor = GetSunRaysColor(light, lightPeak, perFrame.VolumetricRaysSkyColor);
 	if (data.raysColor.x == 0.0f && data.raysColor.y == 0.0f && data.raysColor.z == 0.0f)
 		return;
 	data.maskBrightness = lightPeak;
 	data.maskExponent = light.maskExponent;
-	data.invScreenWidth = 1.0f / std::max(resolution.x, 1.0f);
-
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
-	stateBackup.Save(context);
-
-	ID3D11SamplerState* sampler = Deferred::GetSingleton()->linearSampler;
-	const D3D11_VIEWPORT viewport{ 0, 0, resolution.x, resolution.y, 0, 1 };
-	const D3D11_VIEWPORT halfViewport{ 0, 0, static_cast<float>(halfDynWidth), static_cast<float>(halfDynHeight), 0, 1 };
-
-	BindFullscreenQuad(context, effectManager);
-	context->PSSetSamplers(0, 1, &sampler);
-
-	auto* profiler = globals::profiler;
-	auto drawPass = [&](ID3D11PixelShader* a_shader, ID3D11RenderTargetView* a_rtv, ID3D11ShaderResourceView* a_srv, const D3D11_VIEWPORT& a_viewport, ID3D11BlendState* a_blendState, const char* a_name) {
-		profiler->BeginPass(a_name);
-		sunRaysCB->Update(data);
-		ID3D11Buffer* cb = sunRaysCB->CB();
-		context->PSSetConstantBuffers(1, 1, &cb);
-		ID3D11ShaderResourceView* nullSRV = nullptr;
-		context->PSSetShaderResources(0, 1, &nullSRV);
-		context->OMSetRenderTargets(1, &a_rtv, nullptr);
-		context->RSSetViewports(1, &a_viewport);
-		context->OMSetBlendState(a_blendState, nullptr, 0xFFFFFFFF);
-		context->PSSetShader(a_shader, nullptr, 0);
-		context->PSSetShaderResources(0, 1, &a_srv);
-		context->Draw(4, 0);
-		profiler->EndPass();
-	};
-
-	drawPass(sunRaysMaskPS, sunRaysTexA->rtv.get(), nullptr, halfViewport, nullptr, "Effects11::SunRays Mask");
+	passes[0] = data;
 
 	data.blurFactor = shortBlur[type];
 	data.stepCount = blurSteps[0][qualityIndex];
-	drawPass(sunRaysBlurPS, sunRaysTexB->rtv.get(), sunRaysTexA->srv.get(), halfViewport, nullptr, "Effects11::SunRays Blur 1");
+	passes[1] = data;
 
 	data.blurFactor = longBlur[type];
 	data.stepCount = blurSteps[1][qualityIndex];
 	data.weightedSteps = 1;
 	data.useNoise = 1;
-	drawPass(sunRaysBlurPS, sunRaysTexA->rtv.get(), sunRaysTexB->srv.get(), halfViewport, nullptr, "Effects11::SunRays Blur 2");
+	passes[2] = data;
 
 	data.blurFactor = shortBlur[type];
 	data.stepCount = blurSteps[2][qualityIndex];
 	data.weightedSteps = 0;
-	drawPass(sunRaysBlurPS, sunRaysTexB->rtv.get(), sunRaysTexA->srv.get(), halfViewport, nullptr, "Effects11::SunRays Blur 3");
+	passes[3] = data;
 
 	data.stepCount = compositeSteps[qualityIndex];
 	data.useNoise = qualityIndex == 4;
-	drawPass(sunRaysCompositePS, REX::W32::AsReal(main.RTV), sunRaysTexB->srv.get(), viewport, scatteringBlendState.get(), "Effects11::SunRays Composite");
+	passes[4] = data;
 
-	stateBackup.Restore(context);
-	stateBackup.Release();
+	ORGSunRays::Get().SunRays(passes);
 }

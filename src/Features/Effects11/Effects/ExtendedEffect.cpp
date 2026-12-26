@@ -13,14 +13,6 @@
 #	include "../WeatherManager.h"
 #	include "Globals.h"
 
-namespace
-{
-	bool IsExteriorWeatherIndoors(const std::string& separation)
-	{
-		return separation == "ExteriorWeather" && EffectManager::GetSingleton().commonData.eInteriorFactor > 0.0f;
-	}
-}
-
 void ExtendedEffect::Unload()
 {
 	weatherData.clear();
@@ -29,11 +21,7 @@ void ExtendedEffect::Unload()
 	weatherVarSlots.clear();
 	weatherSlotOfVariable.clear();
 	parsedWeatherData.clear();
-	weatherCacheEffect = nullptr;
-	weatherCacheVariableCount = 0;
 	timeOfDayGroups.clear();
-	timeOfDayCacheEffect = nullptr;
-	timeOfDayCacheVariableCount = 0;
 	Effect::Unload();
 }
 
@@ -92,35 +80,25 @@ bool ExtendedEffect::IsTechniqueEnabled(TechniqueInfo& info)
 
 // Time-of-day interpolation
 
+/** @brief Time period names, in the order of the weight table built in ApplyTimeOfDayInterpolation. */
+static constexpr std::string_view PeriodNames[] = { "Dawn", "Sunrise", "Day", "Sunset", "Dusk", "Night", "Interior" };
+
 int ExtendedEffect::GetPeriodIndex(const std::string& period)
 {
-	static const char* const names[] = { "Dawn", "Sunrise", "Day", "Sunset", "Dusk", "Night", "Interior" };
-	for (int i = 0; i < static_cast<int>(std::size(names)); ++i) {
-		if (period == names[i])
-			return i;
-	}
-	return -1;
-}
-
-void ExtendedEffect::EnsureTimeOfDayGroups()
-{
-	if (timeOfDayCacheEffect != effect.get() || timeOfDayCacheVariableCount != uiVariables.size())
-		RebuildTimeOfDayGroups();
+	const auto it = std::ranges::find(PeriodNames, period);
+	return it != std::end(PeriodNames) ? static_cast<int>(it - std::begin(PeriodNames)) : -1;
 }
 
 void ExtendedEffect::RebuildTimeOfDayGroups()
 {
 	timeOfDayGroups.clear();
-	timeOfDayCacheEffect = effect.get();
-	timeOfDayCacheVariableCount = uiVariables.size();
 
-	// Group index by base variable name; the first variable seen for a base decides the group's
-	// component count and weather separation, matching the previous per-frame behaviour.
+	// The first variable seen for a base decides the group's type and separation
 	std::unordered_map<std::string, size_t> groupOfBase;
 
 	for (size_t i = 0; i < uiVariables.size(); ++i) {
 		auto& uiVar = uiVariables[i];
-		if (uiVar.timePeriod.empty() || !uiVar.effectVariable)
+		if (uiVar.timePeriod.empty() || !uiVar.value)
 			continue;
 		const auto& name = uiVar.name;
 		const auto& period = uiVar.timePeriod;
@@ -130,19 +108,12 @@ void ExtendedEffect::RebuildTimeOfDayGroups()
 		std::string baseName = name.substr(0, name.size() - period.size());
 		auto groupIt = groupOfBase.find(baseName);
 		if (groupIt == groupOfBase.end()) {
-			auto baseVarIt = variables.find(baseName);
-			if (baseVarIt == variables.end())
-				continue;
-			auto* baseVar = baseVarIt->second.get();
-			if (!baseVar || !baseVar->IsValid())
+			const auto baseVar = GetValue(baseName);
+			if (!baseVar)
 				continue;
 
-			TimeOfDayGroup group;
-			group.baseVariable = baseVar;
-			group.components = (uiVar.type == UIVariableType::Float) ? 1 : (uiVar.type == UIVariableType::Float2) ? 2 : (uiVar.type == UIVariableType::Float3) ? 3 : 4;
-			group.exteriorWeather = uiVar.separation == "ExteriorWeather";
 			groupIt = groupOfBase.emplace(std::move(baseName), timeOfDayGroups.size()).first;
-			timeOfDayGroups.push_back(std::move(group));
+			timeOfDayGroups.push_back({ baseVar, GetComponentCount(uiVar.type), uiVar.separation == "ExteriorWeather", {} });
 		}
 		timeOfDayGroups[groupIt->second].entries.push_back({ i, GetPeriodIndex(period) });
 	}
@@ -150,7 +121,6 @@ void ExtendedEffect::RebuildTimeOfDayGroups()
 
 void ExtendedEffect::ApplyTimeOfDayInterpolation()
 {
-	EnsureTimeOfDayGroups();
 	if (timeOfDayGroups.empty())
 		return;
 
@@ -164,6 +134,8 @@ void ExtendedEffect::ApplyTimeOfDayInterpolation()
 		cd.timeOfDay2[static_cast<int>(TimeOfDay2Index::Night)],
 		cd.eInteriorFactor
 	};
+	static_assert(std::extent_v<decltype(periodWeights)> == std::size(PeriodNames));
+	auto weightOf = [&](const TimeOfDayEntry& entry) { return entry.period >= 0 ? periodWeights[entry.period] : 0.0f; };
 	const bool interior = cd.eInteriorFactor > 0.0f;
 
 	for (const auto& group : timeOfDayGroups) {
@@ -171,27 +143,25 @@ void ExtendedEffect::ApplyTimeOfDayInterpolation()
 			continue;
 
 		float totalWeight = 0.0f;
-		for (const auto& e : group.entries)
-			totalWeight += e.period >= 0 ? periodWeights[e.period] : 0.0f;
+		for (const auto& entry : group.entries)
+			totalWeight += weightOf(entry);
 		if (totalWeight <= 0.0f)
 			continue;
 
-		if (group.components == 1) {
-			float result = 0.0f;
-			for (const auto& e : group.entries) {
-				const float w = e.period >= 0 ? periodWeights[e.period] : 0.0f;
-				result += uiVariables[e.index].floatValue * (w / totalWeight);
-			}
-			group.baseVariable->AsScalar()->SetFloat(result);
-		} else {
-			float result[4] = {};
-			for (const auto& e : group.entries) {
-				const float w = (e.period >= 0 ? periodWeights[e.period] : 0.0f) / totalWeight;
+		float result[4] = {};
+		for (const auto& entry : group.entries) {
+			const float weight = weightOf(entry) / totalWeight;
+			const auto& uiVar = uiVariables[entry.index];
+			if (group.components == 1)
+				result[0] += uiVar.floatValue * weight;
+			else
 				for (int c = 0; c < group.components; ++c)
-					result[c] += uiVariables[e.index].vectorValue[c] * w;
-			}
-			group.baseVariable->AsVector()->SetFloatVector(result);
+					result[c] += uiVar.vectorValue[c] * weight;
 		}
+		if (group.components == 1)
+			group.baseVariable.SetFloat(result[0]);
+		else
+			group.baseVariable.SetFloatVector(result);
 	}
 }
 
@@ -225,23 +195,18 @@ void ExtendedEffect::LoadWeatherData()
 		for (const auto& uiVar : uiVariables) {
 			if (uiVar.isLabel)
 				continue;
-			if (!uiVar.effectVariable && !uiVar.isDefine)
+			if (!uiVar.value && !uiVar.isDefine)
 				continue;
-			if (uiVar.separation.empty() || uiVar.separation == "None")
+			if (!IsWeatherSeparated(uiVar))
 				continue;
 
 			std::string iniKey = GetVariableIniKey(uiVar);
 			if (iniKey.empty())
 				continue;
 
-			const auto& alias = uiVar.hasRootAlias ? uiVar.displayName : uiVar.legacyKey;
 			auto readValue = [&](const std::string& suffix) {
 				const auto key = iniKey + suffix;
-				const auto* value = file.Find(section, key);
-				// Only a missing key falls back to the alias. An empty override blocks it.
-				if (!value && !alias.empty())
-					value = file.Find(section, alias + suffix);
-				if (value && !value->empty())
+				if (const auto* value = file.Find(section, key); value && !value->empty())
 					values[key] = *value;
 			};
 			if (IsPerComponentVector(uiVar)) {
@@ -262,12 +227,7 @@ void ExtendedEffect::LoadWeatherData()
 		logger::info("[ExtendedEffect] Loaded weather data for '{}' ({} weathers)", GetName(), weatherData.size());
 
 	RebuildWeatherCaches();
-}
-
-void ExtendedEffect::EnsureWeatherCaches()
-{
-	if (weatherCacheEffect != effect.get() || weatherCacheVariableCount != uiVariables.size())
-		RebuildWeatherCaches();
+	RebuildTimeOfDayGroups();
 }
 
 void ExtendedEffect::RebuildWeatherCaches()
@@ -275,41 +235,24 @@ void ExtendedEffect::RebuildWeatherCaches()
 	weatherVarSlots.clear();
 	weatherSlotOfVariable.assign(uiVariables.size(), -1);
 	parsedWeatherData.clear();
-	weatherCacheEffect = effect.get();
-	weatherCacheVariableCount = uiVariables.size();
 
 	for (size_t i = 0; i < uiVariables.size(); ++i) {
 		const auto& uiVar = uiVariables[i];
 		if (uiVar.isLabel || uiVar.isPatched)
 			continue;
-		if (!uiVar.effectVariable && !uiVar.isDefine)
+		if (!uiVar.value && !uiVar.isDefine)
 			continue;
 		if (!IsWeatherSeparated(uiVar))
 			continue;
-
-		WeatherVarSlot slot;
-		slot.iniKey = GetVariableIniKey(uiVar);
-		if (slot.iniKey.empty())
+		if (uiVar.type != UIVariableType::Float && uiVar.type != UIVariableType::Float2 && uiVar.type != UIVariableType::Float3 && uiVar.type != UIVariableType::Float4)
 			continue;
 
-		switch (uiVar.type) {
-		case UIVariableType::Float:
-			slot.components = 1;
-			break;
-		case UIVariableType::Float2:
-		case UIVariableType::Float3:
-		case UIVariableType::Float4:
-			slot.components = (uiVar.type == UIVariableType::Float2) ? 2 : (uiVar.type == UIVariableType::Float3) ? 3 : 4;
-			slot.perComponent = IsPerComponentVector(uiVar);
-			break;
-		default:
+		std::string iniKey = GetVariableIniKey(uiVar);
+		if (iniKey.empty())
 			continue;
-		}
 
-		slot.index = i;
-		slot.exteriorWeather = uiVar.separation == "ExteriorWeather";
 		weatherSlotOfVariable[i] = static_cast<int>(weatherVarSlots.size());
-		weatherVarSlots.push_back(std::move(slot));
+		weatherVarSlots.push_back({ i, std::move(iniKey), GetComponentCount(uiVar.type), IsPerComponentVector(uiVar), uiVar.separation == "ExteriorWeather" });
 	}
 
 	for (const auto& [weatherID, values] : weatherData) {
@@ -320,33 +263,22 @@ void ExtendedEffect::RebuildWeatherCaches()
 	}
 }
 
-void ExtendedEffect::ParseWeatherValue(const WeatherValues& values, const WeatherVarSlot& slot, ParsedWeatherValue& out) const
+void ExtendedEffect::ParseWeatherValue(const WeatherValues& values, const WeatherVarSlot& slot, ParsedWeatherValue& out)
 {
 	out = {};
 
-	// A value that fails to parse falls back to the variable's base value, exactly as an absent
-	// key does, so it is simply left undefined here.
-	auto tryParse = [](const std::string& text, float& result) -> bool {
+	auto parseComponent = [&](const std::string& text, int component) {
 		try {
-			result = std::stof(text);
-			return true;
+			out.values[component] = std::stof(text);
+			out.definedMask |= static_cast<uint8_t>(1u << component);
 		} catch (...) {
-			return false;
 		}
 	};
 
-	if (slot.components == 1) {
-		auto it = values.find(slot.iniKey);
-		if (it != values.end() && tryParse(it->second, out.values[0]))
-			out.definedMask = 1;
-		return;
-	}
-
 	if (slot.perComponent) {
 		for (int c = 0; c < slot.components; ++c) {
-			auto it = values.find(slot.iniKey + kComponentSuffixes[c]);
-			if (it != values.end() && tryParse(it->second, out.values[c]))
-				out.definedMask = static_cast<uint8_t>(out.definedMask | (1u << c));
+			if (auto it = values.find(slot.iniKey + kComponentSuffixes[c]); it != values.end())
+				parseComponent(it->second, c);
 		}
 		return;
 	}
@@ -356,17 +288,16 @@ void ExtendedEffect::ParseWeatherValue(const WeatherValues& values, const Weathe
 		return;
 	std::stringstream ss(it->second);
 	std::string item;
-	for (int c = 0; c < slot.components && std::getline(ss, item, ','); ++c) {
-		if (tryParse(item, out.values[c]))
-			out.definedMask = static_cast<uint8_t>(out.definedMask | (1u << c));
-	}
+	for (int c = 0; c < slot.components && std::getline(ss, item, ','); ++c)
+		parseComponent(item, c);
 }
 
 WeatherManager::WeatherEntry* ExtendedEffect::WeatherEntryForEdit(size_t index, uint32_t weatherID) const
 {
 	const auto& uiVar = uiVariables[index];
 	// Must match ApplyWeatherBlending: with weather overrides off, edits belong to the base value
-	const bool usesWeather = IsWeatherSeparated(uiVar) && IsMultipleWeathersEnabled() && !IsExteriorWeatherIndoors(uiVar.separation);
+	const bool exteriorWeatherIndoors = uiVar.separation == "ExteriorWeather" && EffectManager::GetSingleton().GetCommonData().eInteriorFactor > 0.0f;
+	const bool usesWeather = IsWeatherSeparated(uiVar) && IsMultipleWeathersEnabled() && !exteriorWeatherIndoors;
 	return usesWeather ? WeatherManager::GetSingleton().FindWeatherEntry(weatherID) : nullptr;
 }
 
@@ -393,10 +324,6 @@ void ExtendedEffect::SetWeatherValue(std::span<const uint32_t> weatherIDs, const
 
 void ExtendedEffect::ApplyWeatherBlending(float blendFactor, uint32_t currentWeatherID, uint32_t lastWeatherID)
 {
-	EnsureWeatherCaches();
-	if (weatherVarSlots.empty())
-		return;
-
 	const std::vector<ParsedWeatherValue>* currentValues = nullptr;
 	const std::vector<ParsedWeatherValue>* lastValues = nullptr;
 	if (!parsedWeatherData.empty() && IsMultipleWeathersEnabled()) {
@@ -405,37 +332,38 @@ void ExtendedEffect::ApplyWeatherBlending(float blendFactor, uint32_t currentWea
 		if (auto it = parsedWeatherData.find(lastWeatherID); it != parsedWeatherData.end())
 			lastValues = &it->second;
 	}
+	assert(!currentValues || currentValues->size() == weatherVarSlots.size());
+	assert(!lastValues || lastValues->size() == weatherVarSlots.size());
 
-	const bool interior = EffectManager::GetSingleton().commonData.eInteriorFactor > 0.0f;
+	// Undefined components fall back to the base value, as an absent or unparsable key did
+	auto pick = [](const std::vector<ParsedWeatherValue>* parsed, size_t slotIndex, int c, float fallback) {
+		return parsed && ((*parsed)[slotIndex].definedMask & (1u << c)) ? (*parsed)[slotIndex].values[c] : fallback;
+	};
+	const bool interior = EffectManager::GetSingleton().GetCommonData().eInteriorFactor > 0.0f;
 
 	for (size_t slotIndex = 0; slotIndex < weatherVarSlots.size(); ++slotIndex) {
 		const auto& slot = weatherVarSlots[slotIndex];
 		auto& uiVar = uiVariables[slot.index];
+		float* blended = slot.components == 1 ? &uiVar.floatValue : uiVar.vectorValue;
+		const float* base = slot.components == 1 ? &uiVar.baseFloatValue : uiVar.baseVectorValue;
 
-		// ExteriorWeather variables keep their base value indoors
+		// Still written indoors, to undo any weather value
 		const bool useWeather = !(interior && slot.exteriorWeather);
-		const ParsedWeatherValue* current = (useWeather && currentValues) ? &(*currentValues)[slotIndex] : nullptr;
-		const ParsedWeatherValue* last = (useWeather && lastValues) ? &(*lastValues)[slotIndex] : nullptr;
+		const auto* slotCurrentValues = useWeather ? currentValues : nullptr;
+		const auto* slotLastValues = useWeather ? lastValues : nullptr;
 
-		auto pick = [](const ParsedWeatherValue* parsed, int c, float fallback) {
-			return (parsed && (parsed->definedMask & (1u << c))) ? parsed->values[c] : fallback;
-		};
-
-		if (slot.components == 1) {
-			const float currentVal = pick(current, 0, uiVar.baseFloatValue);
-			const float lastVal = pick(last, 0, uiVar.baseFloatValue);
-			uiVar.floatValue = lastVal + blendFactor * (currentVal - lastVal);
-			if (uiVar.effectVariable)
-				uiVar.effectVariable->AsScalar()->SetFloat(uiVar.floatValue);
-		} else {
-			for (int c = 0; c < slot.components; ++c) {
-				const float currentVal = pick(current, c, uiVar.baseVectorValue[c]);
-				const float lastVal = pick(last, c, uiVar.baseVectorValue[c]);
-				uiVar.vectorValue[c] = lastVal + blendFactor * (currentVal - lastVal);
-			}
-			if (uiVar.effectVariable)
-				uiVar.effectVariable->AsVector()->SetFloatVector(uiVar.vectorValue);
+		for (int c = 0; c < slot.components; ++c) {
+			const float currentVal = pick(slotCurrentValues, slotIndex, c, base[c]);
+			const float lastVal = pick(slotLastValues, slotIndex, c, base[c]);
+			blended[c] = lastVal + blendFactor * (currentVal - lastVal);
 		}
+
+		if (!uiVar.value)
+			continue;
+		if (slot.components == 1)
+			uiVar.value.SetFloat(uiVar.floatValue);
+		else
+			uiVar.value.SetFloatVector(uiVar.vectorValue);
 	}
 }
 
@@ -460,7 +388,7 @@ void ExtendedEffect::SyncWeatherVarFromUI(size_t index, uint32_t weatherID)
 	if (uiVar.type == UIVariableType::Float) {
 		updates.emplace_back(iniKey, Effects11Util::Ini::FormatFloat(uiVar.floatValue));
 	} else {
-		int comps = (uiVar.type == UIVariableType::Float2) ? 2 : (uiVar.type == UIVariableType::Float3) ? 3 : 4;
+		int comps = GetComponentCount(uiVar.type);
 		if (IsPerComponentVector(uiVar)) {
 			for (int c = 0; c < comps; ++c)
 				updates.emplace_back(iniKey + kComponentSuffixes[c], Effects11Util::Ini::FormatFloat(uiVar.vectorValue[c]));
@@ -469,7 +397,7 @@ void ExtendedEffect::SyncWeatherVarFromUI(size_t index, uint32_t weatherID)
 		}
 	}
 
-	EnsureWeatherCaches();
+	// Empty when the effect failed to load, since LoadWeatherData only runs on compiled effects
 	const int slotIndex = index < weatherSlotOfVariable.size() ? weatherSlotOfVariable[index] : -1;
 
 	for (uint32_t linkedID : WeatherManager::GetSingleton().GetWeatherIDsSharingFile(*entry)) {

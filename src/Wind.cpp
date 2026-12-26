@@ -1,7 +1,10 @@
 #include "Wind.h"
 
+#include "Utils/Zones.h"
 #include "Globals.h"
-#include "State.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/PresentationClock.h"
+#include "Snapshot/Publication.h"
 
 namespace Wind
 {
@@ -13,6 +16,15 @@ namespace Wind
 		Ambient current{};
 		double lastSeconds = 0.0;
 		float cameraGustDelay = 0.0f;
+		std::uint64_t updatedSnapshot = 0;  // the snapshot current was computed for
+		bool tuningChanged = true;
+
+		template <class T>
+		void SetTuning(T& a_held, const T& a_new)
+		{
+			tuningChanged |= !(a_held == a_new);
+			a_held = a_new;
+		}
 
 		// The engine jumps Sky::windAngle on a weather change; consumers get it turned over a few seconds instead.
 		constexpr float kTurnSeconds = 1.5f;
@@ -196,39 +208,64 @@ namespace Wind
 		}
 	}
 
-	float GetStorminess(const RE::TESWeather* a_weather)
+	void Capture(Snapshot::Builder& a_builder)
 	{
-		if (!a_weather)
+		DCLF_ZONE("CS.Wind.Capture");
+		Block block{};
+		if (const auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky)) {
+			const auto weather = [](const RE::TESWeather* a_weather) {
+				Block::Weather data{};
+				if (!a_weather)
+					return data;
+				using Flag = RE::TESWeather::WeatherDataFlag;
+				data.present = true;
+				data.rainy = a_weather->data.flags.any(Flag::kRainy);
+				data.snow = a_weather->data.flags.any(Flag::kSnow);
+				data.cloudy = a_weather->data.flags.any(Flag::kCloudy);
+				data.windSpeed = a_weather->data.windSpeed;
+				return data;
+			};
+			block.windSpeed = std::isfinite(sky->windSpeed) ? std::clamp(sky->windSpeed, 0.0f, 1.0f) : 0.0f;
+			block.windAngle = std::isfinite(sky->windAngle) ? sky->windAngle : 0.0f;
+			block.weatherPct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
+			block.current = weather(sky->currentWeather);
+			block.last = weather(sky->lastWeather);
+		}
+		a_builder.Set(block);
+	}
+
+	float GetStorminess(const Block::Weather& a_weather)
+	{
+		if (!a_weather.present)
 			return 0.0f;
 
 		// Vanilla weather wind barely differs between clear and storm, so the weather type counts too
-		using Flag = RE::TESWeather::WeatherDataFlag;
 		float typeStorminess = 0.0f;
-		if (a_weather->data.flags.any(Flag::kRainy))
+		if (a_weather.rainy)
 			typeStorminess = tuning.rainy;
-		else if (a_weather->data.flags.any(Flag::kSnow))
+		else if (a_weather.snow)
 			typeStorminess = tuning.snow;
-		else if (a_weather->data.flags.any(Flag::kCloudy))
+		else if (a_weather.cloudy)
 			typeStorminess = tuning.cloudy;
 
-		const float wind = static_cast<float>(a_weather->data.windSpeed) / 255.0f;
+		const float wind = static_cast<float>(a_weather.windSpeed) / 255.0f;
 		const float windStorminess = std::clamp((wind - tuning.windCalm) / std::max(tuning.windStorm - tuning.windCalm, 0.01f), 0.0f, 1.0f);
 		return std::clamp(std::max(typeStorminess, windStorminess), 0.0f, 1.0f);
 	}
 
 	void SetStormTuning(const StormTuning& a_tuning)
 	{
-		tuning = a_tuning;
+		SetTuning(tuning, a_tuning);
 	}
 
 	void SetGustTuning(const GustTuning& a_tuning)
 	{
-		gustTuning = a_tuning;
+		SetTuning(gustTuning, a_tuning);
 	}
 
 	void SetShiftTuning(const ShiftTuning& a_tuning)
 	{
-		shiftTuning = a_tuning;
+		SetTuning(shiftTuning, a_tuning);
 	}
 
 	float GetGustPeak(float a_storminess)
@@ -253,27 +290,30 @@ namespace Wind
 
 	void Update()
 	{
+		DCLF_ZONE("CS.Wind.Update");
+		const auto& snapshot = Snapshot::Current();
+		const std::uint64_t id = snapshot ? snapshot->id : 0;
+		// The pause-aware clock: gusts and shifts stop while the game is paused (menus, console, loading). With motion interpolation it
+		// moves on every render, also between two game updates, and grass draws its base wave on the same time. So a render that repeats
+		// a snapshot still updates, or the gusts and flutter would hold and then jump while the wave moves on.
+		const double seconds = snapshot ? Snapshot::PresentationClock::GameTime(*snapshot) : 0.0;
+		if (id == updatedSnapshot && seconds == lastSeconds && !tuningChanged)
+			return;
+		updatedSnapshot = id;
+		tuningChanged = false;
+
 		Ambient next{};
-		if (auto sky = globals::game::sky) {
-			const float angle = std::isfinite(sky->windAngle) ? sky->windAngle : 0.0f;
-			next.baseAngle = angle;
-			next.baseDirection = { std::cos(angle), std::sin(angle) };
-			next.baseSpeed = std::isfinite(sky->windSpeed) ? std::clamp(sky->windSpeed, 0.0f, 1.0f) : 0.0f;
-			const float weatherPct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
-			const auto flagOf = [](const RE::TESWeather* a_weather, RE::TESWeather::WeatherDataFlag a_flag) {
-				return a_weather && a_weather->data.flags.any(a_flag) ? 1.0f : 0.0f;
+		if (const auto* sky = Snapshot::CurrentBlock<Block>()) {
+			next.baseAngle = sky->windAngle;
+			next.baseDirection = float2{ std::cos(sky->windAngle), std::sin(sky->windAngle) };
+			next.baseSpeed = sky->windSpeed;
+			const auto blend = [&](float a_current, float a_last) {
+				return sky->last.present ? a_current * sky->weatherPct + a_last * (1.0f - sky->weatherPct) : a_current;
 			};
-			const auto blend = [&](RE::TESWeather::WeatherDataFlag a_flag) {
-				return sky->lastWeather ? flagOf(sky->currentWeather, a_flag) * weatherPct + flagOf(sky->lastWeather, a_flag) * (1.0f - weatherPct) : flagOf(sky->currentWeather, a_flag);
-			};
-			next.rain = blend(RE::TESWeather::WeatherDataFlag::kRainy);
-			next.snow = blend(RE::TESWeather::WeatherDataFlag::kSnow);
-			next.storminess = sky->lastWeather ?
-			                      GetStorminess(sky->currentWeather) * weatherPct + GetStorminess(sky->lastWeather) * (1.0f - weatherPct) :
-			                      GetStorminess(sky->currentWeather);
+			next.rain = blend(sky->current.rainy ? 1.0f : 0.0f, sky->last.rainy ? 1.0f : 0.0f);
+			next.snow = blend(sky->current.snow ? 1.0f : 0.0f, sky->last.snow ? 1.0f : 0.0f);
+			next.storminess = blend(GetStorminess(sky->current), GetStorminess(sky->last));
 		}
-		// CS's pause-aware clock: gusts and shifts stop while the game is paused (menus, console, loading).
-		const double seconds = globals::state ? static_cast<double>(globals::state->timer) : 0.0;
 		lastSeconds = seconds;
 
 		next.gust = GustAt(seconds, next.storminess);
@@ -283,7 +323,7 @@ namespace Wind
 		next.rawSpeedScale = shift.speedScale;
 		next.turn = shift.turn;
 		const float rawAngle = next.baseAngle + shift.angle;
-		next.rawDirection = { std::cos(rawAngle), std::sin(rawAngle) };
+		next.rawDirection = float2{ std::cos(rawAngle), std::sin(rawAngle) };
 
 		// Grass and trees follow the shift smoothed, so they lean after the snow instead of popping. The step is the
 		// pause-aware time since the last update (0 for a second call in the same frame).
@@ -307,11 +347,16 @@ namespace Wind
 			smoothAngle += std::remainder(next.baseAngle - smoothAngle, 6.2831853f) * (1.0f - std::exp(-static_cast<float>(turnStep) / kTurnSeconds));
 		angleSeconds = seconds;
 		next.baseAngle = smoothAngle;
-		next.baseDirection = { std::cos(smoothAngle), std::sin(smoothAngle) };
+		next.baseDirection = float2{ std::cos(smoothAngle), std::sin(smoothAngle) };
 		next.angle = next.baseAngle + smoothAngleOffset;
-		next.direction = { std::cos(next.angle), std::sin(next.angle) };
+		next.direction = float2{ std::cos(next.angle), std::sin(next.angle) };
 		next.speed = std::clamp(next.baseSpeed * smoothSpeedScale, 0.0f, 1.0f);
 		current = next;
+	}
+
+	double GetSeconds()
+	{
+		return lastSeconds;
 	}
 
 	const Ambient& Get()

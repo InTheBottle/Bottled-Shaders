@@ -57,6 +57,7 @@ private:
 public:
 	std::string GetName() override { return "Snow Cover"; }
 	std::string GetShortName() override { return "SnowCover"; }
+	bool HasRenderGraphPort() const override { return false; }
 	std::string_view GetCategory() const override { return FeatureCategories::kSky; }
 	std::string_view GetShaderDefineName() override { return "SNOW_COVER"; }
 

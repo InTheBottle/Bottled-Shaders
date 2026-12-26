@@ -43,6 +43,7 @@ file_common_defines:
             - TERRAIN_SHADOWS
             - WETNESS_EFFECTS
             - LOD_BLENDING
+            - SSGI
             - CLOUD_SHADOWS
             - WATER_EFFECTS
             - SSS
@@ -55,6 +56,7 @@ file_common_defines:
             - TERRAIN_SHADOWS
             - WETNESS_EFFECTS
             - LOD_BLENDING
+            - SSGI
             - CLOUD_SHADOWS
             - WATER_EFFECTS
             - SSS
@@ -71,6 +73,7 @@ file_common_defines:
             - GRASS_LIGHTING
             - WETNESS_EFFECTS
             - LOD_BLENDING
+            - SSGI
             - CLOUD_SHADOWS
             - GRASS_COLLISION
             - WATER_EFFECTS
@@ -89,6 +92,7 @@ file_common_defines:
             - CLOUD_SHADOWS
             - WATER_EFFECTS
             - SSS
+            - PROCEDURAL_AURORA
         VSHADER:
             - IBL
             - SCREEN_SPACE_SHADOWS
@@ -101,6 +105,7 @@ file_common_defines:
             - CLOUD_SHADOWS
             - WATER_EFFECTS
             - SSS
+            - PROCEDURAL_AURORA
         CSHADER: []
     Particle.hlsl:
         PSHADER:
@@ -172,6 +177,7 @@ file_common_defines:
             - IBL
             - WETNESS_EFFECTS
             - LOD_BLENDING
+            - SSGI
             - EXTENDED_MATERIALS
             - EXTENDED_TRANSLUCENCY
         VSHADER:
@@ -188,6 +194,7 @@ file_common_defines:
             - IBL
             - WETNESS_EFFECTS
             - LOD_BLENDING
+            - SSGI
             - EXTENDED_MATERIALS
             - EXTENDED_TRANSLUCENCY
         CSHADER: []
@@ -2081,6 +2088,7 @@ shaders:
                   - TERRAIN_SHADOWS
                   - WETNESS_EFFECTS
                   - LOD_BLENDING
+                  - SSGI
                   - CLOUD_SHADOWS
                   - WATER_EFFECTS
                   - SSS
@@ -2117,6 +2125,7 @@ shaders:
                   - TERRAIN_SHADOWS
                   - WETNESS_EFFECTS
                   - LOD_BLENDING
+                  - SSGI
                   - CLOUD_SHADOWS
                   - WATER_EFFECTS
                   - SSS
@@ -2147,6 +2156,7 @@ shaders:
                   - GRASS_LIGHTING
                   - WETNESS_EFFECTS
                   - LOD_BLENDING
+                  - SSGI
                   - CLOUD_SHADOWS
                   - GRASS_COLLISION
                   - WATER_EFFECTS
@@ -2176,6 +2186,7 @@ shaders:
                   - CLOUD_SHADOWS
                   - WATER_EFFECTS
                   - SSS
+                  - PROCEDURAL_AURORA
               entries:
                   - entry: Sky:Pixel:8
                     defines:
@@ -2266,6 +2277,7 @@ shaders:
                   - CLOUD_SHADOWS
                   - WATER_EFFECTS
                   - SSS
+                  - PROCEDURAL_AURORA
               entries:
                   - entry: Sky:Vertex:8
                     defines:
@@ -14179,6 +14191,7 @@ shaders:
                   - IBL
                   - WETNESS_EFFECTS
                   - LOD_BLENDING
+                  - SSGI
                   - EXTENDED_MATERIALS
                   - EXTENDED_TRANSLUCENCY
               entries:
@@ -17031,6 +17044,7 @@ shaders:
                   - IBL
                   - WETNESS_EFFECTS
                   - LOD_BLENDING
+                  - SSGI
                   - EXTENDED_MATERIALS
                   - EXTENDED_TRANSLUCENCY
               entries:

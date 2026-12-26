@@ -28,6 +28,7 @@ struct NeuralRendering : Feature
 	virtual inline std::string GetName() override { return "Neural Rendering"; }
 	virtual std::string GetDisplayName() override { return T("feature.neural_rendering.name", "Neural Rendering"); }
 	virtual inline std::string GetShortName() override { return "NeuralRendering"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual inline bool IsCore() const override { return false; }
 	virtual inline std::string_view GetCategory() const override { return FeatureCategories::kDisplay; }
 

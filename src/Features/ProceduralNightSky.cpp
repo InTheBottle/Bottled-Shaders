@@ -1,7 +1,6 @@
 #include "ProceduralNightSky.h"
 
 #include "Deferred.h"
-#include "Features/Effects11/D3D11StateBackup.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
@@ -583,7 +582,7 @@ void ProceduralNightSky::UpdateStarsLayers()
 		}
 	}
 
-	const bool active = settings.enabled && globals::shaderCache->IsEnabled();
+	const bool active = settings.enabled;
 	const bool hideGalaxy = active && (settings.galaxySource == kGalaxyProcedural || settings.galaxyIntensity <= 0.0f);
 	const bool hideConstellations = active && !settings.showConstellations;
 
@@ -624,7 +623,7 @@ void ProceduralNightSky::Reset()
 	if (!aurora)
 		return;
 
-	const bool replaced = globals::shaderCache->IsEnabled() && auroraVS && auroraPS;
+	const bool replaced = auroraVS && auroraPS;
 	const bool weatherHasAurora = HasAurora(sky->currentWeather) || HasAurora(sky->lastWeather);
 	aurora->SetAppCulled(replaced && settings.enabled && settings.auroraIntensity > 0.0f && weatherHasAurora);
 }
@@ -641,7 +640,7 @@ void ProceduralNightSky::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto state = globals::state;
-	if (!state || !state->inWorld || !globals::shaderCache->IsEnabled())
+	if (!state || !state->inWorld)
 		return;
 	if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
 		return;
@@ -683,9 +682,6 @@ void ProceduralNightSky::DrawAurora()
 
 	auto aurora = GetAuroraTexture(graphicsState->screenWidth, graphicsState->screenHeight);
 
-	Effects11Util::D3D11FullStateBackup backup;
-	backup.Save(context);
-
 	auto profiler = globals::profiler;
 	profiler->BeginPass("ProceduralNightSky::Aurora");
 
@@ -711,7 +707,7 @@ void ProceduralNightSky::DrawAurora()
 	context->PSSetShader(evaluateShader, nullptr, 0);
 	context->Draw(3, 0);
 
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const float2 resolution = Util::RenderSize();
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 	context->OMSetRenderTargets(1, REX::W32::AsReal(&mainTarget.RTV), nullptr);
@@ -722,7 +718,6 @@ void ProceduralNightSky::DrawAurora()
 	context->Draw(3, 0);
 
 	profiler->EndPass();
-	backup.Restore(context);
 }
 
 void ProceduralNightSky::DrawSettings()

@@ -26,8 +26,6 @@ namespace SkinSurfaces
 		std::string specular;
 	};
 	Keys TextureKeys(RE::BSShaderProperty* a_property);
-	std::string DiffuseKey(RE::BSShaderProperty* a_property);
-	std::string NormalKey(RE::BSShaderProperty* a_property);
 	/// Whether the shape has a native skin (subsurface) texture, which drives transmission thickness.
 	bool HasThickness(RE::BSShaderProperty* a_property);
 	bool IsRaceMenuOverlay(const RE::BSGeometry* a_geometry, const RE::BSShaderProperty* a_property);

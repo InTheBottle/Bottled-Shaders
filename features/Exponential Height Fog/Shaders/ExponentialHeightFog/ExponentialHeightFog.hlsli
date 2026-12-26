@@ -4,6 +4,7 @@
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/OrgResources.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "ExponentialHeightFog/VolumetricFogCommon.hlsli"
@@ -20,9 +21,8 @@
 #	include "PhysicalSky/Common.hlsli"
 #endif
 
-Texture3D<float4> ExponentialHeightFogIntegratedLightScattering : register(t19);
-Texture3D<float4> ExponentialHeightFogIntegratedLightScatteringFar : register(t22);
-Texture2D<float4> ExponentialHeightFogIBLFogColor : register(t21);
+ORG_HEADER_SRV(Texture3D<float4>, ExponentialHeightFogIntegratedLightScattering, 19)
+ORG_HEADER_SRV(Texture3D<float4>, ExponentialHeightFogIntegratedLightScatteringFar, 22)
 
 namespace ExponentialHeightFog
 {
@@ -211,11 +211,8 @@ namespace ExponentialHeightFog
 			if (!SharedData::InInterior) {
 				fogColor = ColorManagement::SRGBToWorking(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb);
 #if defined(IBL)
-				if (SharedData::iblSettings.EnableIBL) {
-					const float4 iblFogColor = ExponentialHeightFogIBLFogColor.Load(int3(0, 0, 0));
-					if (iblFogColor.w > 0.0f)
-						fogColor = iblFogColor.rgb;
-				}
+				if (SharedData::iblSettings.EnableIBL)
+					fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);
 #endif
 			}
 			float3 originalFogColor = lerp(fogColor, SharedData::exponentialHeightFogSettings.originalFogColorOverride.rgb, SharedData::exponentialHeightFogSettings.originalFogColorOverride.a);

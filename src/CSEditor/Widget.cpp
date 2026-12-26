@@ -1,4 +1,5 @@
 #include "Widget.h"
+#include "Snapshot/EngineReads.h"
 
 #include <format>
 #include <functional>
@@ -14,6 +15,7 @@
 #include "Menu/MenuIcons.h"
 #include "SaveManager.h"
 #include "Util.h"
+#include "Utils/GameThread.h"
 #include "Utils/UI.h"
 #include "Utils/UIAnim.h"
 #include "imgui_internal.h"
@@ -128,7 +130,7 @@ void Widget::Delete()
 
 		// The active preset's file, when it has one, takes over from the deleted user file.
 		Load(false);
-		ApplyChanges();
+		RequestApply();
 
 		EditorWindow::GetSingleton()->OnWidgetJsonAttachmentChanged(this);
 
@@ -338,24 +340,33 @@ bool Widget::BeginWidgetWindow(bool showApply, bool showSaveLoadRevert, bool sho
 	return result;
 }
 
+void Widget::RequestApply()
+{
+	GameThread::Write(GameWrite::kEditorApplyWidget, [this] { ApplyChanges(); });
+}
+
 void Widget::ForceWeatherReinit(RE::TESWeather* weather)
 {
-	auto* sky = globals::game::sky;
-	if (weather && sky && sky->currentWeather == weather) {
-		const bool hadOverride = sky->overrideWeather != nullptr;
-		Util::ForceWeather(sky, weather, true);
-		// An engaged lock owns the override slot; releasing it flickers the sky until the lock reasserts.
-		if (EditorWindow::GetSingleton()->IsWeatherLocked())
-			EditorWindow::MaintainWeatherLock();
-		else if (!hadOverride)
-			sky->ReleaseWeatherOverride();
-	}
+	GameThread::Write(GameWrite::kEditorReinitWeather, [weather] {
+		auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky);
+		if (weather && sky && sky->currentWeather == weather) {
+			const bool hadOverride = sky->overrideWeather != nullptr;
+			Util::ForceWeather(sky, weather, true);
+			// An engaged lock owns the override slot; releasing it flickers the sky until the lock reasserts.
+			if (EditorWindow::GetSingleton()->IsWeatherLocked())
+				EditorWindow::MaintainWeatherLock();
+			else if (!hadOverride)
+				sky->ReleaseWeatherOverride();
+		}
+	});
 }
 
 void Widget::ForceCurrentWeatherReinit()
 {
-	if (auto* sky = globals::game::sky)
-		ForceWeatherReinit(sky->currentWeather);
+	GameThread::Write(GameWrite::kEditorReinitCurrentWeather, [] {
+		if (auto* sky = CS_ENGINE_READ(Sky, Other, globals::game::sky))
+			ForceWeatherReinit(sky->currentWeather);
+	});
 }
 
 namespace
@@ -442,7 +453,7 @@ bool Widget::DrawTitleBarActions(bool showApply, bool showSaveLoadRevert, bool s
 	// Apply
 	if (showApply && (!editorWindow->settings.autoApplyChanges || RequiresManualApply())) {
 		const char* tooltip = T(TKEY("apply_changes"), "Apply changes to the game");
-		auto& action = addText("##TitleApply", T(TKEY("apply"), "Apply"), tooltip, [this]() { ApplyChanges(); });
+		auto& action = addText("##TitleApply", T(TKEY("apply"), "Apply"), tooltip, [this]() { RequestApply(); });
 		auto fill = statusPalette.SuccessColor;
 		fill.w = ThemeManager::Constants::CSE_TITLE_APPLY_FILL_ALPHA;
 		action.fillColor = fill;
@@ -741,7 +752,7 @@ void Widget::DrawWidgetHeader(const char* searchId, bool showApply, bool showSav
 		if (inlineActions && showApply && (!editorWindow->settings.autoApplyChanges || RequiresManualApply())) {
 			ImGui::SameLine();
 			if (Util::SuccessButton(T(TKEY("apply"), "Apply")))
-				ApplyChanges();
+				RequestApply();
 			Util::AddTooltip(T(TKEY("apply_changes"), "Apply changes to the game"));
 		}
 
@@ -805,7 +816,7 @@ void Widget::DrawWidgetHeader(const char* searchId, bool showApply, bool showSav
 			if (inlineActions && showApply && (!editorWindow->settings.autoApplyChanges || RequiresManualApply())) {
 				ImGui::SameLine();
 				if (Util::SuccessButton(T(TKEY("apply"), "Apply")))
-					ApplyChanges();
+					RequestApply();
 				Util::AddTooltip(T(TKEY("apply_changes"), "Apply changes to the game"));
 			}
 
@@ -988,7 +999,7 @@ bool Widget::MatchesSearch(const std::string& settingId) const
 void Widget::AutoApply(bool changed)
 {
 	if (changed && EditorWindow::GetSingleton()->settings.autoApplyChanges && !RequiresManualApply())
-		ApplyChanges();
+		RequestApply();
 }
 
 bool Widget::MatchesAnySearch(std::initializer_list<const char*> settingIds) const

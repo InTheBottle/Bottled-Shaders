@@ -1,11 +1,14 @@
 #pragma once
 
-#include "Buffer.h"
 #include "Effects11/SceneHandoff.h"
+#include "Effects11/SettingManager.h"
+#include "Snapshot/FrameSnapshot.h"
+#include "Utils/Setting.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
-#include <winrt/base.h>
+#include <source_location>
 
 // C4324: the aligned PerFrame cache member pads the struct
 #pragma warning(push)
@@ -14,6 +17,8 @@
 struct Effects11 : Feature
 {
 public:
+	Effects11();
+
 	virtual inline std::string GetName() override { return "Effects11"; }
 	virtual inline std::string GetShortName() override { return "Effects11"; }
 	virtual inline std::string GetDisplayName() override { return "Effects 11"; }
@@ -190,24 +195,7 @@ public:
 	/** @brief Whether Effects 11 drives a feature it can hand to CS. */
 	bool OwnsFeature(E11Handoff::Feature feature) const { return loaded && enableEffect && !IsHandedOff(feature); }
 
-	ID3D11PixelShader* raymarchVolumetricRaysPS = nullptr;
-	ID3D11PixelShader* applyVolumetricRaysPS = nullptr;
-	ID3D11ComputeShader* blurHCS = nullptr;
-	ID3D11ComputeShader* blurVCS = nullptr;
-	winrt::com_ptr<ID3D11BlendState> scatteringBlendState;
-
-	std::unique_ptr<Texture2D> vlTexA;
-	std::unique_ptr<Texture2D> vlTexB;
-	std::unique_ptr<Texture2D> vlDepthHalf;
-	std::unique_ptr<ConstantBuffer> vlBlurCB;
-
-	ID3D11PixelShader* sunRaysMaskPS = nullptr;
-	ID3D11PixelShader* sunRaysBlurPS = nullptr;
-	ID3D11PixelShader* sunRaysCompositePS = nullptr;
-	std::unique_ptr<Texture2D> sunRaysTexA;
-	std::unique_ptr<Texture2D> sunRaysTexB;
-	std::unique_ptr<ConstantBuffer> sunRaysCB;
-
+	/** @brief Sun color after the preset's sun desaturation and filter, normalized to a peak of 1; tints the sky scattering. */
 	float3 scatteringSunColor = { 1.0f, 1.0f, 1.0f };
 	float3 scatteringSunDirection = { 0.0f, 0.0f, 1.0f };
 	float3 ungradedSunlight = { 0.0f, 0.0f, 0.0f };
@@ -219,6 +207,22 @@ public:
 	float gameVolumetricRaysIntensityLast = 1.0f;
 	float gameVolumetricRaysIntensityCurrent = 1.0f;
 
+	/**
+	* @brief What the render graph's declarations follow. Not saved.
+	* The writers below raise them: Effects11's SettingManager and shader cache clears.
+	*/
+	static constexpr std::uint32_t kVolumetricRaysBit = 1u;
+	static constexpr std::uint32_t kSunRaysBit = 2u;
+	static constexpr std::uint32_t kMoonRaysBit = 4u;
+	CS::Setting<std::uint32_t> raysToggles = 0;        // EnableVolumetricRays, EnableSunRays and EnableMoonRays, a bit each
+	CS::Setting<std::uint32_t> shaderCacheClears = 0;  // ClearShaderCache calls: the rays' programs are built again
+
+	/**
+	* @brief Any thread, with SettingManager's lock released. A setting changed, so the rays' toggles may have. Sets raysToggles. The FX
+	* chain needs no call: the ORG FX runtime observes what it is planned from.
+	*/
+	void NoteSettingsWrite();
+
 	PerFrame GetCommonBufferData();
 	void UpdateSkyScattering(PerFrame& a_data);
 
@@ -227,8 +231,79 @@ public:
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 	virtual void Load() override;
+	/** @brief Registers the capture. */
+	virtual void PostPostLoad() override;
+
+	/** @brief What the effects read of the game, captured once per game update. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::Effects11;
+
+		// The sky.
+		bool hasSky = false;
+		std::uint32_t skyMode = 0;  // RE::Sky::Mode
+		bool skyHidden = false;     // kHideSky
+		float weatherPct = 0.0f;
+		float gameHour = 12.0f;
+		std::uint32_t currentWeather = 0;  // local form ids after Location Weather: what UpdateCommonData feeds the effects
+		std::uint32_t previousWeather = 0;
+		float3 horizonColor{ 0, 0, 0 };
+
+		// The sun: present at all, its nodes in place, its disc's visibility and blend, and where it is.
+		bool hasSun = false;
+		bool sunPlaced = false;          // the sun's and the sky's roots exist
+		float sunVisibility = 0.0f;      // Util::GetSunVisibility
+		bool sunBlendValid = false;      // the disc has a sky shader property
+		float4 sunBlend{ 0, 0, 0, 0 };   // its blend colour, alpha in w
+		float3 sunDirection{ 0, 0, 0 };  // Sky Sync's celestial direction
+		float3 sunOffset{ 0, 0, 0 };     // the sun root's offset from the sky root
+
+		// The moon Sky Sync lights from (its Caster value; Zenith for none), its light colour and direction.
+		std::uint32_t moonCaster = 0;
+		float4 moonColor{ 0, 0, 0, 0 };
+		float3 moonDirection{ 0, 0, 0 };
+
+		// The sky bodies' billboard half-angle tangents from the sky root; the sun falls back to the vanilla billboard's.
+		float sunBillboardTan = 425.0f / 400.0f;
+		float masserBillboardTan = 0.0f;
+		float secundaBillboardTan = 0.0f;
+
+		float worldFOV = 0.0f;  // the drawn world FOV in degrees, fovOffset included (Util::GetWorldFOVDegrees)
+		RE::ImageSpaceData imageSpace{};           // the ImageSpace manager's data as it is (no base override)
+		bool multipleLuminanceReferences = false;  // bUseMultipleLuminanceReferences:Display
+		float reinhardWhiteScale = 1.0f;           // fReinhardWhiteScale:Display
+
+		bool operator==(const Block& a_other) const
+		{
+			return hasSky == a_other.hasSky && skyMode == a_other.skyMode && skyHidden == a_other.skyHidden && weatherPct == a_other.weatherPct &&
+			       gameHour == a_other.gameHour && currentWeather == a_other.currentWeather && previousWeather == a_other.previousWeather &&
+			       horizonColor == a_other.horizonColor && hasSun == a_other.hasSun && sunPlaced == a_other.sunPlaced &&
+			       sunVisibility == a_other.sunVisibility && sunBlendValid == a_other.sunBlendValid && sunBlend == a_other.sunBlend &&
+			       sunDirection == a_other.sunDirection && sunOffset == a_other.sunOffset && moonCaster == a_other.moonCaster &&
+			       moonColor == a_other.moonColor && moonDirection == a_other.moonDirection && sunBillboardTan == a_other.sunBillboardTan &&
+			       masserBillboardTan == a_other.masserBillboardTan && secundaBillboardTan == a_other.secundaBillboardTan && worldFOV == a_other.worldFOV &&
+			       std::memcmp(&imageSpace, &a_other.imageSpace, sizeof(imageSpace)) == 0 &&
+			       multipleLuminanceReferences == a_other.multipleLuminanceReferences && reinhardWhiteScale == a_other.reinhardWhiteScale;
+		}
+	};
+
+	/** @brief Fills the block. Game thread. */
+	static void Capture(Snapshot::Builder& a_builder);
+
+	/** @brief The adopted snapshot's block, or a default one (no sky) before the first. */
+	static const Block& FrameBlock(std::source_location a_where = std::source_location::current());
+	/**
+	 * @brief The block for game-side code: the game update's own snapshot (Snapshot::Building) on the game side of a running split,
+	 * else the adopted one (FrameBlock). The sky colour grade runs in the sky's update on the game thread.
+	 */
+	static const Block& GameSideBlock(std::source_location a_where = std::source_location::current());
+	/**
+	 * @brief State::Setup, before the render graph's engine setup and every feature's SetupResources: loads the active preset and
+	 * settles presetActive. CS's common defines read it (EFFECTS11, and Linear Lighting drops ENABLE_LL while a preset is
+	 * active), and programs that resolve their defines at setup keep them until a shader cache clear, so it is settled first.
+	 */
+	void SetupPreset();
 	virtual void SetupResources() override;
-	virtual void PostSetupResources() override;
 	virtual void Reset() override;
 	virtual void ClearShaderCache() override;
 
@@ -242,12 +317,30 @@ public:
 	bool IsPresetEnabled() const;
 	bool IsActive() const { return presetActive; }
 
+	/** @brief Has the graph draw the volumetric rays this frame, when they are on and the sun is up. */
 	void DrawVolumetricRays();
 
-	void DrawBeforeUpscaling();
-
-	/** @brief Draws the ENB [RAYS] screen-space shafts from the sun, or from a moon at night, additively onto the main target. */
+	/** @brief Has the graph draw the ENB [RAYS] screen-space shafts from the sun, or from a moon at night, additively onto the main target. */
 	void DrawSunRays();
+
+	/** @brief Mirrors SunRaysData in SunRaysPS.hlsl: one sun ray pass's constants. */
+	struct SunRaysData
+	{
+		float2 lightUV;
+		float2 uvScale;
+		float2 uvMax;
+		float blurFactor;
+		uint32_t stepCount;
+		float3 lightDirection;
+		float lightBillboardTan;
+		float3 raysColor;
+		float maskBrightness;
+		float maskExponent;
+		uint32_t weightedSteps;
+		uint32_t useNoise;
+		float invScreenWidth;
+	};
+	static_assert(sizeof(SunRaysData) == 80);
 
 	void OnSkyUpdateColors(RE::Sky* a_sky);
 	/** @brief Records the sunlight the game volumetric lighting should use: ungraded, but with the dims applied after grading. Runs after Sky Sync's dim. */
@@ -259,6 +352,22 @@ public:
 	bool GetGameVolumetricRaysIntensityEndpoints(float& a_last, float& a_current) const;
 	void OverrideWeather(RE::Sky* a_sky);
 	void CheckCommonData();
+
+	/**
+	 * @brief For its lifetime, Effects11's settings read on native's game side (the Sky::Update hooks, while the render thread
+	 * renders) blend by the time of day and weather of the snapshot the game side last built, as guest's game side does. The
+	 * render side keeps the factors of the snapshot it renders. Does nothing anywhere else.
+	 */
+	class GameSideFactors
+	{
+	public:
+		GameSideFactors();
+		GameSideFactors(const GameSideFactors&) = delete;
+		GameSideFactors& operator=(const GameSideFactors&) = delete;
+
+	private:
+		std::optional<SettingManager::ScopedFactors> scope;
+	};
 	void OverridePointLightColor(float3& a_color);
 
 	struct DirectionalAmbientColors
@@ -283,13 +392,10 @@ public:
 	bool WantsTonemapOwnership();
 
 	/**
-	 * @brief Runs the ENB effect chain in place of the vanilla tonemap pass.
-	 * @param a_input Render target holding the scene color to tonemap.
-	 * @param a_output Render target receiving the tonemapped result.
-	 * @return True only if the chain wrote the output; false means the caller must fall
-	 *         back to the vanilla pass.
+	 * @brief Whether the ORG FX runtime ran the ENB effect chain in place of the vanilla tonemap pass this frame.
+	 * @return False means the caller must draw the vanilla pass.
 	 */
-	bool RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output);
+	bool RenderTonemap();
 
 	/** @brief True when the effect chain replaced ISHDR for the frame being presented, leaving an SDR scene for HDR Display to expand. */
 	bool ReplacedTonemapperThisFrame() const;
@@ -300,7 +406,6 @@ public:
 	void ClearTonemappedImage() { tonemappedLastImage = false; }
 
 private:
-	bool EnsureScatteringBlendState();
 	/**
 	 * @brief Grades the weather colours in place with the current preset values.
 	 * @return The sun scattering tint (scatteringSunColor unchanged when the effect is off).
@@ -312,12 +417,16 @@ private:
 	void SyncPresetActive(bool a_reloadShaders);
 	bool presetActive = false;
 	bool resourcesReady = false;
-	/** @brief Compiles the sun ray shaders and (re)creates their half-res targets; false if anything failed. */
-	bool EnsureSunRaysResources(uint32_t a_width, uint32_t a_height);
 
 	bool tonemappedLastImage = false;
 	uint tonemapReplacedFrame = UINT32_MAX;  ///< frameCount when the effect chain last wrote the tonemap output
 	std::array<bool, static_cast<size_t>(E11Handoff::Feature::Count)> handedOff{};
+
+	/** @brief The game side's factors (GameSideFactors), for Snapshot::Building()'s id. Game side. */
+	std::uint64_t gameFactorsSnapshot = 0;
+	SettingManager::Factors gameFactors;
+	/** @brief gameFactors for the newest built snapshot, or null off native's game side. */
+	const SettingManager::Factors* GameFactors();
 
 	/** @brief Point light settings, resolved once per frame in CheckCommonData since OverridePointLightColor runs per light. */
 	struct PointLightingParams

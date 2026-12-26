@@ -9,6 +9,9 @@
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 
+#include "Common/DCLFObjects.hlsli"
+#include "Common/NamespacedCBuffer.hlsli"
+
 namespace Skin
 {
 	float CalculateCurvature(float3 N)
@@ -19,18 +22,87 @@ namespace Skin
 	}
 
 #if defined(PSHADER)
-	cbuffer SkinPerGeometry : register(b7)
+#	if defined(DCLF_BINDLESS_DRAW)
+	// Drawcall Limit Fix: b7 is per draw, so the object's shading row names a row of a material table instead
+	// (Integrations/AdvancedSkin/SkinMaterials.cpp, MaterialRow). Row 0 is the disabled profile.
+	struct DCLFSkinMaterialRow
 	{
-		float4 skinPerGeometry;
-		float4 skinMaterialFlags;
-		SharedData::SkinData skinPerGeometryProfile;
-		float4 skinGearParams;
+		float4 MaterialFlags;
+		SharedData::SkinData Profile;
+		uint4 Descriptors;  // t71, t74, t72 and s15, each heap index + 1, 0 for none
+		float4 WetnessOverride;  // x replaces the actor's sweat when w is 1: the editor's preview
+		float4 GearParams;
+		uint SubsurfaceDescriptor;  // t99, as Descriptors
+		uint3 Pad;
 	};
+	StructuredBuffer<DCLFSkinMaterialRow> DCLFSkinMaterials : register(t38);
+
+	// Read where used: a plain draw's object index (DCLF_PULLED) is set by its main, after statics are initialised.
+	DCLFSkinMaterialRow DCLFSkinMaterial()
+	{
+		return DCLFSkinMaterials[DCLFShading[DCLFObjectIndex].SkinMaterial];
+	}
+	float4 DCLFSkinPerGeometry()
+	{
+		const float4 skinOverride = DCLFSkinMaterial().WetnessOverride;
+		return skinOverride.w > 0.5f ? float4(skinOverride.x, 0.0f, 0.0f, 0.0f) : DCLFShading[DCLFObjectIndex].SkinPerGeometry;
+	}
+	float4 DCLFSkinMaterialFlags()
+	{
+		return DCLFSkinMaterial().MaterialFlags;
+	}
+	float4 DCLFSkinGearParams()
+	{
+		return DCLFSkinMaterial().GearParams;
+	}
+	// A zero descriptor stays in the heap: every read is behind a flag or the detail switch, but a load may still be hoisted above it.
+	Texture2D<float4> DCLFSkinTexture(uint a_index)
+	{
+		const uint descriptor = max(DCLFSkinMaterial().Descriptors[a_index], 1u) - 1u;
+		Texture2D<float4> t = ResourceDescriptorHeap[NonUniformResourceIndex(descriptor)];
+		return t;
+	}
+	Texture2D<float4> DCLFSkinSubsurface()
+	{
+		const uint descriptor = max(DCLFSkinMaterial().SubsurfaceDescriptor, 1u) - 1u;
+		Texture2D<float4> t = ResourceDescriptorHeap[NonUniformResourceIndex(descriptor)];
+		return t;
+	}
+	SamplerState DCLFSkinDetailSampler()
+	{
+		const uint descriptor = max(DCLFSkinMaterial().Descriptors.w, 1u) - 1u;
+		SamplerState s = SamplerDescriptorHeap[NonUniformResourceIndex(descriptor)];
+		return s;
+	}
+#		define skinPerGeometry DCLFSkinPerGeometry()
+#		define skinMaterialFlags DCLFSkinMaterialFlags()
+#		define skinGearParams DCLFSkinGearParams()
+	// Lighting.hlsl declares t71 and t74 before including this file, so its uses below become the row's views.
+#		define TexSkinExtraSampler Skin::DCLFSkinTexture(0)
+#		define TexSkinWetnessSampler Skin::DCLFSkinTexture(1)
+#		define TexSkinSkSampler Skin::DCLFSkinSubsurface()
 
 	SharedData::SkinData GetSkinData()
 	{
-		return skinPerGeometryProfile;
+		return DCLFSkinMaterial().Profile;
 	}
+#	else
+	cbuffer SkinPerGeometry : register(b7)
+	{
+		float4 NSCB(Skin, skinPerGeometry);
+		float4 NSCB(Skin, skinMaterialFlags);
+		SharedData::SkinData NSCB(Skin, skinPerGeometryProfile);
+		float4 NSCB(Skin, skinGearParams);
+	};
+	NSCB_ALIAS(Skin, float4, skinPerGeometry)
+	NSCB_ALIAS(Skin, float4, skinMaterialFlags)
+	NSCB_ALIAS(Skin, float4, skinGearParams)
+
+	SharedData::SkinData GetSkinData()
+	{
+		return NSCB(Skin, skinPerGeometryProfile);
+	}
+#	endif
 #else
 	SharedData::SkinData GetSkinData()
 	{
@@ -38,8 +110,13 @@ namespace Skin
 	}
 #endif
 #if defined(CS_SKIN_SHADING)
+#	if defined(PSHADER) && defined(DCLF_BINDLESS_DRAW)
+#		define TexSkinDetailNormal DCLFSkinTexture(2)
+#		define DetailSampler DCLFSkinDetailSampler()
+#	else
 	Texture2D<float4> TexSkinDetailNormal : register(t72);
 	SamplerState DetailSampler : register(s15);
+#	endif
 
 	float3x3 SurfaceBasis(float3 position, float3 normal, float2 uv)
 	{

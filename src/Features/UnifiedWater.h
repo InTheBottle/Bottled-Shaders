@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "OverlayFeature.h"
+#include "Snapshot/FrameSnapshot.h"
 #include "UnifiedWater/Flowmap.h"
 #include "UnifiedWater/WaterCache.h"
 
@@ -27,6 +28,19 @@ struct UnifiedWater : OverlayFeature
 	};
 
 	virtual inline bool HasShaderDefine(RE::BSShader::Type) override { return true; }
+
+	/** @brief The flowmap values a water draw's constants are rewritten from. */
+	struct FlowRewrite
+	{
+		bool active = false;  // the constants are rewritten: an exterior worldspace is active and the flowmap exists
+		int32_t width = 0;
+		int32_t height = 0;
+		int32_t offsetX = 0;
+		int32_t offsetY = 0;
+	};
+
+	/** @brief The rewrite for this frame's water draws, which DCLF's water port applies. */
+	FlowRewrite GetFlowRewrite() const;
 
 	/** @brief Hook that overrides water shader material parameters during water initialization. */
 	struct TESWaterSystem_InitializeWater_SetWaterShaderMaterialParams
@@ -84,13 +98,6 @@ struct UnifiedWater : OverlayFeature
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	/** @brief Hook that sets up per-geometry water shader data during rendering. */
-	struct BSWaterShader_SetupGeometry
-	{
-		static void thunk(RE::BSShader* waterShader, RE::BSRenderPass* pass, uint32_t renderFlags);
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
 	/** @brief Hook that updates displacement mesh position for water surface animation. */
 	struct TESWaterSystem_UpdateDisplacementMeshPosition
 	{
@@ -125,8 +132,20 @@ struct UnifiedWater : OverlayFeature
 	virtual bool IsCore() const override { return true; }
 	virtual bool IsDisabledByDefault() const override { return false; }
 
-	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
+	/** @brief Installs engine hooks for water mesh replacement and worldspace handling, and registers the capture. */
 	virtual void PostPostLoad() override;
+
+	/** @brief What the frame's water draws read of the world. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::UnifiedWater;
+		bool exteriorActive = false;  // IsExteriorWorldspaceActive at the capture
+
+		bool operator==(const Block&) const = default;
+	};
+
+	/** @brief Fills the block and updates the water LOD's cull flag (game-side). Registered in PostPostLoad. Game thread. */
+	static void Capture(Snapshot::Builder& a_builder);
 
 	/** @brief The generated flow map texture, or null when none is loaded. */
 	ID3D11ShaderResourceView* GetFlowmapSRV() const
@@ -167,15 +186,20 @@ private:
 	int32_t* gFlowMapSize = nullptr;
 	float4* gDisplacementCellTexCoordOffset = nullptr;
 	RE::NiPoint2* gDisplacementMeshPos = nullptr;
-	RE::NiPoint2* gDisplacementMeshFlowCellOffset = nullptr;
 
 	std::atomic_bool exteriorWorldspaceActive{ false };
 	std::atomic_bool mapMenuOpen{ false };
+	bool flowmapSettled = false;  // DataLoaded is over: frames may read the flowmap in the slot. Main thread.
 
 	void SetFlowmapTex() const;
 	/** @brief Returns whether DataLoaded published validated water resources for hooks and shaders. */
 	bool IsWaterDataReady() const;
 	bool IsExteriorWorldspaceActive() const;
+	/**
+	 * @brief The adopted snapshot's IsExteriorWorldspaceActive, for the render half's water hooks. The game thread, while the native
+	 * render thread runs, reads the game's own state instead: the adopted snapshot is the render thread's.
+	 */
+	static bool FrameExteriorActive();
 	void UpdateWaterLODCull() const;
 	static bool LoadOrderChanged(uint64_t& hash);
 	static void PersistLoadOrderHash(uint64_t hash);

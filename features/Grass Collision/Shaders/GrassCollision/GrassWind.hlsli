@@ -6,6 +6,13 @@
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
 
+// DCLF's grass cull (GrassCullCS.hlsl) holds these in its draw row: it fills the statics and defines GustSample itself.
+#ifdef GRASS_WIND_FROM_ROW
+static float Gust, Flutter, FlutterPhase, FlutterPrevPhase;
+static float3 FrontParams;
+static float RippleScale, StormWave, StormVariation, GustPrevSeconds;
+float GustSample(uint a_index);
+#else
 // Matches GrassCollision::GrassWindCB.
 cbuffer GrassWindParams : register(b2)
 {
@@ -31,6 +38,12 @@ cbuffer GrassWindParams : register(b2)
 	float GrassWindPad1;
 };
 
+float GustSample(uint a_index)
+{
+	return GustTable[a_index >> 2][a_index & 3];
+}
+#endif
+
 // The vanilla wave with a random length and height: slow sines with unrelated frequencies warp the phase and vary the height along the
 // travel direction. Every sine here repeats every 200 pi of the timer, which the CPU wrap relies on (kStormTimerWrap).
 float StormWindScalar(float2 localXY, float timer, float variation)
@@ -53,7 +66,7 @@ float SampleGustTable(float t)
 	const float tablePos = clamp(t * (63.0 / 16.0), 0.0, 63.0);
 	const uint t0 = (uint)tablePos;
 	const uint t1 = min(t0 + 1, 63u);
-	return lerp(GustTable[t0 >> 2][t0 & 3], GustTable[t1 >> 2][t1 & 3], frac(tablePos));
+	return lerp(GustSample(t0), GustSample(t1), frac(tablePos));
 }
 
 // Takes the vanilla wave (x = now, y = last frame) and returns it with the grass wind applied. localXY is the instance position the wave

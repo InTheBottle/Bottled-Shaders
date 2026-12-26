@@ -11,10 +11,9 @@
 #include <windows.h>
 
 #include "AdvancedSettingsRenderer.h"
-#include "BackgroundBlur.h"
+#include "CaptureControls.h"
 #include "CursorLoader.h"
 #include "FeatureConstraints.h"
-#include "Features/ReverseZ.h"
 #include "Features/ScreenshotFeature.h"
 #include "FontAtlasState.h"
 #include "FontSelector.h"
@@ -24,6 +23,7 @@
 #include "IconsTabler.h"
 #include "Menu.h"
 #include "MenuIcons.h"
+#include "RenderGraph/Async/Lanes.h"
 #include "ShaderCache.h"
 #include "ShaderCacheStatusWidget.h"
 #include "State.h"
@@ -42,18 +42,20 @@ namespace
 	// Setting labels the Settings page search matches, per section; keep in step with the widgets below
 	constexpr SettingsSearchEntry kSearchIndex[] = {
 		// Shaders & Cache
-		{ Ids::kShadersCache, "menu.settings.use_custom_shaders", "Use Custom Shaders" },
 		{ Ids::kShadersCache, "menu.settings.enable_disk_cache", "Enable Disk Cache" },
 		{ Ids::kShadersCache, "menu.settings.show_background_compile_overlay", "Show Background Compile Overlay" },
 		{ Ids::kShadersCache, "menu.settings.enable_async", "Enable Async" },
 		{ Ids::kShadersCache, "menu.settings.skip_clear_cache_dialogue", "Skip Clear Cache Dialogue" },
+		// Diagnostic capture
+		{ Ids::kCapture, "menu.capture.button", "Create diagnostic capture" },
+		{ Ids::kCapture, "menu.capture.amd.label", "AMD GPU capture" },
 		// Keybindings
 		{ Ids::kKeybindings, "menu.settings.toggle_key", "Toggle Key:" },
 		{ Ids::kKeybindings, "menu.settings.cs_editor_toggle_key", "CS Editor Toggle Key:" },
 		{ Ids::kKeybindings, "menu.settings.effects11_editor_key", "Effects 11 Editor Key:" },
 		{ Ids::kKeybindings, "menu.settings.overlay_toggle_key", "Overlay Toggle Key:" },
 		{ Ids::kKeybindings, "menu.settings.screenshot_key", "Screenshot Key:" },
-		{ Ids::kKeybindings, "menu.settings.effect_toggle_key", "Effect Toggle Key:" },
+		{ Ids::kKeybindings, "menu.settings.capture_key", "Diagnostic Capture Key:" },
 		{ Ids::kKeybindings, "menu.settings.effects11_toggle_key", "Effects 11 Toggle Key:" },
 		{ Ids::kKeybindings, "menu.settings.skip_compilation_key", "Skip Compilation Key:" },
 		{ Ids::kKeybindings, "menu.settings.shader_block_prev_key", "Shader Block Previous Key:" },
@@ -111,7 +113,6 @@ namespace
 		{ Ids::kStyling, "menu.settings.surface_border_enabled", "Border" },
 		{ Ids::kStyling, "menu.settings.surface_shadow_enabled", "Shadow" },
 		// Header & Effects
-		{ Ids::kHeaderEffects, "menu.settings.background_blur", "Background Blur" },
 		{ Ids::kHeaderEffects, "menu.settings.menu_fade", "Menu Fade" },
 		{ Ids::kHeaderEffects, "menu.settings.use_custom_cursor", "Use Custom Theme Cursor" },
 	};
@@ -602,6 +603,13 @@ namespace
 	bool g_fontsTabDrawn = false;
 	/// Set by RequestThemesTab until the Themes tab has been selected
 	bool g_themesTabRequested = false;
+	/// SettingsSectionIds value of the General tab to select this frame, taken from LastSettingsSection
+	std::string g_requestedSection;
+
+	ImGuiTabItemFlags RequestedTabFlags(std::string_view section)
+	{
+		return g_requestedSection == section ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+	}
 
 	/** @brief Rebinding row; while the binding differs from its default, a reset button follows it. */
 	void KeybindingRow(const char* label, std::vector<InputCombo>& combo, const std::vector<InputCombo>& defaultCombo, bool& capturing, const char* id)
@@ -811,11 +819,17 @@ void SettingsTabRenderer::RenderGeneralSettings(SettingsState& state)
 {
 	RenderActiveConstraintsSection();
 
+	g_requestedSection = std::exchange(globals::menu->GetSettings().LastSettingsSection, {});
+	if (g_requestedSection == Ids::kTheme)
+		RequestThemesTab();
+
 	g_fontsTabDrawn = false;
 	if (Util::BeginPillTabBar("##GeneralTabBar")) {
 		RenderShadersTab();
 		RenderKeybindingsTab(state);
 		RenderInterfaceTab();
+		RenderSimulationTab();
+		RenderCaptureTab();
 		Util::EndPillTabBar();
 	}
 
@@ -828,7 +842,7 @@ void SettingsTabRenderer::RenderGeneralSettings(SettingsState& state)
 void SettingsTabRenderer::RenderShadersTab()
 {
 	auto tabLabel = std::format("{}##{}", T("menu.settings.tab_shaders", "Shaders"), "GeneralShadersTab");
-	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading)) {
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, RequestedTabFlags(Ids::kShadersCache))) {
 		RenderShadersSection();
 		AdvancedSettingsRenderer::RenderCompilerSection();
 		MenuFonts::EndTabItem();
@@ -838,7 +852,7 @@ void SettingsTabRenderer::RenderShadersTab()
 void SettingsTabRenderer::RenderKeybindingsTab(SettingsState& state)
 {
 	auto tabLabel = std::format("{}##{}", T("menu.settings.tab_keybindings", "Keybindings"), "GeneralKeybindingsTab");
-	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading)) {
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, RequestedTabFlags(Ids::kKeybindings))) {
 		RenderKeybindingsSection(state);
 		MenuFonts::EndTabItem();
 	}
@@ -856,6 +870,24 @@ void SettingsTabRenderer::RenderInterfaceTab()
 			RenderColorsTab();
 			Util::EndPillTabBar();
 		}
+		MenuFonts::EndTabItem();
+	}
+}
+
+void SettingsTabRenderer::RenderSimulationTab()
+{
+	auto tabLabel = std::format("{}##{}", T("menu.settings.nav_simulation", "Simulation"), "GeneralSimulationTab");
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, RequestedTabFlags(Ids::kSimulation))) {
+		AdvancedSettingsRenderer::RenderSimulationSection();
+		MenuFonts::EndTabItem();
+	}
+}
+
+void SettingsTabRenderer::RenderCaptureTab()
+{
+	auto tabLabel = std::format("{}##{}", T("menu.settings.nav_capture", "Diagnostic Capture"), "GeneralCaptureTab");
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, RequestedTabFlags(Ids::kCapture))) {
+		CaptureControls::Draw();
 		MenuFonts::EndTabItem();
 	}
 }
@@ -951,11 +983,11 @@ void SettingsTabRenderer::RenderShadersSection()
 			ShaderCacheStatusWidget::DrawBreakdownLegend();
 			if (globals::state->IsDeveloperMode()) {
 				MenuFonts::FontRoleGuard subtext(Menu::FontRole::Subtext);
-				ImGui::TextDisabled(T("menu.settings.shader_thread_summary", "Threads: %d compile, %d background, %d pool | P-cores: %d"),
-					(int)shaderCache->compilationThreadCount,
-					(int)shaderCache->backgroundCompilationThreadCount,
-					(int)shaderCache->compilationPool.get_thread_count(),
-					(int)Util::GetPerformanceCoreCount());
+				ImGui::TextDisabled(T("menu.settings.shader_compile_summary", "Compile jobs: %d of %d at once | scheduler workers: %d | P-cores: %d"),
+					static_cast<int>(shaderCache->GetCompilationJobs()),
+					static_cast<int>(SIE::ShaderCache::GetCompilationJobLimit()),
+					static_cast<int>(RenderGraph::Frame::SharedExecutor().Workers()),
+					static_cast<int>(Util::GetPerformanceCoreCount()));
 			}
 		}
 
@@ -976,22 +1008,11 @@ void SettingsTabRenderer::RenderShadersSection()
 		}
 	}
 
-	// Shaders and the disk cache side by side: whether CS replaces the game's shaders, and how they are kept
+	// Shaders and the disk cache side by side: how the game's shaders are replaced, and how the replacements are kept
 	{
 		Util::SectionCard card("##ShaderOptions", ICON_TI_SPARKLES, T("menu.settings.card_shader_options", "Shaders & Disk Cache"));
 		Util::SettingColumns columns("##ShaderOptionColumns");
 
-		const bool reverseZActive = globals::features::reverseZ.IsActive();
-		bool useCustomShaders = shaderCache->IsEnabled();
-		{
-			auto _disabled = Util::DisableGuard(reverseZActive);
-			if (ImGui::Checkbox(T("menu.settings.use_custom_shaders", "Use Custom Shaders"), &useCustomShaders))
-				shaderCache->SetEnabled(useCustomShaders);
-		}
-		Util::SettingHint(reverseZActive ? T("menu.settings.use_custom_shaders_reverse_z", "Always on while Reverse Z is active: vanilla shaders cannot render reversed depth.") :
-		                                   T("menu.settings.use_custom_shaders_tooltip", "Disabling this effectively disables all features."));
-
-		ImGui::Spacing();
 		bool useAsync = shaderCache->IsAsync();
 		if (ImGui::Checkbox(T("menu.settings.enable_async", "Enable Async"), &useAsync))
 			shaderCache->SetAsync(useAsync);
@@ -1029,6 +1050,8 @@ void SettingsTabRenderer::RenderKeybindingsSection(SettingsState& state)
 		Util::SectionCard card("##KeysOverlaysCapture", MenuIcons::kProfiling, T("menu.settings.keys_overlays_capture", "Overlays & Capture"));
 		KeybindingRow(T("menu.settings.overlay_toggle_key", "Overlay Toggle Key:"), settings.OverlayToggleKey, defaults.OverlayToggleKey, state.settingOverlayToggleKey, "Change##OverlayToggle");
 		KeybindingRow(T("menu.settings.screenshot_key", "Screenshot Key:"), settings.ScreenshotKey, defaults.ScreenshotKey, state.settingScreenshotKey, "Change##Screenshot");
+		KeybindingRow(T("menu.settings.capture_key", "Diagnostic Capture Key:"), settings.DclfCaptureKey, defaults.DclfCaptureKey, state.settingDclfCaptureKey, "Change##Capture");
+		Util::SettingHint(T("menu.settings.capture_key_hint", "Starts a diagnostic capture at once and writes one zip to send to the developer."), false);
 	}
 
 	{
@@ -1040,7 +1063,6 @@ void SettingsTabRenderer::RenderKeybindingsSection(SettingsState& state)
 	}
 
 	Util::SectionCard card("##KeysDebug", ICON_TI_FLASK, T("menu.settings.keys_debug", "Debug"));
-	KeybindingRow(T("menu.settings.effect_toggle_key", "Effect Toggle Key:"), settings.EffectToggleKey, defaults.EffectToggleKey, state.settingsEffectsToggle, "Change##EffectToggle");
 	KeybindingRow(T("menu.settings.effects11_toggle_key", "Effects 11 Toggle Key:"), settings.Effects11ToggleKey, defaults.Effects11ToggleKey, state.settingEffects11ToggleKey, "Change##Effects11Toggle");
 	KeybindingRow(T("menu.settings.skip_compilation_key", "Skip Compilation Key:"), settings.SkipCompilationKey, defaults.SkipCompilationKey, state.settingSkipCompilationKey, "Change##skip");
 	KeybindingRow(T("menu.settings.shader_block_prev_key", "Shader Block Previous Key:"), settings.ShaderBlockPrevKey, defaults.ShaderBlockPrevKey, state.settingShaderBlockPrevKey, "Change##ShaderBlockPrev");
@@ -1155,16 +1177,15 @@ void SettingsTabRenderer::RenderHeaderEffectsSection()
 
 	Util::SeparatorTextWithFont(T("menu.settings.section_header", "Header"), Menu::FontRole::Subheading);
 
-	Util::CheckboxTip(T("menu.settings.show_status_bar", "Show Status Bar"), &themeSettings.ShowFooter, T("menu.settings.show_status_bar_tooltip",
-																											"Shows a bar at the bottom of the window with shader compilation status, failed shaders and shortcut hints"));
+	Util::CheckboxTip(T("menu.settings.show_status_bar", "Show Status Bar"), &themeSettings.ShowFooter, T("menu.settings.show_status_bar_tooltip", "Shows a bar at the bottom of the window with shader compilation status, failed shaders and shortcut hints"));
 
 	Util::SeparatorTextWithFont(T("menu.settings.visual_effects", "Visual Effects"), Menu::FontRole::Subheading);
 
-	if (Util::CheckboxTip(T("menu.settings.background_blur", "Background Blur"), &themeSettings.BackgroundBlurEnabled, T("menu.settings.background_blur_tooltip", "Applies a blur effect to the background behind the menu window."))) {
-		BackgroundBlur::SetEnabled(themeSettings.BackgroundBlurEnabled);
-	}
-
 	Util::CheckboxTip(T("menu.settings.menu_fade", "Menu Fade"), &themeSettings.MenuFadeEnabled, T("menu.settings.menu_fade_tooltip", "Fades the menu and its background blur in and out when it is opened or closed."));
+
+	Util::CheckboxTip(T("menu.settings.use_hardware_cursor", "Use Hardware Cursor"), &globals::menu->GetSettings().UseHardwareCursor, T("menu.settings.use_hardware_cursor_tooltip",
+																																		 "Lets Windows show the menu's cursor, so it follows the mouse without waiting for the game's frames.\n"
+																																		 "Turn it off to draw the cursor into the frame instead, for example to have it in recordings."));
 
 	if (Util::CheckboxTip(T("menu.settings.use_custom_cursor", "Use Custom Theme Cursor"), &themeSettings.UseCustomCursor, T("menu.settings.use_custom_cursor_tooltip",
 																															   "Loads cursor PNGs from the active theme folder (Themes/<preset>/).\n"

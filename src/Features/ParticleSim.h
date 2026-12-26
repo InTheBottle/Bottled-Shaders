@@ -11,6 +11,7 @@ struct ParticleSim : Feature
 	virtual inline std::string GetName() override { return "Particle Simulation"; }
 	virtual std::string GetDisplayName() override { return T("feature.particle_sim.name", "Particle Simulation"); }
 	virtual inline std::string GetShortName() override { return "ParticleSim"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetShaderDefineName() override { return "PARTICLE_SIM"; }
 	bool HasShaderDefine(RE::BSShader::Type a_type) override { return a_type == RE::BSShader::Type::Water; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }

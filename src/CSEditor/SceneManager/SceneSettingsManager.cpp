@@ -1,4 +1,8 @@
 #include "SceneSettingsManager.h"
+#include "CSEditor/EditorWindow.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
+#include "RenderGraph/Port.h"
 
 #include "Feature.h"
 #include "Globals.h"
@@ -11,6 +15,7 @@
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Game.h"
+#include "Utils/GameThread.h"
 #include "Utils/SettingsCatalog.h"
 
 #include <algorithm>
@@ -307,48 +312,111 @@ namespace
 	constexpr std::array<float, SceneSettingsManager::kPeriodCount> kBlendOffsets = { 0.5f, 0.0f, -0.5f, 0.5f, 0.0f, -0.5f };
 }
 
+namespace
+{
+	/** @brief An hour in [0, 24): midnight is 0 and never 24, and a bad value is noon. */
+	float NormalizedHour(float a_hour)
+	{
+		if (!std::isfinite(a_hour))
+			return 12.0f;
+		a_hour = std::clamp(a_hour, 0.0f, 24.0f);
+		return a_hour >= 24.0f ? 0.0f : a_hour;
+	}
+}
+
 float SceneSettingsManager::GetCurrentGameHour()
 {
+	// The graph modes resolve the frame they render: the hour the game thread captured with the rest of the context.
+	if (const auto* context = CapturedContext())
+		return context->gameHour;
 	// Prefer calendar (ground truth), which the Weather Editor slider writes to.
-	// sky->currentGameHour may lag when timeScale is 0 (time paused).
-	auto calendar = Util::Climate::GetCalendar();
+	// sky->currentGameHour may lag when timeScale is 0 (time paused). Both as the game thread published them.
+	const auto view = EditorWindow::PublishedGameView();
 	float hour = 12.0f;
-	if (calendar && calendar->gameHour)
-		hour = calendar->gameHour->value;
-	else if (auto sky = globals::game::sky)
-		hour = sky->currentGameHour;
-	if (!std::isfinite(hour))
-		hour = 12.0f;
-
-	// Normalize into [0, 24) so midnight is 0 and never 24.
-	hour = std::clamp(hour, 0.0f, 24.0f);
-	if (hour >= 24.0f)
-		hour = 0.0f;
-	return hour;
+	if (view.hasCalendar)
+		hour = view.gameHour;
+	else if (view.hasSky)
+		hour = view.skyGameHour;
+	return NormalizedHour(hour);
 }
 
 void SceneSettingsManager::SetGameHour(float hour)
 {
 	if (!std::isfinite(hour))
 		return;
-	auto calendar = Util::Climate::GetCalendar();
-	if (calendar && calendar->gameHour)
-		calendar->gameHour->value = std::clamp(hour, 0.0f, 24.0f);
+	GameThread::Write(GameWrite::kSceneSetGameHour, [hour] {
+		auto calendar = Util::Climate::GetCalendar();
+		if (calendar && calendar->gameHour)
+			calendar->gameHour->value = std::clamp(hour, 0.0f, 24.0f);
+	});
+}
+
+namespace
+{
+	/** @brief The period starts a climate's sky colour timing gives, or the fallback. */
+	SceneSettingsManager::PeriodStartHours PeriodStartHoursOf(const RE::TESClimate* a_climate);
 }
 
 SceneSettingsManager::PeriodStartHours SceneSettingsManager::GetPeriodStartHours()
 {
-	const auto sky = globals::game::sky;
-	if (!sky || !sky->currentClimate)
-		return kFallbackPeriodStartHours;
+	if (UsesCapturedContext()) {
+		const auto* context = CapturedContext();
+		return context && context->skyReady ? context->periodStarts : kFallbackPeriodStartHours;
+	}
+	const auto sky = CS_ENGINE_READ(Sky, Other, globals::game::sky);
+	return PeriodStartHoursOf(sky ? sky->currentClimate : nullptr);
+}
 
-	const auto day = Util::Climate::GetDayHours(*sky->currentClimate);
-	const PeriodStartHours starts = { day.nightEnd, day.sunrisePeak, day.dayStart,
-		day.dayEnd, day.sunsetPeak, day.nightStart };
-	// Every period needs some length, Night included across midnight.
-	const bool valid = std::ranges::adjacent_find(starts, std::greater_equal<>{}) == starts.end() &&
-	                   starts.back() < starts.front() + 24.0f;
-	return valid ? starts : kFallbackPeriodStartHours;
+bool SceneSettingsManager::UsesCapturedContext()
+{
+	return RenderGraph::Engine::GraphMode();
+}
+
+const SceneSettingsManager::ContextBlock* SceneSettingsManager::CapturedContext()
+{
+	return UsesCapturedContext() ? Snapshot::CurrentBlock<ContextBlock>() : nullptr;
+}
+
+namespace
+{
+	SceneSettingsManager::PeriodStartHours PeriodStartHoursOf(const RE::TESClimate* a_climate)
+	{
+		using Manager = SceneSettingsManager;
+		if (!a_climate)
+			return Manager::kFallbackPeriodStartHours;
+		const auto day = Util::Climate::GetDayHours(*a_climate);
+		const Manager::PeriodStartHours starts = { day.nightEnd, day.sunrisePeak, day.dayStart,
+			day.dayEnd, day.sunsetPeak, day.nightStart };
+		// Every period needs some length, Night included across midnight.
+		const bool valid = std::ranges::adjacent_find(starts, std::greater_equal<>{}) == starts.end() &&
+		                   starts.back() < starts.front() + 24.0f;
+		return valid ? starts : Manager::kFallbackPeriodStartHours;
+	}
+}
+
+void SceneSettingsManager::Capture(Snapshot::Builder& a_builder)
+{
+	if (!UsesCapturedContext())
+		return;
+	ContextBlock block{};
+	block.dataReady = CS_ENGINE_READ(Data, CapturePoint, RE::TESDataHandler::GetSingleton()) != nullptr;
+	const auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
+	block.skyReady = sky != nullptr;
+	// As the main tick's view: the calendar first, since the sky's hour lags while time is paused.
+	if (const auto* calendar = CS_ENGINE_READ(Calendar, CapturePoint, RE::Calendar::GetSingleton()); calendar && calendar->gameHour)
+		block.gameHour = NormalizedHour(calendar->gameHour->value);
+	else if (sky)
+		block.gameHour = NormalizedHour(sky->currentGameHour);
+	if (sky) {
+		block.currentWeatherId = sky->currentWeather ? sky->currentWeather->GetFormID() : 0;
+		block.lastWeatherId = sky->lastWeather ? sky->lastWeather->GetFormID() : 0;
+		block.currentWeatherPct = sky->currentWeatherPct;
+		block.periodStarts = PeriodStartHoursOf(sky->currentClimate);
+	} else {
+		block.periodStarts = kFallbackPeriodStartHours;
+	}
+	CaptureLocation(block);
+	a_builder.Set(std::move(block));
 }
 
 float SceneSettingsManager::GetPeriodEndHour(const PeriodStartHours& starts, int index)
@@ -948,7 +1016,8 @@ std::optional<SceneSettingsManager::SceneContextId> SceneSettingsManager::FindSu
 	for (auto target = locationTargets.rbegin(); target != locationTargets.rend(); ++target)
 		candidates.push_back(withActiveSet(
 			{ .type = SceneContextType::Location, .locationType = target->type, .locationFormKey = target->formKey }));
-	if (Util::IsInterior()) {
+	const auto* captured = CapturedContext();
+	if (UsesCapturedContext() ? captured && captured->interior : Util::IsInterior()) {
 		candidates.push_back({ .type = SceneContextType::Interior });
 	} else {
 		if (weatherId != 0)
@@ -1136,7 +1205,11 @@ bool SceneSettingsManager::TryEnsureLocationDataLoaded()
 {
 	if (locationDataLoaded)
 		return true;
-	if (!gameDataReady.load(std::memory_order_acquire) || !RE::TESDataHandler::GetSingleton())
+	if (UsesCapturedContext()) {
+		const auto* context = CapturedContext();
+		if (!gameDataReady.load(std::memory_order_acquire) || !context || !context->dataReady)
+			return false;
+	} else if (!gameDataReady.load(std::memory_order_acquire) || !CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton()))
 		return false;
 	if (!userSettingsDocumentLoaded)
 		LoadAllUserSettings();
@@ -1160,7 +1233,11 @@ bool SceneSettingsManager::TryEnsureWeatherDataLoaded()
 {
 	if (weatherDataLoaded)
 		return true;
-	if (!globals::game::sky || !RE::TESDataHandler::GetSingleton())
+	if (UsesCapturedContext()) {
+		const auto* context = CapturedContext();
+		if (!context || !context->skyReady || !context->dataReady)
+			return false;
+	} else if (!CS_ENGINE_READ(Sky, Other, globals::game::sky) || !CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton()))
 		return false;
 	if (!userSettingsDocumentLoaded)
 		LoadAllUserSettings();

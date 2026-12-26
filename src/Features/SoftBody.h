@@ -17,6 +17,7 @@ struct SoftBody : Feature
 	virtual inline std::string GetName() override { return "Soft Body"; }
 	virtual inline std::string GetDisplayName() override { return T("feature.soft_body.name", "Soft Body"); }
 	virtual inline std::string GetShortName() override { return "SoftBody"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetShaderDefineName() override { return "SOFT_BODY"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kCharacters; }
 

@@ -2,10 +2,12 @@
     "_about": "How presets made for Community Shaders apply here. parity: settings only this build has, set to the value that renders like Community Shaders whenever a Community Shaders preset sets that feature. exempt: settings only this build has that presets never touch (performance, quality, Effects 11, or a different model with no Community Shaders equivalent). csDefaults: settings both builds have whose default differs, set to the Community Shaders default the same way. bottledShadersOnlyFeatures: features Community Shaders does not have. tools/check-preset-compat.py keeps these in step with the code.",
     "bottledShadersOnlyFeatures": [
         "CameraFX",
+        "CameraLatencyFix",
         "CapsuleShadows",
         "Effects11",
         "EyeShading",
         "FurShells",
+        "GraphicsAPI",
         "HairBacklighting",
         "HeatHaze",
         "HiZOcclusion",
@@ -21,7 +23,9 @@
         "SnowCover",
         "SnowDeformation",
         "SoftBody",
+        "TextureStreaming",
         "TreeInstancing",
+        "VRAMBudget",
         "VanillaFresnel",
         "WaterCustomization",
         "WaterEffects"
@@ -35,12 +39,7 @@
             "distanceHazeMaxOpacity": 0.0,
             "interiorFogStrength": 1.0,
             "interiorFogBrightness": 1.0,
-            "interiorFogTint": [
-                1.0,
-                1.0,
-                1.0,
-                0.0
-            ]
+            "interiorFogTint": [1.0, 1.0, 1.0, 0.0]
         },
         "SubsurfaceScattering": {
             "EnableFoliageProfile": 0,
@@ -83,13 +82,17 @@
             "ValleyMist",
             "WorldMap"
         ],
+        "ExtendedMaterials": [
+            "EnableTerrainVT"
+        ],
         "InteriorSun": [
             "Effects11VolumetricColorFilter",
             "Effects11VolumetricDesaturation",
             "Effects11VolumetricDisableDithering",
             "Effects11VolumetricIntensity",
             "Effects11VolumetricRangeFactor",
-            "OverrideEffects11Volumetrics"
+            "OverrideEffects11Volumetrics",
+            "WindowShadows"
         ],
         "LightLimitFix": [
             "ContactShadowDepthThickness",
@@ -105,6 +108,11 @@
         "LinearLighting": [
             "useWithEffects11",
             "waterGamma"
+        ],
+        "PerformanceOverlay": [
+            "ShowInputGraph",
+            "ShowPassBreakdown",
+            "ShowUpdateGraph"
         ],
         "PostProcessing": [
             "Vignette/settings/Anamorphism"
@@ -133,8 +141,19 @@
             "EnableMultiScatter"
         ],
         "Upscaling": [
-            "fsr4RuntimeEnable",
-            "fsr4RuntimeSelectionSchemaVersion"
+            "dlssgDynamic",
+            "fgDebugPacingLines",
+            "fgDebugTearLines",
+            "fgDebugView",
+            "fgShowOnlyGenerated",
+            "frameGeneration",
+            "frameGenMethod",
+            "frameGenMultiplier",
+            "frameRateLimitDivisor",
+            "hardwareDefaultsApplied",
+            "reflexBoost",
+            "reflexEnabled",
+            "vsync"
         ],
         "VolumetricLighting": [
             "Effects11Priority",

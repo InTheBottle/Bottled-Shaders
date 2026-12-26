@@ -114,6 +114,18 @@ namespace
 		       (!FeatureIssues::IsObsoleteFeature(feat->GetShortName()) || globals::state->IsDeveloperMode());
 	}
 
+	/** @brief Whether the feature is off because the renderer has no port of it yet, which is neither an error nor fixed by a restart. */
+	bool StandsDown(const Feature* feat)
+	{
+		return !feat->loaded && !feat->HasRenderGraphPort();
+	}
+
+	/** @brief What to show for a feature that StandsDown. Empty until its files are read, so a feature disabled at boot falls back to the same text. */
+	const char* StandDownMessage(const Feature* feat)
+	{
+		return feat->failedLoadedMessage.empty() ? T("feature.no_render_graph_port", "Not available in the Vulkan renderer yet. Your settings are kept.") : feat->failedLoadedMessage.c_str();
+	}
+
 	/// How many features each filter matches among the ones the Unloaded filter leaves in.
 	struct FilterCounts
 	{
@@ -1110,7 +1122,7 @@ bool FeatureListRenderer::RenderNavigation(
 						EditorWindow::GetSingleton()->WarnOpeningBlocked();
 				}
 				Util::HoverTip(canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the CS Editor window") :
-				                               T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));
+											   T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));
 			} else if (DrawNavPill(menu, key == currentKey, false, pillWidth, glideId)) {
 				selectedMenu = static_cast<size_t>(std::distance(menuList.begin(), found));
 				g_selectedEntryKey = key;
@@ -1360,7 +1372,7 @@ void FeatureListRenderer::ListMenuVisitor::operator()(const BuiltInMenu& menu)
 				EditorWindow::GetSingleton()->WarnOpeningBlocked();
 		}
 		Util::HoverTip(canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the CS Editor window") :
-		                               T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));
+									   T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));
 	} else if (Util::Selectable(label.c_str(), key == currentKey, NavigationSelectableFlags(selectOnNav))) {
 		Select(key);
 	}
@@ -1429,7 +1441,7 @@ void FeatureListRenderer::ListMenuVisitor::DrawFeatureRow(Feature* feat, bool in
 	ImVec4 textColor;
 
 	// Determine the text color based on the state
-	if (isDisabled) {
+	if (isDisabled || StandsDown(feat)) {
 		textColor = themeSettings.StatusPalette.Disable;
 	} else if (isLoaded) {
 		textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
@@ -1544,15 +1556,17 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false, canRestore && (!feat->UsesMainSettings() || state->HasUserEdits(feat))))
 			RestoreFeatureDefaults(hooks, feat);
 		Util::AddTooltip(canRestore ? T("menu.features.restore_defaults_tooltip", "Restore defaults: clears your edits to this feature, back to what defaults and your Baseline presets set.\nRevert undoes this until you save.") :
-		                              T("menu.features.restore_unavailable", "Only loaded features with settings can be restored"),
+									  T("menu.features.restore_unavailable", "Only loaded features with settings can be restored"),
 			Util::kTooltipWhenDisabled);
 
-		if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled)) {
+		const bool standsDown = StandsDown(feat);
+		if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled, !standsDown && !feat->GetBootToggleLock().note)) {
 			const bool disabled = feat->ToggleAtBootSetting();
 			globals::menu->MarkFeatureEdited(feat);
 			logger::info("{}: {} at boot.", featureName, disabled ? "Disabled" : "Enabled");
 		}
-		Util::AddTooltip(T("menu.features.load_at_boot_tooltip", "Whether the game loads this feature at startup. Takes effect after a restart."));
+		Util::AddTooltip(standsDown ? StandDownMessage(feat) : T("menu.features.load_at_boot_tooltip", "Whether the game loads this feature at startup. Takes effect after a restart."),
+			Util::kTooltipWhenDisabled);
 
 		ImGui::Separator();
 		if (ImGui::MenuItem(T("menu.features.copy_name", "Copy Name")))
@@ -1722,7 +1736,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderActionsMenu(Feature* feat, bool
 										 "Writes this feature's settings into a Baseline preset pack, applied from the Presets page. "
 										 "Scene layers are left out.\n"
 										 "For a full preset with scene layers, use Export Preset in the CS Editor (Ctrl+Shift+S).") :
-		                             T("menu.features.export_unavailable", "Only loaded features with settings an overwrite can carry can be exported"),
+									 T("menu.features.export_unavailable", "Only loaded features with settings an overwrite can carry can be exported"),
 			Util::kTooltipWhenDisabled);
 
 		if (ImGui::MenuItem(T("menu.features.use_baselines", "Use Baselines"), nullptr, false, canUseBaselines)) {
@@ -1732,7 +1746,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderActionsMenu(Feature* feat, bool
 		Util::AddTooltip(canUseBaselines ? T("menu.features.use_baselines_tooltip",
 											   "Use Baseline preset values: your changes override settings your Baseline presets set. "
 											   "Click to drop those changes and use the presets' values. Your other changes stay.") :
-		                                   T("menu.features.use_baselines_unavailable", "None of your changes here override a setting your Baseline presets set"),
+										   T("menu.features.use_baselines_unavailable", "None of your changes here override a setting your Baseline presets set"),
 			Util::kTooltipWhenDisabled);
 
 		// Features outside the user config do not track edits, so theirs can always be restored
@@ -1743,7 +1757,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderActionsMenu(Feature* feat, bool
 		}
 		Util::AddTooltip(hasEdits   ? T("menu.features.restore_defaults_tooltip", "Restore defaults: clears your edits to this feature, back to what defaults and your Baseline presets set.\nRevert undoes this until you save.") :
 						 canRestore ? T("menu.features.restore_nothing", "Nothing to restore: this feature already matches its defaults and your Baseline presets") :
-		                              T("menu.features.restore_unavailable", "Only loaded features with settings can be restored"),
+									  T("menu.features.restore_unavailable", "Only loaded features with settings can be restored"),
 			Util::kTooltipWhenDisabled);
 	}
 	ImGui::EndPopup();
@@ -1757,7 +1771,11 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 
 	const float frameHeight = ImGui::GetFrameHeight();
 
-	const char* bootLabel = T("menu.features.load_at_boot", "Load at Boot");
+	// A locked toggle shows why in place of its label
+	const auto bootLock = feat->GetBootToggleLock();
+	const bool standsDown = StandsDown(feat);
+	const bool bootLocked = bootLock.note != nullptr || standsDown;
+	const char* bootLabel = bootLock.note ? bootLock.note : T("menu.features.load_at_boot", "Load at Boot");
 	const float bootToggleWidth = frameHeight * 1.6f;
 
 	const bool canExport = !isDisabled && isLoaded && FeatureOverwritesPanel::HasExportableSettings(feat);
@@ -1791,7 +1809,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 				globals::menu->SetFeaturePinned(featureName, !pinned);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("%s", pinned ? T("menu.features.unpin_tooltip", "Remove from the Pinned section.") :
-				                           T("menu.features.pin_tooltip", "Pin to the top of the feature list."));
+										   T("menu.features.pin_tooltip", "Pin to the top of the feature list."));
 			}
 		}
 
@@ -1803,8 +1821,19 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 		// Enable/Disable at boot toggle
 		nextItem(ImGui::CalcTextSize(bootLabel).x + style.ItemInnerSpacing.x + bootToggleWidth);
 		bool bootEnabled = !isDisabled;
-		auto bootTooltip = [isDisabled]() {
-			if (auto _tt = Util::HoverTooltipWrapper()) {
+		auto bootTooltip = [&]() {
+			if (standsDown) {
+				Util::AddTooltip(StandDownMessage(feat), Util::kTooltipWhenDisabled);
+			} else if (bootLocked) {
+				Util::AddTooltip(bootLock.why ? bootLock.why : bootLock.note, Util::kTooltipWhenDisabled);
+			} else if (auto _tt = Util::HoverTooltipWrapper(); _tt && isLoaded && feat->AppliesBootToggleLive()) {
+				ImGui::Text(
+					T("menu.features.live_toggle_tooltip",
+						"Toggle this feature.\n"
+						"Current state: %s\n"
+						"Applies immediately, and is remembered for the next launch."),
+					!isDisabled ? T("menu.features.enabled", "Enabled") : T("menu.features.disabled", "Disabled"));
+			} else if (_tt) {
 				ImGui::Text(
 					T("menu.features.boot_toggle_tooltip",
 						"Toggle feature loading at boot.\n"
@@ -1824,16 +1853,17 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 		ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
 		ImGui::SetCursorPosY(ImGui::GetCursorPosY() + frameHeight * 0.1f);
 		{
-			const bool failed = !feat->failedLoadedMessage.empty();
+			const bool failed = !standsDown && !feat->failedLoadedMessage.empty();
 			if (failed)
 				ImGui::PushStyleColor(ImGuiCol_Text, themeSettings.StatusPalette.Error);
+			Util::DisableGuard lockGuard(bootLocked);
 			toggled = Util::FeatureToggle("##BootToggle", &bootEnabled) || toggled;
 			if (failed)
 				ImGui::PopStyleColor();
 		}
 		bootTooltip();
 
-		if (toggled) {
+		if (toggled && !bootLocked) {
 			bool newState = feat->ToggleAtBootSetting();
 			featureChanged = true;
 			logger::info("{}: {} at boot.", featureName, newState ? "Disabled" : "Enabled");
@@ -1912,6 +1942,11 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, bool isDisabled, bool isLoaded, bool hasFailedMessage)
 {
 	auto& themeSettings = globals::menu->GetSettings().Theme;
+
+	if (StandsDown(feat)) {
+		BrowserUI::EmptyState(StandDownMessage(feat));
+		return;
+	}
 
 	if (isDisabled) {
 		RenderDisabledAtBootNotice(feat);

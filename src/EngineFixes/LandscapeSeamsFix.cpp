@@ -1,13 +1,24 @@
 #include "LandscapeSeamsFix.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Holders.h"
 
-#include "Features/TerrainHelper.h"
+#include <algorithm>
+#include <bit>
+#include <numeric>
+#include <ranges>
+#include <span>
+
+#include "EnginePorts/Tripwire/Tripwire.h"
 #include "Globals.h"
+#include "RenderGraph/Async/Lanes.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/Hash.h"
+#include "Utils/NativeHooks.h"
+#include "Utils/ThreadSide.h"
 
 namespace
 {
@@ -15,7 +26,6 @@ namespace
 
 	constexpr uint32_t FlagPbr = 1u << 0;
 	constexpr uint32_t FlagGlint = 1u << 8;
-	constexpr uint32_t FlagDisplacement = 1u << 16;
 	constexpr uint32_t FlagValid = 1u << 31;
 
 	constexpr int GridMax = static_cast<int>(LandscapeSeamsFix::GridSize) - 1;
@@ -25,7 +35,6 @@ namespace
 
 	constexpr auto DiffuseTexture = static_cast<RE::BSTextureSet::Texture>(0);
 	constexpr auto NormalTexture = static_cast<RE::BSTextureSet::Texture>(1);
-	constexpr auto DisplacementTexture = static_cast<RE::BSTextureSet::Texture>(3);
 	constexpr auto RmaosTexture = static_cast<RE::BSTextureSet::Texture>(5);
 
 	constexpr int PerimeterIndex(int a_x, int a_y)
@@ -134,11 +143,6 @@ namespace
 			entry.share /= static_cast<float>(std::popcount(mean.quads));
 		return mean;
 	}
-
-	ID3D11ShaderResourceView* GetView(const RE::NiSourceTexturePtr& a_texture)
-	{
-		return a_texture != nullptr && a_texture->rendererTexture != nullptr ? REX::W32::AsReal(a_texture->rendererTexture->resourceView) : nullptr;
-	}
 }
 
 uint16_t LandscapeSeamsFix::LayerId(const RE::TESLandTexture* a_texture)
@@ -163,56 +167,49 @@ void LandscapeSeamsFix::Quad::FinishRead()
 		for (uint32_t layer = 0; layer < EngineLayers; ++layer)
 			border[layer][PerimeterIndex(x, y)] = weights[layer][VertexIndex(x, y)];
 	});
-	std::ranges::transform(slots, layerIds.begin(), LayerId);
 }
 
 bool LandscapeSeamsFix::IsBlended(RE::BSGeometry* a_geometry)
 {
+	return CaptureResources(a_geometry) != nullptr;
+}
+
+std::shared_ptr<const LandscapeSeamsFix::Resources> LandscapeSeamsFix::CaptureResources(RE::BSGeometry* a_geometry)
+{
 	const std::shared_lock lock(mutex);
 	const auto loadedIt = loadedQuads.find(a_geometry);
 	if (loadedIt == loadedQuads.end())
-		return false;
+		return nullptr;
 	const auto quadIt = quads.find(loadedIt->second);
-	return quadIt != quads.end() && quadIt->second.resources;
+	return quadIt != quads.end() ? quadIt->second.resources : nullptr;
 }
 
-void LandscapeSeamsFix::Bind(RE::BSGeometry* a_geometry, bool a_blended)
+void LandscapeSeamsFix::Bind(RE::BSGeometry* a_geometry)
 {
 	std::shared_ptr<Resources> resources;
-	boundLayerIds = { 0, 1, 2, 3, 4, 5, 6, 7 };
 	{
 		const std::shared_lock lock(mutex);
 		if (const auto loadedIt = loadedQuads.find(a_geometry); loadedIt != loadedQuads.end()) {
-			if (const auto quadIt = quads.find(loadedIt->second); quadIt != quads.end()) {
-				if (a_blended)
-					resources = quadIt->second.resources;
-				boundLayerIds = resources ? resources->layerIds : quadIt->second.layerIds;
-			}
+			if (const auto quadIt = quads.find(loadedIt->second); quadIt != quads.end())
+				resources = quadIt->second.resources;
 		}
 	}
-	bound = std::move(resources);
-	if (!a_blended)
-		return;
 
 	std::array<ID3D11ShaderResourceView*, NumPSTextures> views{};
-	if (bound) {
-		views[0] = bound->weights.get();
-		views[1] = bound->data.get();
+	if (resources) {
+		views[0] = resources->weights.get();
+		views[1] = resources->data.get();
 		for (uint32_t extra = 0; extra < MaxExtraLayers; ++extra) {
-			for (uint32_t texture = 0; texture < TexturesPerExtra; ++texture)
-				views[2 + extra * TexturesPerExtra + texture] = GetView(bound->extras[extra][texture]);
+			for (uint32_t texture = 0; texture < TexturesPerExtra; ++texture) {
+				const auto& source = resources->extras[extra][texture];
+				// The raw context takes D3D11 views, never an engine texture's tripwire handle.
+				if (source != nullptr && source->rendererTexture != nullptr)
+					views[2 + extra * TexturesPerExtra + texture] = RenderGraph::Engine::Tripwire::Unwrap(source->rendererTexture->resourceView);
+			}
 		}
 	}
 
 	globals::d3d::context->PSSetShaderResources(FirstPSTexture, NumPSTextures, views.data());
-}
-
-void LandscapeSeamsFix::BindDisplacements(ID3D11DeviceContext* a_context, uint32_t a_slot) const
-{
-	std::array<ID3D11ShaderResourceView*, MaxExtraLayers> views{};
-	if (bound)
-		std::ranges::transform(bound->displacements, views.begin(), GetView);
-	a_context->PSSetShaderResources(a_slot, MaxExtraLayers, views.data());
 }
 
 LandscapeSeamsFix::Neighbourhood LandscapeSeamsFix::FindNeighbours(const QuadKey& a_key) const
@@ -390,6 +387,9 @@ LandscapeSeamsFix::Healed LandscapeSeamsFix::Heal(const QuadKey& a_key, const Qu
 		}
 	}
 
+	// The layer ids reach the shader with a blended quad's weights alone, and only a single layer does without them.
+	healed.active |= std::ranges::count_if(healed.weights, [](const auto& a_layer) { return std::ranges::any_of(a_layer, [](uint8_t a_weight) { return a_weight != 0; }); }) > 1;
+
 	healed.hash = 2;
 	if (healed.active) {
 		size_t hash = std::hash<std::string_view>{}({ reinterpret_cast<const char*>(healed.weights.data()), sizeof(healed.weights) });
@@ -404,17 +404,15 @@ LandscapeSeamsFix::Healed LandscapeSeamsFix::Heal(const QuadKey& a_key, const Qu
 std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources(const QuadKey& a_key, const Healed& a_healed)
 {
 	auto resources = std::make_shared<Resources>();
-	const auto& defaults = globals::game::graphicsState->GetRuntimeData();
+	const auto& defaults = CS_ENGINE_READ(GraphicsState, Other, globals::game::graphicsState)->GetRuntimeData();
 	auto& truePBR = globals::features::truePBR;
 
-	resources->layerIds = a_healed.layerIds;
-
 	QuadData data{};
-	data.Origin = { static_cast<float>(a_key.x) * QuadSize, static_cast<float>(a_key.y) * QuadSize };
+	data.Origin = float2{ static_cast<float>(a_key.x) * QuadSize, static_cast<float>(a_key.y) * QuadSize };
 	data.Flags = FlagValid;
 
 	for (uint32_t extra = 0; extra < MaxExtraLayers; ++extra) {
-		data.PBRParams[extra] = { 1.0f, 1.0f, 0.04f, 0.0f };
+		data.PBRParams[extra] = float4{ 1.0f, 1.0f, 0.04f, 0.0f };
 
 		auto* landTexture = a_healed.layers[EngineLayers + extra];
 		auto* textureSet = landTexture != nullptr ? Util::ResolveSeasonalSwap(landTexture->textureSet) : nullptr;
@@ -423,20 +421,18 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 		data.ExtraCount = extra + 1;
 
 		auto& layer = resources->extras[extra];
-		auto& displacement = resources->displacements[extra];
 		textureSet->SetTexture(DiffuseTexture, layer[0]);
 		textureSet->SetTexture(NormalTexture, layer[1]);
 
 		if (a_healed.pbr) {
 			if (const auto* pbrData = truePBR.GetPBRTextureSetData(textureSet)) {
 				textureSet->SetTexture(RmaosTexture, layer[2]);
-				textureSet->SetTexture(DisplacementTexture, displacement);
 
 				data.Flags |= FlagPbr << extra;
 				if (pbrData->glintParameters.enabled)
 					data.Flags |= FlagGlint << extra;
-				data.PBRParams[extra] = { pbrData->roughnessScale, pbrData->displacementScale, pbrData->specularLevel, 0.0f };
-				data.GlintParams[extra] = {
+				data.PBRParams[extra] = float4{ pbrData->roughnessScale, pbrData->displacementScale, pbrData->specularLevel, 0.0f };
+				data.GlintParams[extra] = float4{
 					pbrData->glintParameters.screenSpaceScale,
 					40.0f - pbrData->glintParameters.logMicrofacetDensity,
 					pbrData->glintParameters.microfacetRoughness,
@@ -449,22 +445,16 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 			static_assert(MaxExtraLayers == 2, "IsSnow and SpecPower hold one component per borrowed layer");
 			(extra == 0 ? data.IsSnow.x : data.IsSnow.y) = landTexture->shaderTextureIndex != 0 ? 1.0f : 0.0f;
 			(extra == 0 ? data.SpecPower.x : data.SpecPower.y) = static_cast<float>(static_cast<uint8_t>(landTexture->specularExponent));
-			if (auto* displacementSet = globals::features::terrainHelper.GetDisplacementSet(landTexture))
-				displacementSet->SetTexture(DisplacementTexture, displacement);
 		}
 
-		// The engine's stand-ins for a missing map.
-		if (displacement == defaults.defaultTextureBlack || displacement == defaults.defaultTextureNormalMap)
-			displacement = nullptr;
-		if (displacement != nullptr)
-			data.Flags |= FlagDisplacement << extra;
 		if (layer[0] == nullptr)
 			layer[0] = defaults.defaultTextureBlack;
 		if (layer[1] == nullptr)
 			layer[1] = defaults.defaultTextureNormalMap;
 	}
 
-	constexpr uint32_t sliceCount = (MaxLayers + 3) / 4;
+	constexpr uint32_t idSlice = (MaxLayers + 3) / 4;
+	constexpr uint32_t sliceCount = idSlice + 1;
 	constexpr uint32_t sliceBytes = GridVertices * 4;
 	std::array<std::array<uint8_t, sliceBytes>, sliceCount> pixels{};
 	for (uint32_t layer = 0; layer < MaxLayers; ++layer) {
@@ -473,6 +463,8 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 		for (uint32_t vertex = 0; vertex < GridVertices; ++vertex) {
 			slice[vertex * 4 + channel] = a_healed.weights[layer][vertex];
 		}
+		pixels[idSlice][layer * 2] = static_cast<uint8_t>(a_healed.layerIds[layer]);
+		pixels[idSlice][layer * 2 + 1] = static_cast<uint8_t>(a_healed.layerIds[layer] >> 8);
 	}
 
 	auto* device = globals::d3d::device;
@@ -529,6 +521,7 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 	if (FAILED(device->CreateShaderResourceView(buffer.get(), &bufferViewDesc, resources->data.put())))
 		return nullptr;
 	Util::SetResourceName(resources->data.get(), "LandscapeSeamsFix::QuadData SRV");
+	resources->quad = data;
 
 	return resources;
 }
@@ -577,16 +570,21 @@ void LandscapeSeamsFix::Rebuild(const std::vector<QuadKey>& a_keys)
 
 	{
 		const std::unique_lock lock(mutex);
+		bool changed = false;
 		for (auto& entry : pending) {
 			const auto it = quads.find(entry.key);
 			if (entry.unchanged || it == quads.end() || it->second.generation != entry.generation)
 				continue;
 			auto& quad = it->second;
-			if (quad.blendHash != 0 && quad.blendHash != entry.healed.hash)
-				changedQuads.push_back(entry.key);
 			quad.blendHash = entry.healed.hash;
+			if (quad.resources == entry.resources)
+				continue;
 			std::swap(quad.resources, entry.resources);
+			changedQuads.insert(entry.key);
+			changed = true;
 		}
+		if (changed)
+			changes.fetch_add(1, std::memory_order_release);
 	}
 }
 
@@ -595,6 +593,8 @@ void LandscapeSeamsFix::EnterWorldSpace(uint32_t a_worldSpace)
 	if (a_worldSpace == currentWorldSpace)
 		return;
 	currentWorldSpace = a_worldSpace;
+	pendingQuads.clear();
+	changedQuads.clear();
 	std::erase_if(quads, [&](const auto& a_entry) { return a_entry.first.worldSpace != a_worldSpace && a_entry.second.geometry == nullptr; });
 }
 
@@ -677,7 +677,6 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			quad.slots = entry.quad.slots;
 			quad.border = entry.quad.border;
 			quad.grid = std::move(entry.quad.grid);
-			quad.layerIds = entry.quad.layerIds;
 			quad.geometry = entry.quad.geometry;
 			quad.pbr = entry.quad.pbr;
 			// Healed from the previous data, so they must not be bound until Rebuild replaces them.
@@ -685,16 +684,50 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 
 			keys.push_back(entry.key);
 		}
+		changes.fetch_add(1, std::memory_order_release);
 
 		for (const auto& changedKey : differing) {
 			ForEachInfluenced(changedKey, [&](const QuadKey& a_key) {
-				if (!std::ranges::contains(keys, a_key))
+				if (std::find_if(keys.begin(), keys.end(), [&](const QuadKey& candidate) { return candidate == a_key; }) == keys.end())
 					keys.push_back(a_key);
 			});
 		}
 	}
 
-	Rebuild(keys);
+	QueueRebuild(keys, std::move(staleResources));
+}
+
+void LandscapeSeamsFix::QueueRebuild(const std::vector<QuadKey>& a_keys, std::vector<std::shared_ptr<Resources>>&& a_release)
+{
+	// One lane pass at a time, at low priority. Each quad draws without seams until its pass binds them (rule 19).
+	static auto& lane = RenderGraph::Frame::MakeLane({ "landscape seams build", RenderGraph::Frame::Executor::Background, org::async::TaskDispatch::Cpu },
+		[] { GetInstance().DrainRebuilds(); });
+	{
+		const std::scoped_lock lock(queueMutex);
+		for (const auto& key : a_keys) {
+			if (std::find_if(queuedKeys.begin(), queuedKeys.end(), [&](const QuadKey& candidate) { return candidate == key; }) == queuedKeys.end())
+				queuedKeys.push_back(key);
+		}
+		for (auto& resources : a_release) {
+			if (resources)
+				queuedReleases.push_back(std::move(resources));
+		}
+	}
+	(void)lane.Notify();
+}
+
+void LandscapeSeamsFix::DrainRebuilds()
+{
+	std::vector<QuadKey> keys;
+	std::vector<std::shared_ptr<Resources>> releases;
+	{
+		const std::scoped_lock lock(queueMutex);
+		keys.swap(queuedKeys);
+		releases.swap(queuedReleases);
+	}
+	releases.clear();
+	if (!keys.empty())
+		Rebuild(keys);
 }
 
 bool LandscapeSeamsFix::HasCell(uint32_t a_worldSpace, int32_t a_cellX, int32_t a_cellY)
@@ -724,7 +757,6 @@ void LandscapeSeamsFix::AddDistantCell(uint32_t a_worldSpace, int32_t a_cellX, i
 			continue;
 		it->second.slots = a_quads[i].slots;
 		it->second.border = a_quads[i].border;
-		it->second.layerIds = a_quads[i].layerIds;
 		it->second.pbr = a_quads[i].pbr;
 		ForEachInfluenced(key, [&](const QuadKey& a_key) { pendingQuads.insert(a_key); });
 	}
@@ -746,11 +778,14 @@ LandscapeSeamsFix::Healed LandscapeSeamsFix::HealDistant(const QuadKey& a_key, c
 std::vector<LandscapeSeamsFix::QuadKey> LandscapeSeamsFix::TakeChangedQuads()
 {
 	const std::unique_lock lock(mutex);
-	return std::exchange(changedQuads, {});
+	std::vector<QuadKey> taken(changedQuads.begin(), changedQuads.end());
+	changedQuads.clear();
+	return taken;
 }
 
 void LandscapeSeamsFix::Reset()
 {
+	ThreadSide::ExpectGame("Landscape Seams Fix's geometry release");
 	std::vector<RE::BSGeometry*> released;
 	std::vector<std::shared_ptr<Resources>> releasedResources;
 	std::vector<QuadKey> rebuild;
@@ -759,6 +794,7 @@ void LandscapeSeamsFix::Reset()
 		if (!lock.owns_lock())
 			return;
 		released.swap(retiredGeometry);
+		const std::size_t loadedBefore = loadedQuads.size();
 
 		for (auto it = loadedQuads.begin(); it != loadedQuads.end();) {
 			const auto quadIt = quads.find(it->second);
@@ -786,6 +822,8 @@ void LandscapeSeamsFix::Reset()
 
 			++it;
 		}
+		if (loadedQuads.size() != loadedBefore)
+			changes.fetch_add(1, std::memory_order_release);
 
 		while (!pendingQuads.empty() && rebuild.size() < RebuildsPerFrame)
 			rebuild.push_back(pendingQuads.extract(pendingQuads.begin()).value());
@@ -794,8 +832,8 @@ void LandscapeSeamsFix::Reset()
 	for (auto* geometry : released) {
 		geometry->DecRefCount();
 	}
-	if (!rebuild.empty())
-		Rebuild(rebuild);
+	if (!rebuild.empty() || !releasedResources.empty())
+		QueueRebuild(rebuild, std::move(releasedResources));
 }
 
 struct LandscapeSeamsFix::Hooks
@@ -812,12 +850,6 @@ struct LandscapeSeamsFix::Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	static bool IsLandscape(uint32_t a_technique)
-	{
-		const auto type = SIE::ShaderCache::GetLightingTechnique(a_technique);
-		return type == SIE::ShaderCache::LightingShaderTechniques::MTLand || type == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend;
-	}
-
 	struct BSLightingShaderProperty_GetRenderPasses
 	{
 		static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty* a_property, RE::BSGeometry* a_geometry, std::uint32_t a_renderFlags, RE::BSShaderAccumulator* a_accumulator)
@@ -833,10 +865,13 @@ struct LandscapeSeamsFix::Hooks
 					continue;
 
 				auto technique = pass->passEnum - SIE::ShaderCache::LightingTechniqueStart;
+				const auto type = SIE::ShaderCache::GetLightingTechnique(technique);
+				const bool landscape = type == SIE::ShaderCache::LightingShaderTechniques::MTLand || type == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend;
+
 				// Vanilla packs a light count into the seams bit, so it is cleared on every other lighting pass.
 				// Only the seams bit is added: BeginTechnique's fallback clears just this bit, so it must
 				// leave the quad's own permutation. Borrowed glint layers glint only on quads that already use GLINT.
-				if (blended && IsLandscape(technique))
+				if (blended && landscape)
 					technique |= SeamsFlag;
 				else
 					technique &= ~SeamsFlag;
@@ -852,13 +887,8 @@ struct LandscapeSeamsFix::Hooks
 	{
 		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
 		{
-			if (const uint32_t technique = a_pass != nullptr ? a_pass->passEnum - SIE::ShaderCache::LightingTechniqueStart : 0; IsLandscape(technique)) {
-				const bool blended = (technique & SeamsFlag) != 0;
-				GetInstance().Bind(a_pass->geometry, blended);
-				// BeginTechnique drops the bit while the on-screen shader compiles; a terrain page baked meanwhile blends all the same.
-				if (blended)
-					globals::state->permutationData.PixelShaderDescriptor |= SeamsFlag;
-			}
+			if (a_pass != nullptr && ((a_pass->passEnum - SIE::ShaderCache::LightingTechniqueStart) & SeamsFlag) != 0)
+				GetInstance().Bind(a_pass->geometry);
 			func(a_shader, a_pass, a_renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -869,6 +899,7 @@ struct LandscapeSeamsFix::Hooks
 		stl::detour_thunk<TESObjectLAND_SetupMaterial>(REL::RelocationID(18368, 18791));
 		stl::write_vfunc<0x2A, BSLightingShaderProperty_GetRenderPasses>(RE::VTABLE_BSLightingShaderProperty[0]);
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
+		NativeHooks::ReplacedBy<BSLightingShaderProperty_GetRenderPasses, BSLightingShader_SetupGeometry>("the landscape seams (Features/Landscape/LandscapeSeams.cpp)");
 	}
 };
 
@@ -887,4 +918,41 @@ void LandscapeSeamsFix::Install()
 
 	Hooks::Install();
 	installed = true;
+}
+
+bool LandscapeSeamsFix::RegisterHolders()
+{
+	Snapshot::Holders::Register({ .name = "LandscapeSeams.Quads", .bound = Snapshot::Holders::Bound::Process, .side = Snapshot::Holders::Side::Any, .count = [] {
+									 auto& fix = GetInstance();
+									 std::shared_lock lock(fix.mutex);
+									 return Snapshot::Holders::Count{ .items = fix.quads.size() };
+								 },
+		.limit = "one worldspace's quads: a worldspace change drops the unloaded quads of the others, and MaxQuads more those far from the camera",
+		.holds = "a land quad's texture slots, border and weights, kept after it unloads so a new neighbour blends against it" });
+	Snapshot::Holders::Register({ .name = "LandscapeSeams.LoadedQuads", .bound = Snapshot::Holders::Bound::Record, .side = Snapshot::Holders::Side::Any, .count = [] {
+									 auto& fix = GetInstance();
+									 std::shared_lock lock(fix.mutex);
+									 return Snapshot::Holders::Count{ .items = fix.loadedQuads.size() };
+								 },
+		.holds = "a loaded land quad's geometry, held until the engine is its only other holder" });
+	Snapshot::Holders::Register({ .name = "LandscapeSeams.Retired", .bound = Snapshot::Holders::Bound::Frame, .side = Snapshot::Holders::Side::Any, .count = [] {
+									 auto& fix = GetInstance();
+									 std::size_t retired = 0, queued = 0;
+									 {
+										 std::shared_lock lock(fix.mutex);
+										 retired = fix.retiredGeometry.size();
+									 }
+									 {
+										 std::scoped_lock lock(fix.queueMutex);
+										 queued = fix.queuedReleases.size();
+									 }
+									 return Snapshot::Holders::Count{ .items = retired + queued };
+								 },
+		.holds = "a retired geometry reference (released at the next reset) or resources queued for the build lane to let go of" });
+	return true;
+}
+
+namespace
+{
+	[[maybe_unused]] const bool g_landscapeSeamsHolders = LandscapeSeamsFix::RegisterHolders();
 }

@@ -1,6 +1,7 @@
 #include "NativeMenu/NativeMenu.h"
 
 #include "Features/Upscaling.h"
+#include "Features/Upscaling/Streamline.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 
@@ -25,10 +26,10 @@ namespace
 
 	bool HasDLSS()
 	{
-		return globals::features::upscaling.streamline.featureDLSS;
+		return Streamline::GetSingleton()->IsDLSSSupported();
 	}
 
-	uint& SelectedMethod()
+	CS::Setting<uint>& SelectedMethod()
 	{
 		auto& settings = UpscalingRoot::Live();
 		return HasDLSS() ? settings.upscaleMethod : settings.upscaleMethodNoDLSS;
@@ -88,28 +89,19 @@ namespace
 		return options;
 	}
 
-	bool UsesDLSSSharpness()
+	bool __stdcall IsSharpnessActive()
 	{
-		return globals::features::upscaling.GetUpscaleMethod() == Method::kDLSS;
+		return globals::features::upscaling.GetUpscaleMethod() == Method::kFSR;
 	}
 
 	float __stdcall GetSharpness()
 	{
-		const auto& settings = UpscalingRoot::Live();
-		const auto dlssSharpness = settings.sharpnessEnabledDLSS ? settings.sharpnessDLSS : 0.0f;
-		return std::round((UsesDLSSSharpness() ? dlssSharpness : settings.sharpnessFSR) * kSharpnessSteps);
+		return std::round(UpscalingRoot::Live().sharpnessFSR * kSharpnessSteps);
 	}
 
 	void __stdcall SetSharpness(float v)
 	{
-		auto& settings = UpscalingRoot::Live();
-		const auto sharpness = v / kSharpnessSteps;
-		if (UsesDLSSSharpness()) {
-			settings.sharpnessDLSS = sharpness;
-			settings.sharpnessEnabledDLSS = sharpness > 0.0f;
-		} else {
-			settings.sharpnessFSR = sharpness;
-		}
+		UpscalingRoot::Live().sharpnessFSR = v / kSharpnessSteps;
 	}
 }
 
@@ -131,7 +123,7 @@ namespace NativeMenu
 				&IsUpscalerActive),
 
 			Dropdown(T(TKEY("sharpness"), "Sharpness"), SharpnessOptions(), &GetSharpness, &SetSharpness, 0.0f,
-				T("native_menu.upscaling.sharpness_desc", "Sharpens the upscaled image."), &IsUpscalerActive),
+				T("native_menu.upscaling.sharpness_desc", "Sharpens the upscaled image."), &IsSharpnessActive),
 		};
 	}
 }

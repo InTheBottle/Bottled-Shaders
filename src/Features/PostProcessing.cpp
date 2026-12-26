@@ -1,49 +1,42 @@
 #include "PostProcessing.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
 
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "Diagnostics/Capture/Helpers.h"
 #include "Features/CSEditor.h"
 #include "IconsTabler.h"
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "imgui_stdlib.h"
 
-#include "Features/Effects11.h"
 #include "Menu.h"
 #include "Menu/Fonts.h"
 #include "Menu/MenuIcons.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "PostProcessingMode.h"
-#include "Presets/PostProcessingPresets.h"
-#include "Profiler.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
-#include "VanillaBinding.h"
 
-#include "PostProcessing/RasterPass.h"
+#include "PostProcessing/ORGPostProcessing.h"
 
 #include "Features/HDRDisplay.h"
 #include "Features/LinearLighting.h"
-#include "Features/Upscaling.h"
 #include "Utils/ColorSpace.h"
+#include "Utils/GameThread.h"
+#include "Utils/NativeHooks.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <format>
+#include "Presets/PostProcessingPresets.h"
 
 namespace
 {
 	constexpr std::array kPointerButtons{ ImGuiMouseButton_Left, ImGuiMouseButton_Right, ImGuiMouseButton_Middle };
 	constexpr std::array kActivateKeys{ ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_GamepadFaceDown };
-
-	// Pipeline shaders decode PreExposure from b5; an unbound slot reads 0 and freezes auto exposure.
-	void BindSharedData()
-	{
-		auto* context = globals::d3d::context;
-		ID3D11Buffer* buffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-		context->CSSetConstantBuffers(5, 2, buffers);
-		context->PSSetConstantBuffers(5, 2, buffers);
-	}
 
 	/** @brief Continues the current line and moves the cursor so an item of @p width ends at the content's right edge. */
 	void RightAlignOnLine(float width)
@@ -64,26 +57,15 @@ namespace
 
 	bool skipVanillaDoF = false;
 	bool skipVanillaBloom = false;
-	std::optional<bool> savedVanillaLensFlare;
+	std::optional<bool> savedVanillaLensFlare;  // game thread
+	bool lensFlareReplaced = false;             // the choice last handed to the game thread
 
 	struct VanillaDoF_IsActive
 	{
 		static bool thunk(RE::ImageSpaceEffectDepthOfField* effect)
 		{
-			return (!skipVanillaDoF || globals::state->permutationData.RenderToUI) && func(effect);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct VanillaBlur_Render
-	{
-		static void thunk(RE::ImageSpaceEffect* effect, RE::BSTriShape* shape, RE::ImageSpaceEffectParam* param)
-		{
-			if (skipVanillaBloom && !globals::state->permutationData.RenderToUI &&
-				effect->effectTextures.capacity() > 0 && effect->effectTextures[0] &&
-				effect->effectTextures[0]->renderTarget == RE::RENDER_TARGETS::kHDR_BLOOM)
-				return;
-			func(effect, shape, param);
+			NativeHooks::Fired<VanillaDoF_IsActive>();
+			return !skipVanillaDoF && func(effect);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -94,6 +76,11 @@ namespace
 	// Which pipeline page the settings UI shows: 0 the effect list, 1 one effect's settings, 2 Cinematic Camera.
 	int pipelinePageNum = 0;
 	int pipelineFeatIdx = 0;
+}
+
+bool PostProcessing::SkipsVanillaBloom()
+{
+	return skipVanillaBloom;
 }
 
 PostProcessFeature* PostProcessing::GetOpenEffectWithDebug() const
@@ -142,7 +129,7 @@ void PostProcessing::DrawSettings()
 	const char* settingsTooltip = T("feature.post_processing.edit_settings_for_this_feature", "Edit settings for this feature.");
 
 	// Draws a read-only checkbox for a forced-on sub-feature and returns true. Otherwise callers bind
-	// `&feat->enabled` themselves: the scene catalog generator only recognises that form as a scene toggle.
+	// `feat->enabled` themselves: the scene catalog generator only recognises that form as a scene toggle.
 	auto isForcedOn = [this](PostProcessFeature& feature) {
 		return feature.IsAutoEnabled() ||
 		       (&feature == GetPipelineFeature<HistogramAutoExposure>(FeaturePipelineIndex::AutoExposure) && GetActivePhysicalCameraState());
@@ -179,7 +166,7 @@ void PostProcessing::DrawSettings()
 		Util::SeparatorTextWithFont(T("feature.post_processing.section_camera", "Camera"), Menu::FontRole::Subheading);
 		{
 			auto& cam = cinematicCamera;
-			ImGui::Checkbox(T("feature.post_processing.cinematic_camera.name", "Cinematic Camera"), &cinematicCamera.settings.Enabled);
+			Util::Checkbox(T("feature.post_processing.cinematic_camera.name", "Cinematic Camera"), cinematicCamera.settings.Enabled);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("%s", T("feature.post_processing.cinematic_camera.description",
 									  "Controls lens, focus, exposure and FOV. Exposure processing runs automatically while the camera is active; other effects must be enabled separately."));
@@ -197,7 +184,7 @@ void PostProcessing::DrawSettings()
 					cam.GetFilmbackPresetName(),
 					state->FocalLengthMM,
 					state->FNumber,
-					cam.settings.Exposure.ShutterAngleDeg,
+					cam.settings.Exposure.Get().ShutterAngleDeg,
 					isoText.c_str(),
 					state->HorizontalFOVDeg,
 					cam.GetFovStateText());
@@ -224,7 +211,7 @@ void PostProcessing::DrawSettings()
 			const bool automatic = isForcedOn(*feat);
 			const bool experimental = feat->IsExperimental();
 			if (!drawForcedEnabled("##Enabled", *feat))
-				ImGui::Checkbox("##Enabled", &feat->enabled);
+				Util::Checkbox("##Enabled", feat->enabled);
 
 			// The name opens the settings too, so the whole row reads as one entry
 			ImGui::SameLine();
@@ -282,17 +269,21 @@ void PostProcessing::DrawSettings()
 			const float headerBottom = ImGui::GetCursorPosY();
 			ImGui::SetCursorPos(ImVec2(ImGui::GetContentRegionMax().x - Util::IconButtonSize(), headerTop));
 			if (Util::IconButton("##RecompileShaders", Icons::TI(ICON_TI_REFRESH),
-					T("feature.post_processing.recompile_shaders_for_this_sub_feature_only", "Recompile shaders for this sub-feature only.")))
-				feat->ClearShaderCache();
+					T("feature.post_processing.recompile_shaders_for_this_sub_feature_only", "Recompile shaders for this sub-feature only."))) {
+				globals::shaderCache->ReloadShaderSources();
+				feat->OnShadersRecompiled();
+				ORGPostProcessing::Get().ClearShaderCache();
+			}
 			ImGui::SetCursorPosY(headerBottom);
 
 			if (!drawForcedEnabled(T("feature.post_processing.enabled", "Enabled"), *feat))
-				ImGui::Checkbox(T("feature.post_processing.enabled", "Enabled"), &feat->enabled);
+				Util::Checkbox(T("feature.post_processing.enabled", "Enabled"), feat->enabled);
 			ImGui::Spacing();
-			if (feat->IsActive())
+			if (feat->IsActive()) {
 				feat->DrawSettings();
-			else
+			} else {
 				Util::SettingHint(T("feature.post_processing.enable_the_feature_to_see_its_settings", "Enable the feature to see its settings."), false);
+			}
 
 			ImGui::PopID();
 		} else {
@@ -304,7 +295,7 @@ void PostProcessing::DrawSettings()
 			T("feature.post_processing.cinematic_camera.description",
 				"Controls lens, focus, exposure and FOV. Exposure processing runs automatically while the camera is active; other effects must be enabled separately."));
 
-		ImGui::Checkbox(T("feature.post_processing.cinematic_camera.name", "Cinematic Camera"), &cinematicCamera.settings.Enabled);
+		Util::Checkbox(T("feature.post_processing.cinematic_camera.name", "Cinematic Camera"), cinematicCamera.settings.Enabled);
 		ImGui::Spacing();
 		if (!cinematicCamera.settings.Enabled)
 			Util::SettingHint(T("feature.post_processing.enable_the_feature_to_see_its_settings", "Enable the feature to see its settings."), false);
@@ -429,7 +420,7 @@ void PostProcessing::SaveSettings(json& o_json)
 			json featureSetting{};
 			pipe->SaveSettings(featureSetting);
 			o_json[pipe->GetType()] = {
-				{ "enabled", pipe->enabled },
+				{ "enabled", pipe->enabled.Get() },
 				{ "settings", featureSetting }
 			};
 		}
@@ -451,22 +442,62 @@ void PostProcessing::ApplyContextualDefaults(json& a_defaults) const
 	}
 }
 
+void PostProcessing::BindPipelineSettings(PostProcessFeature& a_feature, FeaturePipelineIndex a_index)
+{
+	// One name per pipeline slot in FeaturePipelineIndex order. A new instance takes the same variable.
+	static constexpr std::array<std::string_view, static_cast<size_t>(FeaturePipelineIndex::COUNT)> kSlotNames = {
+		"DoF", "Vignette", "LocalExposure", "AutoExposure", "MotionBlur", "PhysicalGlare", "CODBloom", "LensFlare", "PhysicalLens", "Composite",
+		"ColorGrading", "Camera", "Border"
+	};
+	const auto slot = static_cast<size_t>(a_index);
+	if (slot < kSlotNames.size())
+		a_feature.enabled.Bind(CS::SettingRegistry::Declare(std::format("PostProcessing.{}.enabled", kSlotNames[slot])));
+}
+
 void PostProcessing::BuildPipeline()
 {
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::LocalExposure)] = std::make_shared<LocalExposure>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)] = std::make_shared<HistogramAutoExposure>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)] = std::make_shared<ColorGrading>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::MotionBlur)] = std::make_shared<MotionBlur>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::DoF)] = std::make_shared<DoF>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::PhysicalGlare)] = std::make_shared<PhysicalGlare>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::CODBloom)] = std::make_shared<CODBloom>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::LensFlare)] = std::make_shared<LensFlare>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::PhysicalLens)] = std::make_shared<PhysicalLens>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)] = std::make_shared<Composite>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::Vignette)] = std::make_shared<Vignette>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::Camera)] = std::make_shared<Camera>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::Border)] = std::make_shared<Border>();
+	// Spelled out: the scene settings catalog generator discovers the sub-features from these assignments.
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::LocalExposure)] = std::make_unique<LocalExposure>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)] = std::make_unique<HistogramAutoExposure>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)] = std::make_unique<ColorGrading>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::MotionBlur)] = std::make_unique<MotionBlur>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::DoF)] = std::make_unique<DoF>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::PhysicalGlare)] = std::make_unique<PhysicalGlare>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::CODBloom)] = std::make_unique<CODBloom>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::LensFlare)] = std::make_unique<LensFlare>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::PhysicalLens)] = std::make_unique<PhysicalLens>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)] = std::make_unique<Composite>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::Vignette)] = std::make_unique<Vignette>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::Camera)] = std::make_unique<Camera>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::Border)] = std::make_unique<Border>();
+	for (size_t index = 0; index < pipeline.size(); ++index)
+		if (pipeline[index])
+			BindPipelineSettings(*pipeline[index], static_cast<FeaturePipelineIndex>(index));
 	ApplyDefaultEnabledStates();
+}
+
+void PostProcessing::UpdatePipeline()
+{
+	for (auto& pipe : pipeline) {
+		if (pipe && pipe->IsAutoEnabled())
+			pipe->UpdateAutoEnabled();
+	}
+}
+
+std::vector<PostProcessing::FeaturePipelineIndex> PostProcessing::ChainOrder() const
+{
+	std::vector<FeaturePipelineIndex> order;
+	if (bypass)
+		return order;
+	const bool inMainLoadingMenu = globals::state->IsMainLoadingOrFlatMapOpen();
+	for (const bool afterGrading : { false, true }) {
+		for (size_t index = 0; index < pipeline.size(); ++index) {
+			const auto& pipe = pipeline[index];
+			if (pipe && pipe->IsActive() && pipe->DrawAfterColorGrading() == afterGrading && !(inMainLoadingMenu && pipe->DisableInMainLoadingMenu()))
+				order.push_back(static_cast<FeaturePipelineIndex>(index));
+		}
+	}
+	return order;
 }
 
 void PostProcessing::ApplyDefaultEnabledStates()
@@ -497,31 +528,11 @@ void PostProcessing::RestoreDefaultSettings()
 
 void PostProcessing::ClearShaderCache()
 {
-	for (auto& pipe : pipeline) {
-		if (pipe)
-			pipe->ClearShaderCache();
-	}
+	ORGPostProcessing::Get().ClearShaderCache();
 }
 
 void PostProcessing::SetupResources()
 {
-	colorTargets.clear();
-	colorTargetLastUse.clear();
-	colorTargetRetry.clear();
-
-	auto& renderTargets = globals::game::renderer->GetRuntimeData().renderTargets;
-	REX::W32::AsReal(renderTargets[RE::RENDER_TARGETS::kMAIN].texture)->GetDesc(&mainColorDesc);
-	REX::W32::AsReal(renderTargets[RE::RENDER_TARGETS::kMAIN_COPY].texture)->GetDesc(&sceneColorDesc);
-
-	copyCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CopyCB>());
-
-	if (auto rawPtr = reinterpret_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\PostProcessing\\fullscreen.hlsli", {}, "vs_5_0", "FullscreenTriangleVS")))
-		fullscreenVS.attach(rawPtr);
-	if (auto rawPtr = reinterpret_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\PostProcessing\\copy.ps.hlsl", {}, "ps_5_0")))
-		copyPS.attach(rawPtr);
-	if (!fullscreenVS || !copyPS)
-		stl::report_and_fail("Post Processing requires its input/output shaders."sv);
-
 	// The engine can recreate its render targets, so carry settings over to the rebuilt pipeline
 	if (pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)])
 		SaveSettings(pendingSettings);
@@ -529,10 +540,8 @@ void PostProcessing::SetupResources()
 	BuildPipeline();
 
 	for (auto& pipe : pipeline) {
-		if (pipe) {
+		if (pipe)
 			pipe->owner = this;
-			pipe->SetupResources();
-		}
 	}
 
 	bokehResources.Setup();
@@ -541,6 +550,8 @@ void PostProcessing::SetupResources()
 
 	ProcessSettings(pendingSettings);
 	pendingSettings = {};
+
+	ORGPostProcessing::Get().Setup();
 }
 
 void PostProcessing::Reset()
@@ -548,388 +559,32 @@ void PostProcessing::Reset()
 	skipVanillaDoF = false;
 	skipVanillaBloom = false;
 
-	// Cleared per frame rather than only at the end of PreProcess: when Effects11 owns the
-	// tonemap (or the pipeline is bypassed) PreProcess never runs, and a stale flag would
-	// make the next frame we do run read from the wrong buffer.
-	isrefraction = false;
 }
 
-std::optional<PostProcessing::RenderTargetCopy> PostProcessing::PrepareRenderTargetCopy(
-	ID3D11Texture2D* target, PostProcessFeature::TextureInfo source, const CopyCB& conversion)
+PostProcessing::CopyCB PostProcessing::OutputConversion(bool a_colorGraded, bool a_exposureResolved) const
 {
-	if (!target || !source.tex)
-		return std::nullopt;
-
-	const bool convert = conversion.scale != 1.f || conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut;
-	D3D11_TEXTURE2D_DESC srcDesc;
-	source.tex->GetDesc(&srcDesc);
-
-	D3D11_TEXTURE2D_DESC targetDesc;
-	target->GetDesc(&targetDesc);
-
-	if (!convert && srcDesc.Format == targetDesc.Format)
-		return RenderTargetCopy{ target, source, nullptr, conversion };
-
-	if (!copyPS || !fullscreenVS || !source.srv)
-		return std::nullopt;
-
-	auto* scratch = GetColorTarget(source.tex, targetDesc.Width, targetDesc.Height, targetDesc.Format);
-	if (!scratch)
-		return std::nullopt;
-
-	return RenderTargetCopy{ target, source, scratch, conversion };
-}
-
-void PostProcessing::CopyToRenderTarget(const RenderTargetCopy& copy)
-{
-	auto* context = globals::d3d::context;
-	auto* scratch = copy.scratch;
-	if (!scratch) {
-		if (copy.target != copy.source.tex) {
-			globals::profiler->BeginPass("PostProcessing::CopyToTarget");
-			context->CopySubresourceRegion(copy.target, 0, 0, 0, 0, copy.source.tex, 0, nullptr);
-			globals::profiler->EndPass();
-		}
-		return;
-	}
-
-	globals::profiler->BeginPass("PostProcessing::ConvertToTarget");
-	{
-		PostProcessingRaster::RasterPass pass(context);
-
-		copyCB->Update(copy.conversion);
-		ID3D11Buffer* cb = copyCB->CB();
-		context->PSSetConstantBuffers(1, 1, &cb);
-		ID3D11ShaderResourceView* srv = copy.source.srv;
-		context->PSSetShaderResources(0, 1, &srv);
-		pass.SetTargets({ scratch->rtv.get() }, (float)scratch->desc.Width, (float)scratch->desc.Height);
-		pass.SetShaders(fullscreenVS.get(), copyPS.get());
-		pass.Draw();
-
-		srv = nullptr;
-		context->PSSetShaderResources(0, 1, &srv);
-		cb = nullptr;
-		context->PSSetConstantBuffers(1, 1, &cb);
-	}
-
-	context->CopySubresourceRegion(copy.target, 0, 0, 0, 0, scratch->resource.get(), 0, nullptr);
-	globals::profiler->EndPass();
-}
-
-Texture2D* PostProcessing::GetColorTarget(ID3D11Texture2D* input, DXGI_FORMAT format)
-{
-	return GetColorTarget(input, sceneColorDesc.Width, sceneColorDesc.Height,
-		format == DXGI_FORMAT_UNKNOWN ? sceneColorDesc.Format : format);
-}
-
-Texture2D* PostProcessing::GetColorTarget(ID3D11Texture2D* input, UINT width, UINT height, DXGI_FORMAT format)
-{
-	// Writeback can also target formats that only need an RTV.
-	const bool needsShaderViews = format == sceneColorDesc.Format || format == DXGI_FORMAT_R16G16B16A16_FLOAT || format == DXGI_FORMAT_R32G32B32A32_FLOAT;
-	const UINT bindFlags = D3D11_BIND_RENDER_TARGET | (needsShaderViews ? D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS : 0u);
-
-	// Only the current input is live. Two targets per size and format suffice,
-	// even for a pass such as Camera that advances the chain twice.
-	const uint32_t frame = globals::state->frameCount;
-	for (size_t i = 0; i < colorTargets.size(); ++i) {
-		const auto& target = colorTargets[i];
-		if (target->resource.get() != input && target->desc.Width == width &&
-			target->desc.Height == height && target->desc.Format == format && target->desc.BindFlags == bindFlags) {
-			colorTargetLastUse[i] = frame;
-			return target.get();
-		}
-	}
-
-	const auto now = std::chrono::steady_clock::now();
-	const auto key = std::tuple{ width, height, format, bindFlags };
-	if (const auto retry = colorTargetRetry.find(key); retry != colorTargetRetry.end()) {
-		if (now < retry->second)
-			return nullptr;
-		colorTargetRetry.erase(retry);
-	}
-
-	try {
-		const D3D11_TEXTURE2D_DESC desc{
-			.Width = width,
-			.Height = height,
-			.MipLevels = 1,
-			.ArraySize = 1,
-			.Format = format,
-			.SampleDesc = { 1, 0 },
-			.Usage = D3D11_USAGE_DEFAULT,
-			.BindFlags = bindFlags
-		};
-		auto name = std::format("PostProcessing::ColorScratch{}", colorTargetSerial++);
-		auto target = std::make_unique<Texture2D>(desc, name.c_str());
-		target->CreateRTV({ .Format = format, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
-		if (needsShaderViews) {
-			target->CreateSRV({ .Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } });
-			target->CreateUAV({ .Format = format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
-		}
-		colorTargetLastUse.push_back(frame);
-		return colorTargets.emplace_back(std::move(target)).get();
-	} catch (const std::exception& e) {
-		logger::error("[PostProcessing] Could not create a {}x{} color scratch target (format {}, bind flags {}): {}",
-			width, height, static_cast<uint>(format), bindFlags, e.what());
-		colorTargetRetry.emplace(key, now + std::chrono::seconds(5));
-		return nullptr;
-	}
-}
-
-void PostProcessing::ReleaseIdleColorTargets()
-{
-	constexpr uint32_t kIdleFrames = 600;
-	const uint32_t frame = globals::state->frameCount;
-	for (size_t i = colorTargets.size(); i-- > 0;) {
-		if (frame - colorTargetLastUse[i] > kIdleFrames) {
-			colorTargets.erase(colorTargets.begin() + static_cast<std::ptrdiff_t>(i));
-			colorTargetLastUse.erase(colorTargetLastUse.begin() + static_cast<std::ptrdiff_t>(i));
-		}
-	}
-}
-
-bool PostProcessing::BeginLinearProcessing(PostProcessFeature::TextureInfo& texture)
-{
-	// Both pipeline paths start here. Pipeline shaders decode PreExposure from b5, and an unbound slot
-	// reads 0 and freezes auto exposure. PS b4 is left alone: Composite binds its own buffer there.
-	// Bound before the RasterPass below so its restore of PS b0-b5 keeps SharedData on b5.
-	VanillaBinding::BindSharedConstantBuffers(VanillaBinding::SharedBuffers::DataOnly);
-
 	auto& ll = globals::features::linearLighting;
-	if (ll.IsLinearLightingActive())
-		return true;
-
-	auto* texInput = GetColorTarget(texture.tex, mainColorDesc.Width, mainColorDesc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT);
-	if (!texInput)
-		return false;
-
-	auto* context = globals::d3d::context;
-	globals::profiler->BeginPass("PostProcessing::BeginLinear");
-	PostProcessingRaster::RasterPass pass(context);
-	copyCB->Update(CopyCB{ .gamma = Util::ColorSpace::GAME_GAMMA });
-	ID3D11Buffer* cb = copyCB->CB();
-	context->OMSetRenderTargets(0, nullptr, nullptr);
-	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
-	context->PSSetConstantBuffers(1, 1, &cb);
-	context->PSSetShaderResources(0, 1, &texture.srv);
-	pass.SetTargets({ texInput->rtv.get() }, (float)texInput->desc.Width, (float)texInput->desc.Height);
-	pass.SetShaders(fullscreenVS.get(), copyPS.get());
-	pass.Draw();
-	ID3D11ShaderResourceView* srv = nullptr;
-	context->PSSetShaderResources(0, 1, &srv);
-	cb = nullptr;
-	context->PSSetConstantBuffers(1, 1, &cb);
-	globals::profiler->EndPass();
-	texture = { texInput->resource.get(), texInput->srv.get() };
-	return true;
-}
-
-void PostProcessing::DrawFeature(PostProcessFeature& feature, PostProcessFeature::TextureInfo& lastTexColor)
-{
-	if (feature.WritesToMainTexture()) {
-		feature.Draw(lastTexColor);
-	} else {
-		PostProcessFeature::TextureInfo inTex = lastTexColor;
-		feature.Draw(inTex);
-	}
-}
-
-void PostProcessing::DrawBeforeUpscaling()
-{
-	if (!IsPipelineRunning())
-		return;
-
-	auto& upscaling = globals::features::upscaling;
-	if (!upscaling.loaded)
-		return;
-
-	auto renderer = globals::game::renderer;
-	auto state = globals::state;
-
-	bool inMainLoadingMenu = state->IsMainLoadingOrFlatMapOpen();
-	auto gameTexMain = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-	PostProcessFeature::TextureInfo lastTexColor = { REX::W32::AsReal(gameTexMain.texture), REX::W32::AsReal(gameTexMain.SRV) };
-	bool processing = false;
-
-	state->BeginPerfEvent("[Post Processing] Pre-Upscale");
-	BindSharedData();
-
-	// update auto-enabled features
-	for (auto& pipe : pipeline) {
-		if (pipe && pipe->IsAutoEnabled())
-			pipe->UpdateAutoEnabled();
-	}
-
-	// go through each fx
-	for (auto& pipe : pipeline) {
-		if (pipe && pipe->IsActive() && !pipe->DrawAfterColorGrading() && !(inMainLoadingMenu && pipe->DisableInMainLoadingMenu()) && pipe->DrawBeforeUpscaling()) {
-			if (!processing) {
-				globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
-				globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
-				if (!BeginLinearProcessing(lastTexColor))
-					break;
-				processing = true;
-			}
-			DrawFeature(*pipe, lastTexColor);
-		}
-	}
-
-	if (processing) {
-		const CopyCB conversion{ .gamma = globals::features::linearLighting.IsLinearLightingActive() ? 1.f : Util::ColorSpace::GAME_GAMMA_INV };
-		if (const auto copy = PrepareRenderTargetCopy(REX::W32::AsReal(gameTexMain.texture), lastTexColor, conversion))
-			CopyToRenderTarget(*copy);
-	}
-
-	state->EndPerfEvent();
-}
-
-std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_input)
-{
-	if (globals::features::linearLighting.IsLinearLightingActive() &&
-		(globals::state->permutationData.RenderToUI || globals::state->IsMainLoadingOrFlatMapOpen()))
-		return std::nullopt;
-	auto& ll = globals::features::linearLighting;
-	const bool linear = ll.IsLinearLightingActive();
-	if (bypass && (!linear || globals::features::effects11.IsActive()))
-		return std::nullopt;
-
-	auto renderer = globals::game::renderer;
-
-	auto& upscaling = globals::features::upscaling;
-
-	// This runs before the HDR chain, so ISRefraction still has kMAIN_COPY bound as a render
-	// target. D3D11 silently nulls any SRV of a resource that is also an output, which would
-	// make the pipeline sample black instead of the scene.
-	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
-	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
-
-	bool inMainLoadingMenu = globals::state->IsMainLoadingOrFlatMapOpen();
-
-	auto& gameTexMainRT = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-	auto& gameTexMainCopyRT = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN_COPY];
-
-	// The tonemap hook hands us the pass input directly, so no need to probe the bound RTV.
-	// Refraction still routes through kMAIN_COPY without that being reflected in a_input.
-	const bool useMainCopy = isrefraction || a_input == RE::RENDER_TARGETS::kMAIN_COPY;
-	const auto sceneTarget = useMainCopy ? RE::RENDER_TARGETS::kMAIN_COPY : RE::RENDER_TARGETS::kMAIN;
-	isrefraction = false;
-
-	auto gameTexMain = useMainCopy ? gameTexMainCopyRT : gameTexMainRT;
-	PostProcessFeature::TextureInfo lastTexColor = { REX::W32::AsReal(gameTexMain.texture), REX::W32::AsReal(gameTexMain.SRV) };
-	BindSharedData();
-	if (!BeginLinearProcessing(lastTexColor))
-		return sceneTarget;
-	auto gameTexMainAlt = useMainCopy ? gameTexMainRT : gameTexMainCopyRT;
-
-	// update auto-enabled features
-	for (auto& pipe : pipeline) {
-		if (pipe && pipe->IsAutoEnabled())
-			pipe->UpdateAutoEnabled();
-	}
-
-	const auto canDraw = [&](const auto& pipe) {
-		return !bypass && pipe && pipe->IsActive() && !(inMainLoadingMenu && pipe->DisableInMainLoadingMenu()) &&
-		       (!pipe->DrawBeforeUpscaling() || !upscaling.loaded);
-	};
-	const auto& grading = pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)];
-	const auto& composite = pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)];
-	const auto& border = pipeline[static_cast<size_t>(FeaturePipelineIndex::Border)];
-
 	const bool sceneOutput = globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing;
 	const auto sceneGamut = ll.IsACEScgActive() ? Gamut::ACEScg : Gamut::Rec709;
 	const auto displayGamut = globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.settings.enableHDR ? Gamut::Rec2020 : Gamut::Rec709;
-	CopyCB conversion{
-		.inputGamut = sceneGamut,
+	return {
+		.inputGamut = a_colorGraded ? displayGamut : sceneGamut,
 		.outputGamut = sceneOutput ? sceneGamut : displayGamut,
-		.gamma = sceneOutput && !linear ? Util::ColorSpace::GAME_GAMMA_INV : 1.f
+		.gamma = sceneOutput && !ll.IsLinearLightingActive() ? Util::ColorSpace::GAME_GAMMA_INV : 1.f,
+		.scale = a_exposureResolved ? 1.f : 1.f / globals::state->preExposure
 	};
-
-	ColorGrading* fusedGrading = nullptr;
-	Composite::ConversionTarget fusedConversion;
-	if (linear && canDraw(composite)) {
-		if (canDraw(grading)) {
-			fusedGrading = static_cast<ColorGrading*>(grading.get());
-		} else if (gameTexMain.texture && std::ranges::none_of(pipeline, [&](const auto& pipe) {
-					   return canDraw(pipe) && pipe->DrawAfterColorGrading();
-				   })) {
-			// Composite takes a scratch target after the preceding effects have selected
-			// its input. Matching the game target lets writeback use a direct copy.
-			D3D11_TEXTURE2D_DESC targetDesc;
-			REX::W32::AsReal(gameTexMain.texture)->GetDesc(&targetDesc);
-			if (targetDesc.Width == sceneColorDesc.Width && targetDesc.Height == sceneColorDesc.Height &&
-				targetDesc.SampleDesc.Count == 1 && targetDesc.SampleDesc.Quality == 0) {
-				copyCB->Update(conversion);
-				fusedConversion = { targetDesc.Format, copyCB->CB() };
-			}
-		}
-	}
-
-	bool colorGraded = false;
-	bool borderDrawn = false;
-	bool outputConverted = false;
-	bool exposureResolved = !linear || globals::state->preExposure == 1.0f;
-	for (auto& pipe : pipeline) {
-		if (canDraw(pipe) && !pipe->DrawAfterColorGrading()) {
-			auto* input = lastTexColor.tex;
-			if (pipe == composite) {
-				const auto output = static_cast<Composite*>(pipe.get())->Draw(lastTexColor, fusedGrading, fusedConversion);
-				exposureResolved |= lastTexColor.tex != input;
-				colorGraded = output == Composite::Output::Graded;
-				outputConverted = output == Composite::Output::Converted;
-			} else if (pipe == grading) {
-				if (colorGraded)
-					continue;
-				// ISHDR can decode the original scene when an enabled tone mapper cannot run.
-				if (!exposureResolved)
-					return sceneTarget;
-				DrawFeature(*pipe, lastTexColor);
-				colorGraded = lastTexColor.tex != input;
-				if (!colorGraded)
-					return sceneTarget;
-			} else {
-				DrawFeature(*pipe, lastTexColor);
-			}
-		}
-	}
-
-	for (auto& pipe : pipeline) {
-		if (exposureResolved && canDraw(pipe) && pipe->DrawAfterColorGrading()) {
-			auto* input = lastTexColor.tex;
-			DrawFeature(*pipe, lastTexColor);
-			if (pipe == border)
-				borderDrawn = lastTexColor.tex != input;
-		}
-	}
-
-	if (outputConverted) {
-		conversion = {};
-	} else {
-		conversion.inputGamut = colorGraded ? displayGamut : sceneGamut;
-		conversion.scale = exposureResolved ? 1.f : 1.f / globals::state->preExposure;
-	}
-	// Both copies must be ready before either game target is modified. The
-	// alternate is derived from the committed main target, including its format.
-	const auto mainCopy = PrepareRenderTargetCopy(REX::W32::AsReal(gameTexMain.texture), lastTexColor, conversion);
-	if (!mainCopy)
-		return sceneTarget;
-	const auto alternateCopy = PrepareRenderTargetCopy(REX::W32::AsReal(gameTexMainAlt.texture), { REX::W32::AsReal(gameTexMain.texture), REX::W32::AsReal(gameTexMain.SRV) }, CopyCB{});
-	if (!alternateCopy)
-		return sceneTarget;
-
-	CopyToRenderTarget(*mainCopy);
-	CopyToRenderTarget(*alternateCopy);
-
-	if (borderDrawn && upscaling.ShouldUseFrameGenerationThisFrame() && !globals::state->permutationData.RenderToUI)
-		static_cast<Border*>(border.get())->ClearMotionVectorsForFrameGen();
-
-	return std::nullopt;
 }
 
-bool PostProcessing::WantsTonemapOwnership() const
+bool PostProcessing::WantsTonemapOwnership(bool a_mainOrLoadingOpen) const
 {
 	// Bypassed under Effects 11, whose preset tonemaps even with Linear Lighting on.
 	if (!bypass && globals::features::linearLighting.IsLinearLightingActive())
-		return !globals::state->IsMainLoadingOrFlatMapOpen();
+		return !a_mainOrLoadingOpen && !globals::state->IsFlatWorldMapOpen();
+	// On the render graph the chain runs only at the world's post stage. The main menu's and loading screen's models tonemap after
+	// it, so no chain runs for them. ISHDR passes the scene through untonemapped while Post Processing owns the tonemap, so there the
+	// vanilla tonemap keeps it.
+	if (a_mainOrLoadingOpen && ORGPostProcessing::Get().IsActive())
+		return false;
 	return !bypass;
 }
 
@@ -940,7 +595,7 @@ bool PostProcessing::IsPipelineRunning() const
 
 bool PostProcessing::WantsAutoHDR() const
 {
-	if (globals::state->IsPostProcessingFallback() || globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing)
+	if (globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing)
 		return false;
 
 	auto* colorGrading = static_cast<const ColorGrading*>(pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)].get());
@@ -949,7 +604,7 @@ bool PostProcessing::WantsAutoHDR() const
 
 void PostProcessing::UpdateVanillaEffects(bool active)
 {
-	const bool runnable = active && loaded && !bypass && globals::shaderCache->IsEnabled();
+	const bool runnable = active && loaded && !bypass;
 	const bool inMainLoadingMenu = globals::state->IsMainLoadingOrFlatMapOpen();
 	const bool linear = globals::features::linearLighting.IsLinearLightingActive();
 	const auto replaces = [&](FeaturePipelineIndex idx) {
@@ -961,28 +616,23 @@ void PostProcessing::UpdateVanillaEffects(bool active)
 	skipVanillaDoF = replaces(FeaturePipelineIndex::DoF);
 	skipVanillaBloom = globals::state->enablePShaders && globals::state->ShaderEnabled(RE::BSShader::Type::ImageSpace) &&
 	                   (replaces(FeaturePipelineIndex::PhysicalGlare) || replaces(FeaturePipelineIndex::CODBloom));
-	if (skipVanillaBloom) {
-		using enum RE::ImageSpaceManager::ImageSpaceEffectEnum;
-		static const std::array<uint32_t, 2> tonemapShaders{
-			RE::ImageSpaceManager::GetCurrentIndex(ISHDRTonemapBlendCinematic),
-			RE::ImageSpaceManager::GetCurrentIndex(ISHDRTonemapBlendCinematicFade)
-		};
-		skipVanillaBloom = globals::shaderCache->blockedKeyIndex == -1 &&
-		                   globals::shaderCache->HasPixelShaders(RE::BSShader::Type::ImageSpace, tonemapShaders);
-	}
-
-	static auto* lensFlare = RE::GetINISetting("bLensFlare:ImageSpace");
-	if (lensFlare) {
-		if (replaces(FeaturePipelineIndex::LensFlare)) {
-			if (!savedVanillaLensFlare) {
-				savedVanillaLensFlare = lensFlare->data.b;
-				lensFlare->data.b = false;
+	// A settings change writes the vanilla lens flare's INI value: game state, written on the game thread when the choice changes.
+	const bool replaceLensFlare = replaces(FeaturePipelineIndex::LensFlare);
+	if (std::exchange(lensFlareReplaced, replaceLensFlare) != replaceLensFlare)
+		GameThread::Write(GameWrite::kLensFlareIni, [replaceLensFlare] {
+			static auto* lensFlare = CS_ENGINE_READ(Ini, Other, RE::GetINISetting("bLensFlare:ImageSpace"));
+			if (!lensFlare)
+				return;
+			if (replaceLensFlare) {
+				if (!savedVanillaLensFlare) {
+					savedVanillaLensFlare = lensFlare->data.b;
+					lensFlare->data.b = false;
+				}
+			} else if (savedVanillaLensFlare) {
+				lensFlare->data.b = *savedVanillaLensFlare;
+				savedVanillaLensFlare.reset();
 			}
-		} else if (savedVanillaLensFlare) {
-			lensFlare->data.b = *savedVanillaLensFlare;
-			savedVanillaLensFlare.reset();
-		}
-	}
+		});
 }
 
 void PostProcessing::Prepass()
@@ -994,38 +644,112 @@ void PostProcessing::Prepass()
 		UpdateVanillaEffects(globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing);
 	}
 
-	ReleaseIdleColorTargets();
-	for (auto& pipe : pipeline) {
-		if (pipe && !pipe->IsActive())
-			pipe->ReleaseIdleResources();
+	// The frame's ImageSpace data, from the adopted snapshot.
+	if (const Block* block = Snapshot::CurrentBlock<Block>())
+		imageSpaceManager->gameISData = block->imageSpace;
+}
+
+PostProcessing::Block::Target PostProcessing::Block::Target::Drawn() const
+{
+	Target drawn = *this;
+	if (hasPoint)
+		CinematicCamera::FocusResolver::DrawnFocus(point, drawn.projected, drawn.coord, drawn.distance);
+	return drawn;
+}
+
+void PostProcessing::Capture(Snapshot::Builder& a_builder)
+{
+	auto& self = globals::features::postProcessing;
+	if (!self.loaded)
+		return;
+	Block block{};
+
+	if (const auto* imageSpace = CS_ENGINE_READ(ImageSpace, CapturePoint, RE::ImageSpaceManager::GetSingleton())) {
+		const auto& runtime = imageSpace->GetRuntimeData();
+		block.imageSpace = runtime.data;
+		if (runtime.overrideBaseData)
+			block.imageSpace.baseData = *runtime.overrideBaseData;
+		else if (runtime.currentBaseData)
+			block.imageSpace.baseData = *runtime.currentBaseData;
 	}
 
+	// The Cinematic Camera writes the game's world FOV, so it updates here, once per game update.
 	{
-		auto graphicsState = globals::game::graphicsState;
+		const auto* graphicsState = CS_ENGINE_READ(GraphicsState, CapturePoint, globals::game::graphicsState);
 		const float aspect = graphicsState && graphicsState->screenHeight > 0 ?
 		                         (float)graphicsState->screenWidth / (float)graphicsState->screenHeight :
 		                         16.0f / 9.0f;
-		const bool runnable = IsPipelineRunning() && !globals::state->IsMainLoadingOrFlatMapOpen();
-		cinematicCamera.Update(runnable, aspect);
+		const auto& menus = a_builder.Built().menus;
+		// The captured menus, not the render frame's owner: the render side resolves that from its own frame's menus.
+		const bool runnable = !self.bypass && !menus.main && !menus.loading && !(menus.map && globals::state->flatWorldMapLoaded) &&
+		                      globals::state->TonemapOwnerFor(false) == State::TonemapOwner::kPostProcessing;
+		self.cinematicCamera.Update(runnable, aspect);
+		if (const auto* state = self.cinematicCamera.GetState()) {
+			block.cameraValid = true;
+			block.camera = *state;
+		}
 	}
 
-	// Update gameISData
-	const auto ImageSpace = RE::ImageSpaceManager::GetSingleton();
-	if (!ImageSpace)
-		return;
-	const auto& iSRuntimeData = ImageSpace->GetRuntimeData();
-	imageSpaceManager->gameISData = iSRuntimeData.data;
-	if (const auto& overrideBaseData = iSRuntimeData.overrideBaseData) {
-		imageSpaceManager->gameISData.baseData = *overrideBaseData;
-	} else if (const auto& currentBaseData = iSRuntimeData.currentBaseData) {
-		imageSpaceManager->gameISData.baseData = *currentBaseData;
+	// The focus targets, by the DoF console-selection preference. The render thread may replace the DoF instance (SyncPipelineResources),
+	// so its settings are read by name.
+	static const CS::AdoptedSetting<bool> consoleSelection{ "PostProcessing.DoF.consoleSelection" };
+	static const CS::AdoptedSetting<bool> targetFocus{ "PostProcessing.DoF.targetFocus" };
+	const bool console = consoleSelection.Get();
+	auto& resolver = self.cinematicCamera.focusResolver;
+	const auto resolve = [&](RE::TESObjectREFR* a_ref) {
+		// Only the point: the render side measures it from the drawn camera (Target::Drawn).
+		return Block::Target{ .found = true, .hasPoint = true, .point = resolver.GetReferenceFocusPosition(a_ref) };
+	};
+	block.consoleRefSet = console;
+	if (block.cameraValid && block.camera.Mode == CinematicCamera::FocusMode::Target)
+		block.cameraTarget = resolver.ResolveTarget(console, block.consoleRef);
+	else if (targetFocus.Get()) {
+		if (auto* target = resolver.FindTarget(console, block.consoleRef))
+			block.dofTarget = resolve(target);
 	}
+	if (auto* player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player)) {
+		auto* ui = CS_ENGINE_READ(UI, CapturePoint, globals::game::ui);
+		block.raceMenu = ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME);
+		if (block.raceMenu)
+			block.player = resolve(player);
+	}
+	a_builder.Set(block);
+}
+
+std::string PostProcessing::DescribeState() const
+{
+	static constexpr std::array kOwners{ "vanilla", "Post Processing", "Effects11" };
+	const auto owner = static_cast<std::size_t>(globals::state->PeekTonemapOwner());
+	json j;
+	j["bypass"] = bypass;
+	j["tonemapOwner"] = owner < kOwners.size() ? kOwners[owner] : "unknown";
+	j["mainOrLoadingMenu"] = globals::state->IsMainOrLoadingMenuOpen();
+	j["linearLighting"] = globals::features::linearLighting.IsLinearLightingActive();
+	j["onGraph"] = ORGPostProcessing::Get().IsActive();
+	j["chainRan"] = ORGPostProcessing::Get().IsActive() && ORGPostProcessing::Get().Ran();
+	auto& effects = j["effects"] = json::array();
+	for (const auto& effect : pipeline)
+		if (effect)
+			effects.push_back({ { "name", effect->GetType() }, { "enabled", effect->enabled.Get() }, { "active", effect->IsActive() } });
+	auto& chain = j["chain"] = json::array();
+	for (const auto index : ChainOrder())
+		chain.push_back(pipeline[static_cast<std::size_t>(index)]->GetType());
+	if (const auto* block = Snapshot::CurrentBlock<Block>()) {
+		const auto target = [](const Block::Target& a_target) {
+			return json{ { "found", a_target.found }, { "projected", a_target.projected }, { "distance", a_target.distance } };
+		};
+		j["cinematicCamera"] = block->cameraValid;
+		j["focus"] = { { "dof", target(block->dofTarget) }, { "player", target(block->player) }, { "raceMenu", block->raceMenu } };
+	}
+	return j.dump(1);
 }
 
 void PostProcessing::PostPostLoad()
 {
+	Diagnostics::Capture::RegisterSnapshot("post-processing.json", Diagnostics::Capture::Thread::Render, Diagnostics::Capture::Moment::StartAndEnd,
+		[](std::string_view) { return globals::features::postProcessing.DescribeState(); });
+	Snapshot::RegisterCapture(&PostProcessing::Capture);
 	logger::info("Hooking preprocess passes");
 	stl::write_vfunc<0x6, VanillaDoF_IsActive>(RE::VTABLE_ImageSpaceEffectDepthOfField[0]);
-	stl::write_vfunc<0x1, VanillaBlur_Render>(RE::VTABLE_ImageSpaceEffectBlur[0]);
-	stl::write_vfunc<0x2, BSImagespaceShaderRefraction_SetupTechnique>(RE::VTABLE_BSImagespaceShaderRefraction[0]);
+	NativeHooks::Reached<VanillaDoF_IsActive>("a frame whose post chain reads the engine's image effects");
 }

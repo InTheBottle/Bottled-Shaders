@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Snapshot/FrameSnapshot.h"
 
 #pragma warning(push)
 #pragma warning(disable: 4324)
@@ -132,15 +133,33 @@ public:
 
 	/** @brief Builds the per-frame constant buffer data including weather state and settings. */
 	PerFrame GetCommonBufferData() const;
+	/// Raining as the feature buffer last got it, so as the shaders read it. Render owner.
+	float uploadedRaining = 0.0f;
 
-	mutable PerFrame lastPerFrame{};
-	bool IsDry(RE::BSRenderPass* a_pass, uint32_t a_descriptor) const;
+	/**
+	* @brief Wetness Effects' snapshot block: the weathers' rain and wetness, computed from the sky on the game thread. The rain
+	* clock steps by the snapshot's game time, once per new snapshot.
+	*/
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::WetnessEffects;
+
+		bool sky = false;            // there is a sky
+		bool fullSky = false;        // Sky::mode is kFull
+		bool precipitation = false;  // the sky has a precipitation object
+		float raining = 0.0f;        // the weathers' rain intensity, faded as Sky::IsRaining fades it
+		float wetness = 0.0f;        // the weathers' wetness, current plus last, at most 1
+		float puddleWetness = 0.0f;  // the same for puddles
+		float4 loadedArea{ 0.0f, 0.0f, 1e9f, 0.0f };  ///< Centre and half-width of the loaded cells; everywhere in interiors
+		bool operator==(const Block&) const = default;
+	};
+
+	/** @brief Fills the block. Registered with Snapshot::RegisterCapture in PostPostLoad. Game thread. */
+	static void Capture(Snapshot::Builder& a_builder);
 
 	/** @brief Advances the rain animation clock; runs once per frame, however often the feature buffer is rebuilt. */
 	virtual void Reset() override;
 
-	/** @brief Updates wetness state and binds the per-frame constant buffer. */
-	virtual void Prepass() override;
 	/** @brief Detects Splashes of Storms mod presence for compatibility handling. */
 	virtual void PostPostLoad() override;
 
@@ -205,6 +224,7 @@ private:
 	void DrawWeatherAnalysis() const;
 
 	size_t rainTimer = 0;  // microseconds; size_t for precision
+	Snapshot::UpdateTick steppedSnapshot;  // the snapshot the rain clock last stepped for
 	bool splashesOfStormsLoaded = false;
 
 	// Weather wetness calculation result for debug display

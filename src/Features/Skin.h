@@ -8,8 +8,10 @@
 #include "Skin/Persistence/Characters.h"
 #include "Skin/Runtime/Surfaces.h"
 #include "Skin/Runtime/Textures.h"
+#include "Snapshot/FrameSnapshot.h"
 
 #include <mutex>
+#include <vector>
 
 struct Skin : Feature
 {
@@ -18,6 +20,10 @@ struct Skin : Feature
 		static Skin singleton;
 		return &singleton;
 	}
+	/** @brief Start-up: Skin's rows in the holder table (Snapshot/Holders.h). */
+	static bool RegisterHolders();
+	/** @brief Main thread, at the world's end: drops the geometry entries no editor surface names, as a prune does once they aged. */
+	static void LeaveWorld();
 	std::string GetName() override { return "Advanced Skin"; }
 	std::string GetDisplayName() override { return T("feature.skin.name", "Advanced Skin"); }
 	std::string GetShortName() override { return "Skin"; }
@@ -38,16 +44,19 @@ struct Skin : Feature
 	void SaveSettings(json& a_json) override;
 	void Prepass() override;
 	void PostPostLoad() override;
-	void SetupResources() override;
 	void DataLoaded() override;
 	void GameReset() override;
 	void DrawMaterialEditor();
 	/// Page header subtitle and right-aligned page actions, drawn by the CS Editor beside the page title.
 	std::string GetEditorSubtitle();
 	void DrawEditorPageActions();
-	void SetShaderResources(ID3D11DeviceContext* a_context);
-	void BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass);
-	void RestoreSampler();
+	/**
+	 * @brief Per-geometry wetness (sweat, water submersion, fade) of the actor that owns a geometry, from the adopted snapshot's
+	 * WetnessBlock. Public for Drawcall Limit Fix, whose game half fills the per-geometry value of its draws from the snapshot it builds.
+	 * @param a_gear The value for the actor's clothing, armour and hair, which soak and dry on their own.
+	 * @return (sweat, waterWetness, waterLineZ, external wetness or rain soak); zero for a geometry no captured actor owns.
+	 */
+	float4 GetWetness(RE::BSGeometry* a_geometry, bool a_gear = false);
 
 	struct ExternalWetness
 	{
@@ -58,7 +67,21 @@ struct Skin : Feature
 	std::unordered_map<uint32_t, ExternalWetness> externalWetnessMap;
 	void SetExternalWetness(uint32_t a_formID, float a_sweat, float a_wet);
 	void ClearExternalWetness(uint32_t a_formID);
-	float4 currentWetness{ 0, 0, 0, 0 };
+
+	/** @brief Every loaded actor's wetness for the update, taken on the game side (CaptureWetness). Sorted by actor. */
+	struct WetnessBlock
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::SkinWetness;
+		struct Entry
+		{
+			const RE::TESObjectREFR* actor = nullptr;  // identity only: the render side never dereferences it
+			float4 wetness{ 0, 0, 0, 0 };
+			float4 gear{ 0, 0, 0, 0 };
+			bool operator==(const Entry&) const = default;
+		};
+		std::vector<Entry> actors;
+		bool operator==(const WetnessBlock&) const = default;
+	};
 
 	struct Settings
 	{
@@ -70,11 +93,11 @@ struct Skin : Feature
 		float StartSweat = 0.75f;
 		float FullSweat = 0.15f;
 		float4 WetParams{ 512.0f, 0.7f, 10.0f, 4.0f };
-		bool GearWetness = true;      ///< Clothing, armour and hair soak in rain and water, then dry.
-		float GearSoakTime = 30.0f;   ///< Seconds of steady rain until gear is soaked.
-		float GearDryTime = 120.0f;   ///< Seconds soaked gear takes to dry.
-		float GearDarkening = 1.5f;   ///< How much soaked gear darkens.
-		float GearGloss = 0.55f;      ///< Sheen of the water film on soaked gear.
+		bool GearWetness = true;     ///< Clothing, armour and hair soak in rain and water, then dry.
+		float GearSoakTime = 30.0f;  ///< Seconds of steady rain until gear is soaked.
+		float GearDryTime = 120.0f;  ///< Seconds soaked gear takes to dry.
+		float GearDarkening = 1.5f;  ///< How much soaked gear darkens.
+		float GearGloss = 0.55f;     ///< Sheen of the water film on soaked gear.
 		/// Mod folder that receives material files saved by the editor; empty means the game's Data folder.
 		std::string MaterialOutputFolder;
 	} settings;
@@ -90,17 +113,74 @@ struct Skin : Feature
 		float4 wetParams;
 		float4 shadowParams;
 	};
-	struct alignas(16) PerGeometryData
-	{
-		float4 skinPerGeometry;
-		float4 materialFlags;
-		SkinData profile;
-		float4 gearParams;  ///< Darkening, gloss, patch noise scale, enabled.
-	};
 	static_assert(sizeof(SkinData) == 128);
-	static_assert(sizeof(PerGeometryData) == 176);
 	SkinData GetCommonBufferData();
 
+	/// A geometry's material, less the wetness.
+	struct GeometryMaterial
+	{
+		float4 materialFlags{ 0, 0, 0, 0 };  ///< t71 bound, t74 bound, t72 is a BC5 normal-only map, thickness.
+		SkinData profile{};
+		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, SkinMaterials::TextureCount> views;  ///< t71, t74 and t72; null when absent.
+		std::optional<float> previewWetness;                             ///< The editor's preview sweat, replacing the actor's wetness.
+		winrt::com_ptr<ID3D11ShaderResourceView> subsurface;                                      ///< The native skin (_sk) texture, which drives the thickness.
+		float4 gearParams{ 0, 0, 0, 0 };                                                          ///< Darkening, gloss, patch noise scale, enabled.
+	};
+	/**
+	 * @brief Resolves a geometry's material for Drawcall Limit Fix's rows, from its live engine state. Observes the geometry, so a new
+	 * one is prepared at the next Prepass. Render thread.
+	 */
+	GeometryMaterial ResolveGeometryMaterial(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_property);
+
+	/**
+	* @brief Everything ResolveGeometryMaterial and the owner check read from a geometry's engine state, taken at once: the simulation
+	* publication's surface record, made where the actor's record is made. Pointers are keys, never followed.
+	*/
+	struct SurfaceInputs
+	{
+		const void* property = nullptr;
+		const void* material = nullptr;
+		const void* textureSet = nullptr;
+		const void* diffuse = nullptr;
+		const void* normal = nullptr;
+		const void* parent = nullptr;
+		const void* alpha = nullptr;
+		std::uint64_t flags = 0;  // the property's flags
+		bool blending = false;    // the alpha property blends
+		bool compatible = false;  // SkinMaterials::IsCompatible
+		bool gear = false;                                    // IsGearSurface
+		winrt::com_ptr<ID3D11ShaderResourceView> subsurface;  // SubsurfaceView (compatible surfaces only)
+		RE::ActorHandle owner;    // SkinSurfaces::Owner (compatible surfaces only)
+		// Compatible surfaces only:
+		bool overlay = false;  // SkinSurfaces::IsRaceMenuOverlay
+		bool head = false;
+		bool thickness = false;
+		std::string target;  // SkinCharacters::TargetOf(owner).key
+		std::string diffuseKey;
+		std::string normalKey;
+		std::string specularKey;
+
+		/** @brief The pointers, flags and owner: the strings and part flags follow from them. */
+		bool SameKeys(const SurfaceInputs& a_other) const;
+		bool operator==(const SurfaceInputs&) const = default;
+	};
+	/** @brief Whether a surface soaks: an actor's skinned clothing, armour or hair. */
+	static bool IsGearSurface(const RE::BSShaderProperty* a_property);
+	/** @brief The view of a skin surface's native skin (_sk) texture, the engine's black one without it. */
+	static winrt::com_ptr<ID3D11ShaderResourceView> SubsurfaceView(const RE::BSShaderProperty* a_property);
+	/** @brief The keys, flags and owner of a_geometry's surface. Any thread that may read the geometry. */
+	static void ReadSurfaceKeys(RE::BSGeometry* a_geometry, SurfaceInputs& a_out);
+	/** @brief The whole surface: ReadSurfaceKeys, then the texture keys, part flags and target. */
+	static SurfaceInputs ReadSurface(RE::BSGeometry* a_geometry);
+	/** @brief ResolveGeometryMaterial from a surface record instead of the engine. a_geometry is a key the entry holds. Locked. */
+	GeometryMaterial ResolveGeometryMaterial(RE::BSGeometry* a_geometry, const SurfaceInputs& a_inputs);
+	/**
+	 * @brief Changes whenever ResolveGeometryMaterial could return something else for a geometry whose property, material,
+	 * textures and parent are unchanged. Drawcall Limit Fix keeps a geometry's material until it changes. Render thread.
+	 */
+	uint64_t MaterialRevision();
+	/// The detail normal sampler (s15).
+	static D3D11_SAMPLER_DESC DetailSamplerDesc();
 	enum class Layer
 	{
 		Material,          ///< The texture material file shared by everyone showing the texture.
@@ -124,11 +204,14 @@ private:
 	struct GeometryEntry
 	{
 		RE::NiPointer<RE::BSGeometry> geometry;
-		RE::NiPointer<RE::BSShaderProperty> property;
+		RE::NiPointer<RE::BSShaderProperty> property;  ///< Held when observed live; null when observed from a surface record.
+		const void* propertyKey = nullptr;
+		bool compatible = false;  ///< The surface record's IsCompatible, for an entry observed from it.
 		const RE::BSShaderMaterial* materialPointer = nullptr;
 		const RE::BSTextureSet* textureSet = nullptr;
 		const RE::NiSourceTexture* diffuse = nullptr;
 		const RE::NiSourceTexture* normal = nullptr;
+		winrt::com_ptr<ID3D11ShaderResourceView> subsurface;
 		RE::NiAVObject* parent = nullptr;
 		RE::ActorHandle actor;
 		std::string target;  ///< `SkinCharacters::Target::key` of the owner; empty when it has none.
@@ -145,14 +228,32 @@ private:
 		bool ready = false;
 		bool head = false;
 		bool thickness = false;
+		bool stale = false;  ///< Its actor no longer owns it, or its property is not a skin's (RevalidateOwners).
 	};
+	/**
+	 * @brief Marks the entries whose actor no longer owns the geometry, or whose property is not compatible: walks actors' 3D and
+	 * reads properties, so it is game-side work, at the snapshot capture.
+	 */
+	void RevalidateOwners(const Snapshot::FrameSnapshot* a_snapshot);
+	/** @brief Drops entries no draw observed for 600 render frames. Game side, at the capture. Locked. */
+	void PruneGeometries();
+	/** @brief Whether a_entry is stale: its actor no longer owns a_geometry, or its property is not compatible. Game-side reads, no lock. */
+	static bool IsStale(RE::BSGeometry* a_geometry, const GeometryEntry& a_entry);
+	static void Capture(Snapshot::Builder& a_builder);
+	/**
+	 * @brief Fills WetnessBlock: reads each loaded actor's stamina, water and position, and steps its fades by the update's game
+	 * time. Game side, under the lock.
+	 */
+	void CaptureWetness(Snapshot::Builder& a_builder);
+	/** @brief An actor's fading wetness. Game side. */
 	struct ActorWetnessCacheEntry
 	{
+		const RE::TESObjectREFR* actor = nullptr;  // identity check only; never dereferenced from the cache
 		float4 wetness{ 0, 0, 0, 0 };
+		uint32_t capture = 0;  // the wetness capture that last saw the actor
 		float4 output{ 0, 0, 0, 0 };
 		float externalSweat = 0.0f;
 		float externalWet = 0.0f;
-		uint32_t frameCount = 0;
 		float4 gearOutput{ 0, 0, 0, 0 };
 		double clock = 0.0;
 		float soak = 0.0f;
@@ -164,12 +265,19 @@ private:
 	};
 	struct GearWeather
 	{
-		uint32_t frame = UINT32_MAX;
 		uint32_t picks = 0;
 		float rain = 0.0f;
 		float wetness = 0.0f;
 		double clock = 0.0;
 	};
+	GearWeather gearWeather;
+	void UpdateGearWetness(RE::FormID a_formID, const RE::NiPoint3& a_position, ActorWetnessCacheEntry& a_entry, bool a_inWater, float a_depth);
+	uint32_t wetnessCaptures = 0;
+	// The NPCs' entries, read once a lane step (Simulation::NpcGeneration) and reused until the next; the fade time between.
+	Snapshot::LaneStep wetnessNpcGeneration;
+	float wetnessNpcFadeSeconds = 0.0f;
+	uint32_t wetnessNpcCapture = 0;  // the capture of the last NPC read
+	std::vector<WetnessBlock::Entry> wetnessNpcEntries;
 	struct Editor
 	{
 		struct Surface
@@ -233,22 +341,29 @@ private:
 	std::unordered_map<std::string, bool> conventionResources;
 	static constexpr std::array<std::string_view, 2> ConventionSuffixes{ "_rfaos.dds", "_wet.dds" };
 	std::unordered_map<uint32_t, ActorWetnessCacheEntry> actorWetnessMap;
-	GearWeather gearWeather;
-	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, SkinMaterials::TextureCount> pendingViews;
-	ID3D11ShaderResourceView* pendingSubsurface = nullptr;
-	winrt::com_ptr<ID3D11SamplerState> detailSampler;
-	winrt::com_ptr<ID3D11SamplerState> savedSampler;
-	bool samplerBound = false;
-	eastl::unique_ptr<ConstantBuffer> PerGeometryCB;
-	PerGeometryData uploadedPerGeometryData{};
-	bool perGeometryUploaded = false;
 	Editor editor;
 	uint64_t revision = 1;
 	uint64_t characterRevision = 0;
+	uint64_t preparedRevision = 0;  ///< Counts Prepass's changes to geometry entries and textures.
+	/// What ResolveGeometryMaterial reads besides a geometry's entry, as MaterialRevision last saw it.
+	struct MaterialInputs
+	{
+		uint64_t revision = 0, characterRevision = 0, preparedRevision = 0;
+		bool enableSkin = false;
+		SkinMaterials::Parameters defaultProfile;
+		float extraSkinWetness = 0.0f;
+		float4 wetParams;
+		bool editorOpen = false;
+		float previewWetness = -1.0f;
+		std::string draftKey, draftTarget;
+		bool operator==(const MaterialInputs&) const = default;
+	} materialInputs;
+	uint64_t materialRevision = 0;
 	std::array<SkinData, 2> defaultData{};  ///< Body and head.
 	uint64_t defaultDataRevision = 0;
 	bool texturesDirty = false;
-	uint32_t lastPrune = 0;
+	uint32_t lastPrune = 0;         ///< the render frame of the last geometry prune
+	uint32_t lastTexturePrune = 0;  ///< the render frame of the last texture prune
 
 	void Invalidate(bool a_resources = false);
 	std::shared_ptr<TextureEntry> RequestTexture(const std::string& a_path);
@@ -266,9 +381,10 @@ private:
 	/** @brief Common settings as shader data, rebuilt when `revision` moves on. */
 	const SkinData& GetDefaultData(bool a_head);
 	GeometryEntry& Observe(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_property);
+	GeometryEntry& Observe(RE::BSGeometry* a_geometry, const SurfaceInputs& a_inputs);
+	GeometryMaterial MaterialOf(GeometryEntry& a_entry, GeometryMaterial a_result);
 
 	// Editor
-	bool EditorDirty() const;
 	bool MaterialDirty() const;
 	bool CharacterDirty() const;
 	bool LayerDirty(Layer a_layer) const;
@@ -310,19 +426,6 @@ private:
 	void DrawEditorDialogs();
 	void DrawGlobalSettings();
 	float GetWaterHeight(const RE::TESObjectREFR* a_ref, const RE::NiPoint3& a_pos);
-	float4 GetWetness(RE::BSGeometry* a_geometry, bool a_gear = false);
-	void UpdateGearWetness(RE::Actor* a_actor, ActorWetnessCacheEntry& a_entry, bool a_inWater, float a_depth, float a_positionZ);
-	struct Hooks
-	{
-		struct SetupGeometry
-		{
-			static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_flags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-		struct RestoreGeometry
-		{
-			static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_flags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-	};
+	/** @brief GetWaterHeight with the reference's own water height already read (a_own; -NI_INFINITY when it has none). */
+	static float WaterHeightAt(float a_own, const RE::NiPoint3& a_pos);
 };

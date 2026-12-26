@@ -51,7 +51,7 @@ namespace HairBacklighting
 	void AddDirectLight(inout DirectLightingOutput lightingOutput, DirectContext context, float3 geometricNormal, float3 baseColor)
 	{
 		// Lashes and brows (IsEye) stand off the face, so GetThinness takes them for the outline of the head behind them.
-		if (SharedData::hairBacklightingSettings.Enable == 0 || (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0)
+		if (SharedData::hairBacklightingSettings.Enable == 0 || IsEyeMaterial())
 			return;
 
 		const float3 V = normalize(context.viewDir);

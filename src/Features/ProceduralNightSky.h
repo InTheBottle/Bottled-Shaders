@@ -64,6 +64,7 @@ struct ProceduralNightSky : Feature
 	virtual inline std::string GetName() override { return "Procedural Night Sky"; }
 	virtual std::string GetDisplayName() override { return T("feature.procedural_night_sky.name", "Procedural Night Sky"); }
 	virtual inline std::string GetShortName() override { return "ProceduralNightSky"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSkyAndWeather; }
 	virtual inline std::string_view GetShaderDefineName() override { return "PROCEDURAL_NIGHT_SKY"; }
 	virtual inline bool HasShaderDefine(RE::BSShader::Type shaderType) override { return shaderType == RE::BSShader::Type::Sky; }

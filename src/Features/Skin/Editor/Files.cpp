@@ -1,4 +1,5 @@
 #include "Files.h"
+#include "Utils/Hash.h"
 
 #include "../Runtime/Textures.h"
 #include "Utils/FileSystem.h"
@@ -46,12 +47,6 @@ namespace SkinEditor
 		outputs[OutputKey(a_resource)] = std::filesystem::absolute(a_file);
 	}
 
-	void ForgetOutputs()
-	{
-		std::lock_guard lock(outputMutex);
-		outputs.clear();
-	}
-
 	std::string UTF8(const std::filesystem::path& a_path)
 	{
 		return Util::PathHelpers::ToUtf8(a_path);
@@ -59,10 +54,7 @@ namespace SkinEditor
 
 	uint64_t Fingerprint(std::span<const uint8_t> a_bytes)
 	{
-		uint64_t value = 14695981039346656037ULL;
-		for (auto byte : a_bytes)
-			value = (value ^ byte) * 1099511628211ULL;
-		return value;
+		return Util::Fnv1a{}.Bytes(a_bytes.data(), a_bytes.size()).Value();
 	}
 
 	std::optional<Bytes> FindResource(const std::string& a_path)

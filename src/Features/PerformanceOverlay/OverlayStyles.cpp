@@ -2,15 +2,17 @@
  * @file OverlayStyles.cpp
  * @brief The performance overlay's visual styles: the Classic layout's sections and the other presets.
  *
- * Every style reads the metrics PerformanceOverlay::UpdateGraphValues keeps (smoothed FPS and frametime,
- * Avg / 1% low / min / max over the rolling window, frame history) plus VRAM and draw calls; only the
+ * Every style reads the metrics PerformanceOverlay::UpdateMetrics keeps (smoothed FPS and frametime,
+ * Avg / 1% low / min / max over the frame history, and the history itself) plus VRAM and draw calls; only the
  * presentation differs. Values sit in fixed-width, right-aligned slots so changing digits don't move the
  * text around them, and the window auto-sizes to its content.
  */
 
+#include "Features/DrawcallLimitFix.h"
 #include "Features/PerformanceOverlay.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "Input/InputThread.h"
 #include "Menu.h"
 #include "Menu/ProfilingRenderer.h"
 #include "Profiler.h"
@@ -337,7 +339,7 @@ namespace
 
 	/**
 	 * @brief The graphs the toggles ask for: pre-FG, then post-FG while frame generation runs.
-	 * Post-FG frames take a fixed fraction of the pre-FG time, so its range scales the same way.
+	 * The post-FG range scales with the measured post-FG frame time.
 	 * @param firstOnly Only the first graph, for the single-line styles.
 	 */
 	std::vector<GraphSource> GetGraphSources(const PerformanceOverlay& overlay, bool firstOnly)
@@ -352,7 +354,7 @@ namespace
 		if (settings.ShowPreFGFrameTimeGraph)
 			sources.push_back({ &state.frameTimeHistory, state.smoothFrameTimeMs, preYMax, false });
 		if (state.isFrameGenerationActive && settings.ShowPostFGFrameTimeGraph && !(firstOnly && !sources.empty()))
-			sources.push_back({ &state.postFGFrameTimeHistory, state.postFGSmoothFrameTimeMs, preYMax / Settings::kFrameGenerationMultiplier, true });
+			sources.push_back({ &state.postFGFrameTimeHistory, state.postFGSmoothFrameTimeMs, std::max(state.postFGWindowMaxFrameTimeMs, state.postFGSmoothFrameTimeMs * Settings::kStutterRatio), true });
 		return sources;
 	}
 }
@@ -370,11 +372,8 @@ void PerformanceOverlay::DrawStyledOverlay()
 	const float scale = Util::GetUIScale();
 
 	// Built every frame like the Classic layout, as A/B testing aggregates from them
-	auto [mainRows, summaryRows] = BuildDrawCallRows();
-	std::vector<DrawCallRow> allRows = mainRows;
-	allRows.insert(allRows.end(), summaryRows.begin(), summaryRows.end());
-
-	UpdateGraphValues();
+	// Only Analysis shows passes; timing them costs GPU time.
+	auto [mainRows, summaryRows] = BuildDrawCallRows(style == PerfOverlayStyle::Analysis && settings.ShowPassBreakdown);
 
 	ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
 	if (!menu->IsOpen())
@@ -452,7 +451,7 @@ void PerformanceOverlay::DrawStyledOverlay()
 	ImGui::SetWindowFontScale(1.0f);
 	ImGui::PopStyleVar();  // ItemSpacing
 
-	DrawABTestSection(allRows);
+	DrawABTestSection(summaryRows);
 
 	ImGui::End();
 	ImGui::PopStyleVar(4);  // WindowMinSize, WindowPadding, WindowRounding, WindowBorderSize
@@ -469,7 +468,8 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 
 	// Fixed content width that every section fills, so changing numbers never resize the window
 	float baseWidth = Settings::kClassicBaseWidth;
-	if (settings.ShowDrawCalls || settings.ShowCSPasses)
+	const bool showPasses = settings.ShowPassBreakdown && settings.ShowCSPasses;
+	if (settings.ShowDrawCalls || showPasses)
 		baseWidth = Settings::kDrawCallsTableWidth;
 	if (settings.ShowDrawCalls && !testData.empty())
 		baseWidth = Settings::kDrawCallsTestTableWidth;
@@ -499,7 +499,7 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 		const float smallTop = baseline - ImGui::GetTextLineHeight();
 		ImGui::SameLine(0.0f, fontSize * 0.35f);
 		ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, smallTop));
-		ImGui::TextColored(dimColor, "%s", fg ? T(TKEY("classic_raw_fps"), "Raw FPS") : kUnitFps);
+		ImGui::TextColored(dimColor, "%s", fg ? T(TKEY("render_fps"), "Render FPS") : kUnitFps);
 		const std::string msText = std::format("{:.2f} {}", state.smoothFrameTimeMs, kUnitMs);
 		ImGui::SameLine(x0 + width - ImGui::CalcTextSize(msText.c_str()).x, 0.0f);
 		ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, smallTop));
@@ -515,24 +515,28 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 		};
 		ImGui::BeginGroup();
 		stat(T(TKEY("classic_avg"), "Avg"), FormatOrDash(state.avgFps, 1), true);
-		stat(T(TKEY("classic_one_percent_low"), "1% Low"), FormatOrDash(state.onePercentLowFps, 1), false);
+		stat(T(TKEY("classic_one_percent_low"), "1% Low"), FormatOrDash(state.low1PctFps, 1), false);
 		ImGui::EndGroup();
 		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("%s", T(TKEY("avg_fps_tooltip"), "Average FPS (frames / time) and 1% low (FPS of the 99th percentile frame time) over the last 5 seconds."));
+			ImGui::SetTooltip("%s", T(TKEY("avg_low_tooltip"), "Average FPS and 1% low (the mean of the slowest one percent of frames, as a frame rate) over the frames the graph shows."));
 		if (fg) {
-			stat(T(TKEY("classic_post_fg"), "Post-FG"), std::format("{:.1f} {}", state.postFGSmoothFps, kUnitFps), true);
+			stat(T(TKEY("true_fps"), "True FPS"), std::format("{:.1f}", state.postFGSmoothFps), true);
 			ImGui::SameLine(0.0f, fontSize * 0.3f);
 			ImGui::TextColored(dimColor, "%s", std::format("({:.2f} {})", state.postFGSmoothFrameTimeMs, kUnitMs).c_str());
+			stat(T(TKEY("classic_avg"), "Avg"), FormatOrDash(state.postFGAvgFps, 1), false);
+			stat(T(TKEY("classic_one_percent_low"), "1% Low"), FormatOrDash(state.postFGLow1PctFps, 1), false);
 		}
+
+		DrawFrameTiming(width);
 
 		for (const GraphSource& source : GetGraphSources(*this, false)) {
 			ImGui::Dummy(ImVec2(0.0f, fontSize * 0.2f));
 			const char* graphLabel = !fg           ? T(TKEY("classic_frametime"), "Frametime") :
-			                         source.postFG ? T(TKEY("classic_frametime_post_fg"), "Post-FG frametime (calculated)") :
-			                                         T(TKEY("classic_frametime_pre_fg"), "Pre-FG frametime");
+			                         source.postFG ? T(TKEY("classic_frametime_true"), "True frametime") :
+			                                         T(TKEY("classic_frametime_render"), "Render frametime");
 			ImGui::TextColored(dimColor, "%s", graphLabel);
-			// Slowest frame of the rolling window, which is what a spike on the graph reads as
-			const float worstMs = state.windowMaxFrameTimeMs / (source.postFG ? Settings::kFrameGenerationMultiplier : 1.0f);
+			// Slowest frame of the history, which is what a spike on the graph reads as
+			const float worstMs = source.postFG ? state.postFGWindowMaxFrameTimeMs : state.windowMaxFrameTimeMs;
 			if (worstMs > 0.0f) {
 				const std::string worst = I18n::GetSingleton()->Format(TKEY("classic_graph_worst"), { { "ms", std::format("{:.1f}", worstMs) } }, "worst {ms} ms");
 				ImGui::SameLine(x0 + width - ImGui::CalcTextSize(worst.c_str()).x, 0.0f);
@@ -549,6 +553,11 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 			ImGui::SetCursorPosX(x0);
 			DrawFrameTimeGraph(*source.history, ImVec2(width, fontSize * 3.2f), source.yMaxMs, options);
 		}
+
+		if (settings.ShowUpdateGraph)
+			DrawUpdateGraph(width);
+		if (settings.ShowInputGraph && Input::Thread::Running())
+			DrawInputGraph(width);
 	}
 
 	if (settings.ShowDrawCalls) {
@@ -558,7 +567,7 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 		ImGui::PopStyleVar();  // CellPadding
 	}
 
-	if (settings.ShowCSPasses) {
+	if (showPasses) {
 		globals::profiler->KeepActive();
 		const float passesMs = globals::profiler->GetTotalTimeMs();
 		heading(T(TKEY("classic_render_passes"), "Render Passes"), passesMs > 0.0f ? std::format("{:.2f} {}", passesMs, kUnitMs) : std::string());
@@ -613,11 +622,11 @@ void PerformanceOverlay::DrawOSDStyle()
 			};
 			DrawRow(layout, labelRaw, palette.label, rawCells, palette.unit);
 		}
-		const float fgScale = fg ? Settings::kFrameGenerationMultiplier : 1.0f;
-		const Cell avgCells[] = { { FormatOrDash(state.avgFps * fgScale, 0), kUnitFps, palette.value } };
+		const float shownLow = fg ? state.postFGLow1PctFps : state.low1PctFps;
+		const Cell avgCells[] = { { FormatOrDash(fg ? state.postFGAvgFps : state.avgFps, 0), kUnitFps, palette.value } };
 		DrawRow(layout, labelAvg, palette.label, avgCells, palette.unit);
-		const Cell lowCells[] = { { FormatOrDash(state.onePercentLowFps * fgScale, 0), kUnitFps,
-			RateColor(state.onePercentLowFps * fgScale, settings.TargetFPS, palette.value, settings.ColorCodeValues) } };
+		const Cell lowCells[] = { { FormatOrDash(shownLow, 0), kUnitFps,
+			RateColor(shownLow, settings.TargetFPS, palette.value, settings.ColorCodeValues) } };
 		DrawRow(layout, labelLow, palette.label, lowCells, palette.unit);
 	}
 
@@ -636,7 +645,7 @@ void PerformanceOverlay::DrawOSDStyle()
 	}
 
 	if (settings.ShowDrawCalls) {
-		const Cell drawCells[] = { { std::format("{:.0f}", globals::state->GetTotalSmoothedDrawCalls()), "", palette.value } };
+		const Cell drawCells[] = { { std::format("{}", DrawcallLimitFix::GetDrawCounts().Total()), "", palette.value } };
 		DrawRow(layout, labelDrawCalls, palette.label, drawCells, palette.unit);
 	}
 
@@ -671,7 +680,7 @@ void PerformanceOverlay::DrawCompactBarStyle()
 {
 	const StylePalette palette = GetPalette(PerfOverlayStyle::CompactBar);
 	const bool fg = state.isFrameGenerationActive;
-	const float fgScale = fg ? Settings::kFrameGenerationMultiplier : 1.0f;
+	const float shownLow = fg ? state.postFGLow1PctFps : state.low1PctFps;
 	const float spacing = ImGui::GetFontSize() * 0.3f;
 	const float groupGap = ImGui::GetFontSize() * 0.9f;
 	const float digitWidth = ImGui::CalcTextSize("0").x;  // i18n-ignore: width template
@@ -728,7 +737,7 @@ void PerformanceOverlay::DrawCompactBarStyle()
 
 		beginGroup();
 		label(T(TKEY("compact_one_percent_low"), "1%"));
-		value(FormatOrDash(state.onePercentLowFps * fgScale, 0), RateColor(state.onePercentLowFps * fgScale, settings.TargetFPS, palette.value, settings.ColorCodeValues), 4);
+		value(FormatOrDash(shownLow, 0), RateColor(shownLow, settings.TargetFPS, palette.value, settings.ColorCodeValues), 4);
 	}
 
 	if (settings.ShowVRAM) {
@@ -743,7 +752,7 @@ void PerformanceOverlay::DrawCompactBarStyle()
 	if (settings.ShowDrawCalls) {
 		beginGroup();
 		label(T(TKEY("compact_draw_calls"), "Draws"));
-		value(std::format("{:.0f}", globals::state->GetTotalSmoothedDrawCalls()), palette.value, 5);
+		value(std::format("{}", DrawcallLimitFix::GetDrawCounts().Total()), palette.value, 5);
 	}
 
 	for (const GraphSource& source : GetGraphSources(*this, true)) {
@@ -814,23 +823,22 @@ void PerformanceOverlay::DrawAnalysisStyle()
 		};
 		DrawRow(layout, labelFps, kFpsColor, fpsCells, palette.unit);
 
-		const Cell lowCells[] = { stat(state.onePercentLowFps, 1, rate(state.onePercentLowFps)) };
+		const Cell lowCells[] = { stat(state.low1PctFps, 1, rate(state.low1PctFps)) };
 		DrawRow(layout, labelLow, kLowColor, lowCells, palette.unit);
 
 		if (fg) {
-			const float m = Settings::kFrameGenerationMultiplier;
 			const Cell fgCells[] = {
 				{ std::format("{:.1f}", state.postFGSmoothFps), "", rate(state.postFGSmoothFps) },
-				stat(state.avgFps * m, 1, palette.value),
-				stat(minFps * m, 1, palette.value),
-				stat(maxFps * m, 1, palette.value),
+				stat(state.postFGAvgFps, 1, palette.value),
+				stat(ToFps(state.postFGWindowMaxFrameTimeMs), 1, palette.value),
+				stat(ToFps(state.postFGWindowMinFrameTimeMs), 1, palette.value),
 			};
 			DrawRow(layout, labelPostFG, kPostFGColor, fgCells, palette.unit);
 		}
 	}
 
 	if (settings.ShowDrawCalls) {
-		const Cell drawCells[] = { { std::format("{:.0f}", globals::state->GetTotalSmoothedDrawCalls()), "", palette.value } };
+		const Cell drawCells[] = { { std::format("{}", DrawcallLimitFix::GetDrawCounts().Total()), "", palette.value } };
 		DrawRow(layout, labelDrawCalls, kDrawCallColor, drawCells, palette.unit);
 	}
 
@@ -874,7 +882,7 @@ void PerformanceOverlay::DrawAnalysisStyle()
 		ImGui::TextColored(palette.unit, "%s", legend.c_str());
 	}
 
-	if (settings.ShowCSPasses) {
+	if (settings.ShowPassBreakdown && settings.ShowCSPasses) {
 		ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.25f));
 		ProfilingRenderer::RenderOverlayGraph();
 	}
@@ -884,7 +892,7 @@ void PerformanceOverlay::DrawMinimalStyle()
 {
 	const StylePalette palette = GetPalette(PerfOverlayStyle::Minimal);
 	const bool fg = state.isFrameGenerationActive;
-	const float fgScale = fg ? Settings::kFrameGenerationMultiplier : 1.0f;
+	const float shownLow = fg ? state.postFGLow1PctFps : state.low1PctFps;
 	const float shownFps = fg ? state.postFGSmoothFps : state.smoothFps;
 
 	float blockWidth = 0.0f;
@@ -907,7 +915,7 @@ void PerformanceOverlay::DrawMinimalStyle()
 		blockWidth = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x - x0;
 
 		const std::string detail = I18n::GetSingleton()->Format(TKEY("minimal_detail"),
-			{ { "ms", std::format("{:.1f}", fg ? state.postFGSmoothFrameTimeMs : state.smoothFrameTimeMs) }, { "low", FormatOrDash(state.onePercentLowFps * fgScale, 0) } },
+			{ { "ms", std::format("{:.1f}", fg ? state.postFGSmoothFrameTimeMs : state.smoothFrameTimeMs) }, { "low", FormatOrDash(shownLow, 0) } },
 			"{ms} ms  |  1% {low}");
 		ImGui::TextColored(palette.unit, "%s", detail.c_str());
 		blockWidth = std::max(blockWidth, ImGui::GetItemRectSize().x);
@@ -922,7 +930,7 @@ void PerformanceOverlay::DrawMinimalStyle()
 	}
 
 	if (settings.ShowDrawCalls) {
-		const std::string text = std::format("{} {:.0f}", T(TKEY("minimal_draw_calls"), "Draws"), globals::state->GetTotalSmoothedDrawCalls());
+		const std::string text = std::format("{} {}", T(TKEY("minimal_draw_calls"), "Draws"), DrawcallLimitFix::GetDrawCounts().Total());
 		ImGui::TextColored(palette.unit, "%s", text.c_str());
 		blockWidth = std::max(blockWidth, ImGui::GetItemRectSize().x);
 	}

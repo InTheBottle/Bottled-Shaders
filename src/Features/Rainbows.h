@@ -7,6 +7,7 @@ struct Rainbows : Feature
 	virtual inline std::string GetName() override { return "Rainbows"; }
 	virtual std::string GetDisplayName() override { return T("feature.rainbows.name", "Rainbows"); }
 	virtual inline std::string GetShortName() override { return "Rainbows"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSkyAndWeather; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override

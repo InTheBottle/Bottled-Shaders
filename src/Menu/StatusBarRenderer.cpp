@@ -9,7 +9,6 @@
 
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "FeatureIssues.h"
-#include "Features/Upscaling.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "IconsTabler.h"
@@ -100,13 +99,6 @@ namespace
 		return clicked;
 	}
 
-	std::string GetSwapChainText()
-	{
-		return I18n::GetSingleton()->Format("menu.footer.d3d12_swap_chain",
-			{ { "status", globals::features::upscaling.d3d12SwapChainActive ? std::string(T("common.active", "Active")) : std::string(T("common.inactive", "Inactive")) } },
-			"D3D12 Swap Chain: {status}");
-	}
-
 	/** @brief Shortcut hints against the right edge, when they fit. @return The x they start at, or `right` when left out. */
 	float DrawShortcutHints(const Row& row, float right, float gap)
 	{
@@ -172,13 +164,6 @@ namespace StatusBarRenderer
 			first = false;
 		};
 
-		if (!shaderCache->IsEnabled()) {
-			nextSegment();
-			const auto text = i18n->Format("menu.status.effects_off", { { "key", Util::Input::KeyIdToString(menu->GetSettings().EffectToggleKey) } },
-				"Effects are turned off. Press {key} to turn them back on.");
-			TextSegment(row, Icons::TI(MenuIcons::kIssues), text.c_str(), Util::Colors::GetWarning());
-		}
-
 		if (FeatureIssues::HasFeatureIssues()) {
 			nextSegment();
 			const auto label = i18n->Format("menu.status.feature_issues",
@@ -232,9 +217,9 @@ namespace StatusBarRenderer
 
 		const float hintsLeft = DrawShortcutHints(row, right, segmentGap);
 
-		// GPU, runtime and swap chain take whatever room is left between the two
-		const std::string info = std::format("{}{}{} {}  ·  {}", globals::state->adapterDescription, globals::state->adapterDescription.empty() ? "" : "  ·  ",
-			magic_enum::enum_name(REL::Module::GetRuntime()), Util::GetFormattedVersion(REL::Module::get().version()), GetSwapChainText());
+		// GPU and runtime take whatever room is left between the two
+		const std::string info = std::format("{}{}{} {}", globals::state->adapterDescription, globals::state->adapterDescription.empty() ? "" : "  ·  ",
+			magic_enum::enum_name(REL::Module::GetRuntime()), Util::GetFormattedVersion(REL::Module::get().version()));
 		const float infoRight = hintsLeft < right ? hintsLeft - segmentGap : right;
 		const float width = std::min(ImGui::CalcTextSize(info.c_str()).x, infoRight - (row.x + segmentGap));
 		if (width >= ImGui::GetFontSize()) {

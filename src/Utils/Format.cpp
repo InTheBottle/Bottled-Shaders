@@ -249,16 +249,6 @@ namespace Util
 		return (total > 0.0f) ? (part / total * 100.0f) : defaultValue;
 	}
 
-	float CalculateCostPerCall(float frameTime, float drawCalls)
-	{
-		return (drawCalls > 0.0f) ? (frameTime / drawCalls) : 0.0f;
-	}
-
-	float CalculateOtherFrameTime(float totalFrameTime, float measuredSum)
-	{
-		return totalFrameTime - measuredSum;
-	}
-
 	bool IEquals(std::string_view a, std::string_view b)
 	{
 		return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
@@ -330,18 +320,6 @@ namespace Util
 			}
 		}
 		return folded;
-	}
-
-	std::string GetShaderDefinesSuffix(const std::string& definesStr)
-	{
-		if (definesStr.empty())
-			return {};
-		uint32_t h = 2166136261u;  // FNV-1a 32-bit offset basis
-		for (unsigned char c : definesStr) {
-			h ^= c;
-			h *= 16777619u;  // FNV prime
-		}
-		return std::format("_{:08X}", h);
 	}
 
 	std::string PrettifyIdentifier(std::string_view id)

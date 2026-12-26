@@ -1,3 +1,21 @@
+#if defined(CS_ORG_BINDLESS)
+// The ORG build of the pixel stage (EnginePorts/ImageSpace, CS_ORG_IMAGESPACE): the engine's slots t0-t2 and s0-s2 come from the
+// heap, the shared constants (FrameBuffer, SharedData, Permutation) too, and PerGeometry from the engine-constants capture through the
+// pass's latch. The vertex stage is the graph's fullscreen triangle, which gives the engine quad's TEXCOORD0.
+#	define ORG_SHARED_CONSTANTS
+// FrameBuffer is the PerFrame the engine's draw had bound (captured with PerGeometry), not CS's shared snapshot.
+#	define ORG_SHARED_FRAMEBUFFER_AT PerGeometryAt
+#	include "Common/OrgEngineConstants.hlsli"
+#	include "Common/OrgResources.hlsli"
+#	if defined(DOWNSAMPLE)
+#		define ISHDR_ORG_RESOURCES(X) X(SHARED, ConstantBuffer, Shared, 0) X(SRV, Texture2D<float4>, ImageTex, 0) X(SRV, Texture2D<float4>, AdaptTex, 1) X(SRV, Texture2D<float4>, AvgTex, 2) X(SAMPLER, SamplerState, ImageSampler, 0) X(SAMPLER, SamplerState, AdaptSampler, 1) X(SAMPLER, SamplerState, AvgSampler, 2) X(LATCH, OrgEngineConstantsAt, PerGeometryAt, 2)
+#	else
+#		define ISHDR_ORG_RESOURCES(X) X(SHARED, ConstantBuffer, Shared, 0) X(SRV, Texture2D<float4>, ImageTex, 0) X(SRV, Texture2D<float4>, BlendTex, 1) X(SRV, Texture2D<float4>, AvgTex, 2) X(SAMPLER, SamplerState, ImageSampler, 0) X(SAMPLER, SamplerState, BlendSampler, 1) X(SAMPLER, SamplerState, AvgSampler, 2) X(LATCH, OrgEngineConstantsAt, PerGeometryAt, 2)
+#	endif
+ORG_PUSH_BLOCK(ISHDR_ORG_RESOURCES(ORG_HANDLE))
+ISHDR_ORG_RESOURCES(ORG_RESOURCE)
+#endif
+
 #include "Common/Color.hlsli"
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
@@ -15,20 +33,31 @@ struct PS_OUTPUT
 };
 
 #if defined(PSHADER)
+#	if defined(CS_ORG_BINDLESS)
+static float4 Flags = OrgEngineRow(PerGeometryAt, 0);
+static float4 TimingData = OrgEngineRow(PerGeometryAt, 1);
+static float4 Param = OrgEngineRow(PerGeometryAt, 2);
+static float4 Cinematic = OrgEngineRow(PerGeometryAt, 3);
+static float4 Tint = OrgEngineRow(PerGeometryAt, 4);
+static float4 Fade = OrgEngineRow(PerGeometryAt, 5);
+static float4 BlurScale = OrgEngineRow(PerGeometryAt, 6);
+// Read by row, not copied to an array: see Common/OrgEngineConstants.hlsli.
+float4 GetBlurOffset(uint index) { return OrgEngineRow(PerGeometryAt, 7 + index); }
+#	else
 SamplerState ImageSampler : register(s0);
-#	if defined(DOWNSAMPLE)
+#		if defined(DOWNSAMPLE)
 SamplerState AdaptSampler : register(s1);
-#	elif defined(BLEND)
+#		elif defined(BLEND)
 SamplerState BlendSampler : register(s1);
-#	endif
+#		endif
 SamplerState AvgSampler : register(s2);
 
 Texture2D<float4> ImageTex : register(t0);
-#	if defined(DOWNSAMPLE)
+#		if defined(DOWNSAMPLE)
 Texture2D<float4> AdaptTex : register(t1);
-#	elif defined(BLEND)
+#		elif defined(BLEND)
 Texture2D<float4> BlendTex : register(t1);
-#	endif
+#		endif
 Texture2D<float4> AvgTex : register(t2);
 
 cbuffer PerGeometry : register(b2)
@@ -42,6 +71,9 @@ cbuffer PerGeometry : register(b2)
 	float4 BlurScale : packoffset(c6);
 	float4 BlurOffsets[16] : packoffset(c7);
 };
+
+float4 GetBlurOffset(uint index) { return BlurOffsets[index]; }
+#	endif
 
 float ReinhardDerivative(float x, float p)
 {
@@ -106,7 +138,8 @@ PS_OUTPUT main(PS_INPUT input)
 #	if defined(DOWNSAMPLE)
 	float3 downsampledColor = 0;
 	for (int sampleIndex = 0; sampleIndex < DOWNSAMPLE; ++sampleIndex) {
-		float2 texCoord = BlurOffsets[sampleIndex].xy * BlurScale.xy + input.TexCoord;
+		const float4 blurOffset = GetBlurOffset(sampleIndex);
+		float2 texCoord = blurOffset.xy * BlurScale.xy + input.TexCoord;
 
 		[branch] if (Flags.x > 0.5)
 		{
@@ -120,7 +153,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		elif (defined(LUM) || defined(LUMCLAMP)) && !defined(DOWNADAPT)
 		imageColor = imageColor.x;
 #		endif
-		downsampledColor += imageColor * BlurOffsets[sampleIndex].z;
+		downsampledColor += imageColor * blurOffset.z;
 	}
 
 #		if defined(DOWNADAPT)
@@ -150,6 +183,10 @@ PS_OUTPUT main(PS_INPUT input)
 	static const float MENU_SCENE_ISHDR_BYPASS_THRESHOLD = 0.9;  // encoding 1.0 == main/loading
 	if (menuSceneEncoding > MENU_SCENE_ISHDR_BYPASS_THRESHOLD)
 		isHDR = false;
+#		if defined(ORG_HDR_UI)
+	// A menu scene's tonemap into HDR Display's UI texture, which holds the interface in SDR.
+	isHDR = false;
+#		endif
 
 #		if defined(POSTPROCESS)
 	if (SharedData::TonemapOwner == SharedData::TonemapOwnerPostProcessing) {

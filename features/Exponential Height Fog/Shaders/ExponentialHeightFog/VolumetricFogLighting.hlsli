@@ -1,6 +1,23 @@
 #ifndef VOLUMETRIC_FOG_LIGHTING_HLSLI
 #define VOLUMETRIC_FOG_LIGHTING_HLSLI
 
+// An includer can read engine local shadows another way, such as by offset from a latch buffer.
+#ifndef VOLUMETRIC_FOG_ENGINE_LOCAL_SHADOW
+#	define VOLUMETRIC_FOG_ENGINE_LOCAL_SHADOW(i) EngineLocalShadows[i]
+#endif
+// The same for the directional shadow light.
+#ifndef VOLUMETRIC_FOG_SHADOW_LIGHT
+#	define VOLUMETRIC_FOG_SHADOW_LIGHT DirectionalShadowLights[0]
+#endif
+
+// The volume passes' flags say which world shadow inputs they bind (VolumetricFogCSCommon.hlsli). A graph pass binds
+// nothing for an input that is not written yet, so the read must not run. Other includers bind every input.
+#if defined(VOLUMETRIC_FOG_FLAGS)
+#	define VOLUMETRIC_FOG_IF_BOUND(a_bound) [branch] if (a_bound)
+#else
+#	define VOLUMETRIC_FOG_IF_BOUND(a_bound)
+#endif
+
 float SampleDirectionalShadowPCF(float3 positionLS, uint cascadeIndex)
 {
 	uint shadowWidth;
@@ -35,17 +52,17 @@ float SampleDirectionalShadow(float3 positionWS)
 	if (!VolumetricFogHasDirectionalShadowMap)
 		return 1.0f;
 
-	DirectionalShadowLightData directionalShadowLightData = DirectionalShadowLights[0];
+	// Read by index, not copied: a local copy indexed per thread became a private array, which AMD's compiler keeps in scratch memory.
 	float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(positionWS));
-	if (shadowMapDepth >= directionalShadowLightData.EndSplitDistances.y)
+	if (shadowMapDepth >= VOLUMETRIC_FOG_SHADOW_LIGHT.EndSplitDistances.y)
 		return 1.0f;
 
-	float splitDenom = max(directionalShadowLightData.EndSplitDistances.x - directionalShadowLightData.StartSplitDistances.y, 1e-4f);
-	float cascadeSelect = smoothstep(0.0f, 1.0f, saturate((shadowMapDepth - directionalShadowLightData.StartSplitDistances.y) / splitDenom));
+	float splitDenom = max(VOLUMETRIC_FOG_SHADOW_LIGHT.EndSplitDistances.x - VOLUMETRIC_FOG_SHADOW_LIGHT.StartSplitDistances.y, 1e-4f);
+	float cascadeSelect = smoothstep(0.0f, 1.0f, saturate((shadowMapDepth - VOLUMETRIC_FOG_SHADOW_LIGHT.StartSplitDistances.y) / splitDenom));
 	uint primaryCascade = (uint)cascadeSelect;
 
 	float3 absolutePositionWS = positionWS + FrameBuffer::CameraPosAdjust.xyz;
-	float3 positionLS = mul(directionalShadowLightData.ShadowProj[primaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
+	float3 positionLS = mul(VOLUMETRIC_FOG_SHADOW_LIGHT.ShadowProj[primaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
 	if (any(positionLS.xy < 0.0f) || any(positionLS.xy > 1.0f))
 		return 1.0f;
 
@@ -54,14 +71,14 @@ float SampleDirectionalShadow(float3 positionWS)
 	[branch] if (cascadeSelect > 0.0f && cascadeSelect < 1.0f)
 	{
 		uint secondaryCascade = 1u - primaryCascade;
-		float3 secondaryLS = mul(directionalShadowLightData.ShadowProj[secondaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
+		float3 secondaryLS = mul(VOLUMETRIC_FOG_SHADOW_LIGHT.ShadowProj[secondaryCascade], float4(absolutePositionWS, 1.0f)).xyz;
 		if (!any(secondaryLS.xy < 0.0f) && !any(secondaryLS.xy > 1.0f)) {
 			float secondaryShadow = SampleDirectionalShadowPCF(secondaryLS, secondaryCascade);
 			shadow = lerp(shadow, secondaryShadow, cascadeSelect);
 		}
 	}
 
-	float fade = saturate(shadowMapDepth / max(directionalShadowLightData.EndSplitDistances.y, 1.0f));
+	float fade = saturate(shadowMapDepth / max(VOLUMETRIC_FOG_SHADOW_LIGHT.EndSplitDistances.y, 1.0f));
 	float fadeFactor = 1.0f - pow(fade * fade, 8.0f);
 	return lerp(1.0f, shadow, fadeFactor);
 }
@@ -73,14 +90,24 @@ float SampleDirectionalWorldShadow(float3 positionWS)
 
 	float worldShadow = 1.0f;
 #if defined(TERRAIN_SHADOWS)
-	worldShadow *= TerrainShadows::GetTerrainShadow(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler);
+	VOLUMETRIC_FOG_IF_BOUND(VolumetricFogHasTerrainShadows)
+	{
+		worldShadow *= TerrainShadows::GetTerrainShadow(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler);
+	}
 #endif
 #if defined(CLOUD_SHADOWS)
-	worldShadow *= CloudShadows::GetCloudShadowMult(positionWS, LinearSampler);
+	VOLUMETRIC_FOG_IF_BOUND(VolumetricFogHasCloudShadows)
+	{
+		worldShadow *= CloudShadows::GetCloudShadowMult(positionWS, LinearSampler);
+	}
 #endif
 #if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled)
-		worldShadow *= dot(PhysSky::GetDirlightTransmittance(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler, true), 1.0f.xxx / 3.0f);
+	if (SharedData::physSkyData.enabled) {
+		VOLUMETRIC_FOG_IF_BOUND(VolumetricFogHasPhysSkyShadowVolume)
+		{
+			worldShadow *= dot(PhysSky::GetDirlightTransmittance(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler, true), 1.0f.xxx / 3.0f);
+		}
+	}
 #endif
 	return worldShadow;
 }
@@ -130,10 +157,14 @@ float3 ComputeDirectionalLightColor(float3 positionWS)
 		if (SharedData::physSkyData.volCloudUseSun != 0u && !SharedData::InInterior && !SharedData::HideSky)
 			dirLightColor = Color::DirectionalLight(SharedData::physSkyData.sunlightColor);
 		// Only light Physical Sky owns crosses the atmosphere; surfaces receive a retained interior light unattenuated
-		if (SharedData::physSkyData.directionalLightEnabled) {
-			const float3 planetPosition = PhysSky::GetMediumPlanetPosition(positionWS);
-			float3 physSkyTransmittance = lerp(1.0f, PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, planetPosition, lightDirection), SharedData::physSkyData.trMix);
-			dirLightColor *= saturate(physSkyTransmittance);
+		VOLUMETRIC_FOG_IF_BOUND(VolumetricFogHasPhysSkyTransmittance)
+		{
+			[branch] if (SharedData::physSkyData.directionalLightEnabled)
+			{
+				const float3 planetPosition = PhysSky::GetMediumPlanetPosition(positionWS);
+				float3 physSkyTransmittance = lerp(1.0f, PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, planetPosition, lightDirection), SharedData::physSkyData.trMix);
+				dirLightColor *= saturate(physSkyTransmittance);
+			}
 		}
 	}
 #endif
@@ -151,7 +182,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, floa
 	if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 		if (!VolumetricFogHasEngineLocalShadows || light.shadowLightIndex >= 4u)
 			return 0.0f;
-		LightLimitFix::LocalShadowData data = EngineLocalShadows[light.shadowLightIndex];
+		LightLimitFix::LocalShadowData data = VOLUMETRIC_FOG_ENGINE_LOCAL_SHADOW(light.shadowLightIndex);
 		if (data.Params.y <= 0.0f)
 			return 0.0f;
 		return LightLimitFix::GetLocalShadow(EngineLocalShadowMaps, LinearSampler, data, (uint)data.Params2.z, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise, data.Params2.w, 1u, 0.0f);
@@ -198,7 +229,7 @@ float3 AccumulateLocalLightScattering(
 
 	float phaseG = SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution;
 	float3 localScattering = 0.0f.xxx;
-	float shadowNoise = float(Rand4DPCG32(int4(coord, VolumetricFogStateFrameIndexMod8)).w) / float(uint(0xffffffff));
+	float shadowNoise = float(Random::Rand4DPCG32(int4(coord, VolumetricFogStateFrameIndexMod8)).w) / float(uint(0xffffffff));
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
 		uint clusteredLightIndex = LightLimitFix::lightList[grid.offset + lightIndex];
@@ -248,7 +279,7 @@ float3 AccumulateLocalLightScattering(
 float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 #ifdef VIEW_ATMOSPHERE_INJECTION
 	,
-	float sharedShadow, float3 materialPosition
+	float sharedShadow, float3 materialPosition, float3 viewDirection
 #endif
 )
 {
@@ -282,7 +313,9 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 		return 0.0;
 #endif
 
+#ifndef VIEW_ATMOSPHERE_INJECTION
 	float3 viewDirection = normalize(positionWS);
+#endif
 	float phase = ExponentialHeightFog::HenyeyGreenstein(
 		dot(GetFogLightDirection(), viewDirection),
 		SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution);
@@ -324,7 +357,7 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 	if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0) {
 		float3 referenceLighting = unoccludedSky + directionalLighting / (4.0f * Math::PI);
 		float3 actualLighting = skyLighting + directionalScattering;
-		float3 modulation = referenceLighting > EPSILON_DIVISION ? clamp(actualLighting / max(referenceLighting, EPSILON_DIVISION.xxx), 0.0f, 2.0f) : 1.0f.xxx;
+		float3 modulation = lerp(1.0f.xxx, clamp(actualLighting / max(referenceLighting, EPSILON_DIVISION.xxx), 0.0f, 2.0f), (float3)(referenceLighting > EPSILON_DIVISION));
 		float influence = saturate(SharedData::exponentialHeightFogSettings.fogLightingInfluence);
 		scattering = ExponentialHeightFog::GetFogAmbientColor(length(positionWS)) * lerp(1.0f.xxx, modulation, influence) * materialScatteringAndExtinction.rgb + localScattering * influence;
 	} else {

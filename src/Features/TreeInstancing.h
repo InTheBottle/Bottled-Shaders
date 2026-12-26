@@ -25,6 +25,7 @@ public:
 	virtual inline std::string GetName() override { return "Tree Instancing"; }
 	virtual std::string GetDisplayName() override { return T("feature.tree_instancing.name", "Tree Instancing"); }
 	virtual inline std::string GetShortName() override { return "TreeInstancing"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kGrassAndFoliage; }
 
 	/** @brief Returns a description and list of key features for the UI summary. */

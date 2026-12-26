@@ -195,7 +195,7 @@ namespace CameraFXLens
 				const RE::NiPoint3 right{ rotate.entry[0][2], rotate.entry[1][2], rotate.entry[2][2] };
 				const auto& ambientWind = Wind::Get();
 				const RE::NiPoint3 wind{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
-				state.wind = { wind.Dot(right) * ambientWind.speed, 0.0f };
+				state.wind = float2{ wind.Dot(right) * ambientWind.speed, 0.0f };
 				state.windSpeed = std::clamp(sky->windSpeed, 0.0f, 1.0f);
 			}
 		}

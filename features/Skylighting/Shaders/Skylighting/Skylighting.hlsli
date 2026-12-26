@@ -3,19 +3,29 @@
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/OrgResources.hlsli"
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 
 namespace Skylighting
 {
-#if defined(SKYLIGHTING_PROBE_REGISTER)
+#if defined(SKYLIGHTING_PROBE_REGISTER) && defined(CS_ORG_BINDLESS)
+	// An ORG pass: an EXTERN entry of the shader's resource list (Common/OrgResources.hlsli).
+	ORG_RESOURCE(SRV, Texture3D<sh2>, SkylightingProbeArray, 0)
+#elif defined(SKYLIGHTING_PROBE_REGISTER)
 	Texture3D<sh2> SkylightingProbeArray : register(SKYLIGHTING_PROBE_REGISTER);
 #elif defined(PSHADER) || defined(VSHADER)
 	Texture3D<sh2> SkylightingProbeArray : register(t50);
 #endif
 
-#if defined(SKYLIGHTING_COVERAGE_REGISTER)
+// The roof-leak coverage. An ORG pass lists both as EXTERN entries; one that lists neither goes without the roof check.
+#if defined(SKYLIGHTING_COVERAGE_REGISTER) && defined(CS_ORG_BINDLESS)
+	ORG_RESOURCE(SRV, Texture3D<uint>, SkylightingProbeCoverage, 0)
+	ORG_RESOURCE(SRV, Texture2D<float>, SkylightingZenithDepth, 0)
+#	define SKYLIGHTING_COVERAGE
+#elif defined(CS_ORG_BINDLESS)
+#elif defined(SKYLIGHTING_COVERAGE_REGISTER)
 	Texture3D<uint> SkylightingProbeCoverage : register(SKYLIGHTING_COVERAGE_REGISTER);
 	Texture2D<float> SkylightingZenithDepth : register(SKYLIGHTING_ZENITH_REGISTER);
 #	define SKYLIGHTING_COVERAGE
@@ -26,7 +36,7 @@ namespace Skylighting
 #endif
 
 #if defined(SKYLIGHTING_SHADOW_VIS)
-	Texture3D<float> ShadowVisibilityProbeArray : register(t53);
+	ORG_HEADER_SRV(Texture3D<float>, ShadowVisibilityProbeArray, 53)
 #endif
 
 // FeatureData only holds skylighting data during the world pass, so earlier passes bind their own copy.

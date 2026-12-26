@@ -20,28 +20,69 @@ namespace ViewAtmosphere
 		float4 history;
 		row_major float4x4 clipToWorld;
 	};
+// Where the medium comes from in each build:
+// - An ORG pass that lists the handles (VIEW_ATMOSPHERE_ORG_HANDLES): EXTERN entries ViewAtmosphereLuminance,
+//   ViewAtmosphereTransmittance and ViewAtmosphereData (src/Features/ViewAtmosphere/ORGViewAtmosphere.h).
+// - Any other ORG pass: no medium. Enabled() is false and the reads compile away.
+// - DCLF's draws: t104, t107 and t108, its frame textures. DCLF's own buffers hold t125-t127 (DrawPipelines.h).
+// - D3D11: t125-t127.
+#if defined(CS_ORG_BINDLESS) && defined(ORG_HEADER_RESOURCES) && defined(VIEW_ATMOSPHERE_ORG_HANDLES)
+	static Texture3D<float4> Luminance = ResourceDescriptorHeap[OrgHandle_ViewAtmosphereLuminance];
+	static Texture3D<float4> Transmittance = ResourceDescriptorHeap[OrgHandle_ViewAtmosphereTransmittance];
+	static StructuredBuffer<Parameters> Data = ResourceDescriptorHeap[OrgHandle_ViewAtmosphereData];
+#elif defined(CS_ORG_BINDLESS) && defined(ORG_HEADER_RESOURCES)
+#	define VIEW_ATMOSPHERE_ABSENT
+	static Texture3D<float4> Luminance = ResourceDescriptorHeap[0];
+	static Texture3D<float4> Transmittance = ResourceDescriptorHeap[0];
+	static StructuredBuffer<Parameters> Data = ResourceDescriptorHeap[0];
+#elif defined(DCLF_BINDLESS)
+	Texture3D<float4> Luminance : register(t104);
+	Texture3D<float4> Transmittance : register(t107);
+	StructuredBuffer<Parameters> Data : register(t108);
+#else
 	Texture3D<float4> Luminance : register(t125);
 	Texture3D<float4> Transmittance : register(t126);
 	StructuredBuffer<Parameters> Data : register(t127);
+#endif
+
+// A pass that defines VIEW_ATMOSPHERE_CONSTANT_DATA reads the parameters through a constant buffer view, from its EXTERN entry
+// ViewAtmosphereConstants. On NVIDIA full-screen passes are faster with it on D3D12 than with the structured buffer.
+#if defined(CS_ORG_BINDLESS) && defined(VIEW_ATMOSPHERE_CONSTANT_DATA)
+	ORG_RESOURCE(CBUFFER, Parameters, ViewAtmosphereConstants, 0)
+#	define VIEW_ATMOSPHERE_PARAMETERS ViewAtmosphere::ORG_CB(ViewAtmosphereConstants)
+#else
+#	define VIEW_ATMOSPHERE_PARAMETERS ViewAtmosphere::Data[0]
+#endif
 
 	bool Enabled()
 	{
+#if defined(VIEW_ATMOSPHERE_ABSENT)
+		return false;
+#elif defined(DCLF_VIEW_MEDIUM)
+		// The draw's program is chosen only in frames whose medium is on (ShaderPrograms::LeanProgram).
+		return true;
+#else
 		uint count, stride;
 		Data.GetDimensions(count, stride);
-		return count > 0u && SharedData::PostWaterComposite != 0u && Data[0].flags.x != 0u && Data[0].flags.w == 0u;
+		return count > 0u && SharedData::PostWaterComposite != 0u && VIEW_ATMOSPHERE_PARAMETERS.flags.x != 0u && VIEW_ATMOSPHERE_PARAMETERS.flags.w == 0u;
+#endif
 	}
 
 	bool ReflectionEnabled()
 	{
+#if defined(VIEW_ATMOSPHERE_ABSENT)
+		return false;
+#else
 		uint count, stride;
 		Data.GetDimensions(count, stride);
-		return count > 0u && Data[0].flags.x != 0u && Data[0].flags.w == 1u;
+		return count > 0u && VIEW_ATMOSPHERE_PARAMETERS.flags.x != 0u && VIEW_ATMOSPHERE_PARAMETERS.flags.w == 1u;
+#endif
 	}
 
 	float ReflectionDistance(float slice)
 	{
 		// 10 m logarithmic offset resolves near-ground fog while retaining the 40 km AP range.
-		return Data[0].grids[0].depth.z * (exp2(slice * Data[0].grids[0].depth.w / 31.0) - 1.0);
+		return VIEW_ATMOSPHERE_PARAMETERS.grids[0].depth.z * (exp2(slice * VIEW_ATMOSPHERE_PARAMETERS.grids[0].depth.w / 31.0) - 1.0);
 	}
 
 	float Distance(Grid grid, float slice)
@@ -63,13 +104,13 @@ namespace ViewAtmosphere
 	float3 AtlasUv(Grid grid, float2 uv, float slice)
 	{
 		const float2 xy = clamp(uv * grid.size.xy, 0.5, float2(grid.size.xy) - 0.5) + grid.offset.xy;
-		return float3(xy, clamp(slice + 0.5, 0.5, float(grid.size.z) + 0.5)) / Data[0].atlas.xyz;
+		return float3(xy, clamp(slice + 0.5, 0.5, float(grid.size.z) + 0.5)) / VIEW_ATMOSPHERE_PARAMETERS.atlas.xyz;
 	}
 
 	float3 Position(Grid grid, uint3 coord, float3 offset)
 	{
 		const float2 uv = (coord.xy + offset.xy) / grid.size.xy;
-		float4 ray = mul(Data[0].clipToWorld, float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1));
+		float4 ray = mul(VIEW_ATMOSPHERE_PARAMETERS.clipToWorld, float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1));
 		return normalize(ray.xyz / ray.w) * lerp(Distance(grid, coord.z), Distance(grid, coord.z + 1u), offset.z);
 	}
 
@@ -101,8 +142,8 @@ namespace ViewAtmosphere
 
 	Medium SampleReflection(float2 uv, float distance, SamplerState samp)
 	{
-		const float end = clamp(distance, 0.0, Data[0].grids[0].depth.y);
-		const float slice = min(floor(31.0 * log2(1.0 + end / Data[0].grids[0].depth.z) / Data[0].grids[0].depth.w), 30.0);
+		const float end = clamp(distance, 0.0, VIEW_ATMOSPHERE_PARAMETERS.grids[0].depth.y);
+		const float slice = min(floor(31.0 * log2(1.0 + end / VIEW_ATMOSPHERE_PARAMETERS.grids[0].depth.z) / VIEW_ATMOSPHERE_PARAMETERS.grids[0].depth.w), 30.0);
 		const float fraction = saturate((end - ReflectionDistance(slice)) / max(ReflectionDistance(slice + 1.0) - ReflectionDistance(slice), 1e-6));
 		const float3 nearUv = float3(uv, (slice + 0.5) / 32.0);
 		const float3 farUv = float3(uv, (slice + 1.5) / 32.0);
@@ -128,7 +169,7 @@ namespace ViewAtmosphere
 		// Not unrolled: callers inline this several times and unrolling triples each copy.
 		[loop] for (uint level = 0; level < 3; ++level)
 		{
-			const Grid grid = Data[0].grids[level];
+			const Grid grid = VIEW_ATMOSPHERE_PARAMETERS.grids[level];
 			if (distance <= grid.depth.x)
 				break;
 			if (distance >= grid.depth.y) {

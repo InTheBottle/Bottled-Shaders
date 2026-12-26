@@ -1,0 +1,152 @@
+#pragma once
+
+// The scene's channels: every message between the render thread (Scene::FrameView) and the coordinator's passes.
+// Each is lock-free with one producer side and one consumer side. Neither thread reads the other's state, only what was sent here.
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "SceneRenderer/Api/CoordinatorComponents.h"
+#include "SceneRenderer/Extensions/AncestorValues.h"
+#include "SceneRenderer/Extensions/Views.h"
+#include "RenderGraph/Async/EventQueue.h"
+#include "RenderGraph/Async/LatestSlot.h"
+
+#include <ORGModuleServices/Async/PublishedValue.h>
+#include <ORGModuleServices/Async/PublicationLog.h>
+#include <ORGModuleServices/RetirementChain.h>
+#include "SceneRenderer/Scene/SceneWake.h"
+#include "SceneRenderer/EngineAccess/Capture/SceneEvents.h"
+#include "SceneRenderer/Shading/ConstantEvaluator.h"
+#include "SceneRenderer/Shading/GeometryPort.h"
+#include "SceneRenderer/Scene/Model/Publication.h"
+#include "SceneRenderer/Scene/Coordinator/SharedBindings.h"
+
+namespace SceneRenderer
+{
+	struct FrameGlobals;
+	/** @brief OMS's Retired over a queue that lives as long as the process, like the engine event queues (RenderGraph/Async/EventQueue.h). */
+	template <class T>
+	using Retired = org::services::Retired<T, org::runtime::QueueTeardown::Leak>;
+}
+
+namespace SceneRenderer::Scene
+{
+	/**
+	 * @brief What a scene pass takes of the frame, posted latest-wins by the render thread. The post wakes the pump.
+	 * A pass reads only what it took, and keeps the last one while nothing newer is posted.
+	 */
+	struct FrameInputs
+	{
+		std::shared_ptr<const FrameGlobals> globals;
+		std::uint32_t frame = 0;
+		std::uint32_t membershipWitness = 0;
+		ToggleSet toggles{};
+		std::uint32_t togglesGeneration = 0;
+		std::uint32_t verdictsGeneration = 0;
+	};
+
+	/** @brief Light Limit Fix's room indices, filled by the render thread when its generation moves. */
+	struct AncestorMapInput
+	{
+		std::shared_ptr<const Extensions::AncestorValueMap> map;
+		std::uint64_t generation = 0;
+	};
+
+	/**
+	 * @brief The category nodes and portal roots as the render thread found them, since the scene work reads no TES, cell or portal graph.
+	 * Immutable, and holds every node it names. Remade after a detach too, since a detach can take a category node before the signature sees the cell go.
+	 */
+	struct CategoryCapture
+	{
+		std::uint64_t generation = 0;
+		std::uint64_t signature = 0;
+		ankerl::unordered_dense::set<RE::NiNode*> nodes;
+		std::vector<RE::NiPointer<RE::NiNode>> held;  // every node but the unheld roots
+		struct Root
+		{
+			RE::NiPointer<RE::NiAVObject> root;  // null for an unheld root
+			RE::NiNode* category = nullptr;
+			// An unheld root's pointer is only a key. It may be read only while the capture's pins hold it.
+			RE::NiAVObject* object = nullptr;
+		};
+		ankerl::unordered_dense::map<const RE::NiAVObject*, Root> roots;
+		// Holds the unheld roots until the batch that applied the capture is done. The coordinator reads them only at the capture's first
+		// application.
+		mutable std::vector<RE::NiPointer<RE::NiRefObject>> pins;
+		// By view, a CategoryRoot view's root or null. It is both a category node and a root.
+		std::array<const RE::NiNode*, Extensions::kViewSets> viewRoots{};
+		// By object class, the category root its categoryRoot listed, or null.
+		std::array<const RE::NiNode*, static_cast<std::size_t>(Api::ObjectClass::Count)> classRoots{};
+		// Unheld roots such as the particle manager's masters, held by key alone. The capture pins each only until the coordinator applied it.
+		ankerl::unordered_dense::set<const RE::NiAVObject*> unheld;
+		// Of the unheld, the nodes geometries draw, held as long as the capture: their own events bring them to the mirror and take them out.
+		std::vector<RE::NiPointer<RE::NiNode>> geometryRoots;  // holder: DCLF.FrameView.CategoryCaptures
+	};
+
+	/** @brief Applied only where the slot still holds its key. */
+	struct PipelineConstantsPost
+	{
+		std::uint32_t slot = 0, binding = 0, generation = 0;
+		PipelineKey key{};
+		GeometryConstants constants{};
+	};
+
+	/** @brief The switches the render thread brings up to date at frame start if their selection is not current (Coordinator::ListSwitchCatchUps). */
+	using SwitchCatchUp = std::vector<RE::NiPointer<RE::NiAVObject>>;
+
+	/** @brief An attach whose ancestor `missing` came into the world by no attach a hook saw: the render thread takes that one again. */
+	struct AttachRetake
+	{
+		RE::NiPointer<RE::NiAVObject> root;
+		const void* missing = nullptr;
+	};
+
+	struct AccumulateInputCounters
+	{
+		std::atomic<std::uint64_t> ancestorMapsPosted{ 0 }, ancestorMapsTaken{ 0 }, pipelineFramesPosted{ 0 }, pipelineFramesTaken{ 0 };
+		std::atomic<std::uint64_t> ancestorValuesMoved{ 0 };  // object slots a taken map moved (Coordinator::RefreshAncestorValues)
+		std::atomic<std::uint64_t> ancestorFound{ 0 }, ancestorNoKey{ 0 }, ancestorNotMapped{ 0 };
+		std::atomic<std::uint64_t> pipelineBlocksMade{ 0 }, pipelineBlocksWaited{ 0 };
+	};
+
+	struct Channels
+	{
+		static Channels& Get()
+		{
+			static Channels channels;
+			return channels;
+		}
+
+		// Render thread -> coordinator.
+		::RenderGraph::Frame::LatestSlot<FrameInputs, ::RenderGraph::Frame::WholeValue> frameInputs;
+		::RenderGraph::Frame::LatestSlot<std::shared_ptr<const CategoryCapture>, ::RenderGraph::Frame::WholeValue> categoryPosted;
+		::RenderGraph::Frame::LatestSlot<GeometryPort::PipelineFrame, ::RenderGraph::Frame::WholeValue> pipelineFramePosted;
+		::RenderGraph::Frame::LatestSlot<AncestorMapInput, ::RenderGraph::Frame::WholeValue> ancestorMapPosted;
+		// Peeked, not taken: the scene lane compares it with the capture it saw last.
+		org::async::PublishedValue<const SharedBindings::ProjectedCapture> projectedPosted;
+		// The owned fade roots, whole, latest wins.
+		::RenderGraph::Frame::LatestSlot<std::vector<const void*>, ::RenderGraph::Frame::WholeValue> ownedRootsPosted;
+		RenderGraph::Frame::EventQueue<std::unique_ptr<PipelineConstantsPost>, 256> pipelineConstantsPosted;
+		// While a load screen is up the passes run no live check.
+		std::atomic<bool> loadingSeen{ false };
+		Retired<ScenePublication> retiredPublications;
+
+		// Coordinator -> render thread.
+		org::async::PublicationLog<PublicationDeltas> publicationLog;  // every publication's deltas, walked by the frame's start
+		RenderGraph::Frame::EventQueue<std::shared_ptr<SwitchCatchUp>, 64> switchCatchUps;
+		RenderGraph::Frame::EventQueue<AttachRetake, 64> attachRetakes;
+		std::atomic<bool> worldCatchUpWanted{ false };  // a load began: the next catch-up lists every switch in the world
+		// Tells the render thread which category captures it may let go of.
+		std::atomic<std::uint64_t> categoryAppliedGeneration{ 0 };
+		// The newest capture whose pins the coordinator is done with.
+		std::atomic<std::uint64_t> categoryPinsReleased{ 0 };
+		std::atomic<bool> categoryDetachSeen{ false };  // a pass drained a detach: the next frame start's category capture is forced
+
+		AccumulateInputCounters accumulateInputs;
+		std::atomic<std::uint64_t> catchUps{ 0 }, catchUpNs{ 0 };
+	};
+}

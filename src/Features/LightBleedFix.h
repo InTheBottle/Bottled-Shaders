@@ -20,6 +20,7 @@ struct LightBleedFix : Feature
 	virtual inline std::string GetName() override { return "Light Bleed Fix"; }
 	virtual std::string GetDisplayName() override { return T("feature.light_bleed_fix.name", "Light Bleed Fix"); }
 	virtual inline std::string GetShortName() override { return "LightBleedFix"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetShaderDefineName() override { return "LIGHT_BLEED_FIX"; }
 	virtual inline bool HasShaderDefine(RE::BSShader::Type t) override { return t == RE::BSShader::Type::Lighting; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }

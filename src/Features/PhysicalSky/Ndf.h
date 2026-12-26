@@ -1,15 +1,11 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/ChangeKey.h"
 #include "Utils/SceneBlend.h"
 #include "Utils/Serialize.h"
 
-namespace Util
-{
-	class AsyncShaderSet;
-}
-
-struct TextureManager
+struct NdfTextureManager
 {
 	std::string name;
 	uint64_t revision = 0;
@@ -43,14 +39,16 @@ struct TextureManager
 
 namespace nlohmann
 {
-	void to_json(json&, const TextureManager&);
-	void from_json(const json&, TextureManager&);
+	void to_json(json&, const NdfTextureManager&);
+	void from_json(const json&, NdfTextureManager&);
 }
 
 struct TexNdfSettings
 {
 	std::string heightPath;
 	std::string modelingPath;
+
+	bool operator==(const TexNdfSettings&) const = default;
 };
 
 struct NdfNoiseParameters
@@ -66,6 +64,8 @@ struct NdfNoiseParameters
 	uint32_t repetitions = 1;
 	float responseExponent = 1.f;
 	float2 padding = {};
+
+	bool operator==(const NdfNoiseParameters&) const = default;
 };
 static_assert(sizeof(NdfNoiseParameters) == 48);
 
@@ -73,6 +73,49 @@ struct NdfNoiseInput
 {
 	NdfNoiseParameters parameters;
 	std::string texturePath;
+
+	bool operator==(const NdfNoiseInput&) const = default;
+};
+
+/// The parts of the noise inputs that decide the generated noise's shape (its texture, type, seed and frequencies), not its
+/// contrast, bias or response: a change here invalidates cloud history, a change of the rest only regenerates the noise.
+struct NdfNoiseTopology
+{
+	struct Input
+	{
+		std::string texturePath;
+		uint32_t type = 0;
+		uint32_t seed = 0;
+		uint32_t frequency = 0;
+		uint32_t octaves = 0;
+		uint32_t lacunarity = 0;
+		uint32_t repetitions = 0;
+
+		explicit Input(const NdfNoiseInput& a_input) :
+			texturePath(a_input.texturePath), type(a_input.parameters.type), seed(a_input.parameters.seed),
+			frequency(a_input.parameters.frequency), octaves(a_input.parameters.octaves), lacunarity(a_input.parameters.lacunarity),
+			repetitions(a_input.parameters.repetitions) {}
+
+		bool operator==(const NdfNoiseInput& a_input) const
+		{
+			const auto& p = a_input.parameters;
+			return type == p.type && seed == p.seed && frequency == p.frequency && octaves == p.octaves &&
+			       lacunarity == p.lacunarity && repetitions == p.repetitions && texturePath == a_input.texturePath;
+		}
+	};
+	std::array<Input, 4> inputs;
+
+	explicit NdfNoiseTopology(const std::array<NdfNoiseInput, 4>& a_inputs) :
+		inputs{ Input(a_inputs[0]), Input(a_inputs[1]), Input(a_inputs[2]), Input(a_inputs[3]) } {}
+
+	bool operator==(const std::array<NdfNoiseInput, 4>& a_inputs) const
+	{
+		for (size_t i = 0; i < inputs.size(); ++i) {
+			if (!(inputs[i] == a_inputs[i]))
+				return false;
+		}
+		return true;
+	}
 };
 
 struct NdfNoiseLayer
@@ -84,6 +127,8 @@ struct NdfNoiseLayer
 	float2 offset = {};
 	float2 padding1 = {};
 	float4 range = { -1.f, 1.f, 0.f, 1.f };
+
+	bool operator==(const NdfNoiseLayer&) const = default;
 };
 static_assert(sizeof(NdfNoiseLayer) == 48);
 
@@ -109,6 +154,8 @@ struct NdfGenerationParameters
 	uint32_t imported = 0;
 	uint32_t preview = 0;
 	float3 padding = {};
+
+	bool operator==(const NdfGenerationParameters&) const = default;
 };
 static_assert(sizeof(NdfGenerationParameters) == 384);
 
@@ -121,6 +168,8 @@ struct ProceduralNdfSettings
 		{ { .type = 2, .frequency = 12, .contrast = 1.1f, .bias = -0.05f, .responseExponent = 2.f } } } };
 	TexNdfSettings local;
 	std::string localMaskPath;
+
+	bool operator==(const ProceduralNdfSettings&) const = default;
 };
 
 enum class NdfType : uint32_t
@@ -179,28 +228,25 @@ struct NdfManager
 	constexpr static uint16_t kNdfDim = 512;
 	eastl::unique_ptr<Texture2D> texHeight = nullptr;
 	eastl::unique_ptr<Texture2D> texModeling = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> generatorProgram = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> noiseProgram = nullptr;
 
 	void SetupResources();
-	void CompileShaders(Util::AsyncShaderSet& a_shaders);
 	static const char* GetSettingsTypeName(const NdfSettings& settings);
 	static const char* GetSettingsHint(const NdfSettings& settings);
 
 	/// Global map source: procedural versus texture pair, plus the texture pair slots.
-	static void DrawNdfSource(NdfSettings& settings, TextureManager& textures);
+	static void DrawNdfSource(NdfSettings& settings, NdfTextureManager& textures);
 
 	/// Scene-authorable weather shape: coverage, types, heights and remap intervals.
 	static void DrawNdfShape(NdfGenerationParameters& parameters);
 
 	/// The repeating global overlay and the scene-authorable local influence weights.
-	static void DrawNdfOverlay(NdfSettings& settings, TextureManager& textures);
+	static void DrawNdfOverlay(NdfSettings& settings, NdfTextureManager& textures);
 
 	/// Global noise slots that feed the weather shape.
-	static void DrawNdfNoise(NdfSettings& settings, TextureManager& textures);
+	static void DrawNdfNoise(NdfSettings& settings, NdfTextureManager& textures);
 
-	bool UpdateNdf(const NdfSettings& settings, TextureManager& textures);
-	NdfTextureSet GetNdf(const NdfSettings& settings, TextureManager& textures);
+	bool UpdateNdf(const NdfSettings& settings, NdfTextureManager& textures);
+	NdfTextureSet GetNdf(const NdfSettings& settings, NdfTextureManager& textures);
 
 	const std::array<ID3D11ShaderResourceView*, 4>& GetNoiseInputs() const { return noiseInputs; }
 	uint64_t GetRevision() const { return generatedRevision; }
@@ -210,18 +256,15 @@ struct NdfManager
 	uint64_t GetWeatherNoiseRevision() const { return weatherNoiseRevision; }
 	float2 GetWeatherOffset() const { return generatedData.windOffset; }
 	float4 GetHeightAuxiliaryRange() const { return generatedData.heightAuxiliaryRange; }
-	/// Channel picker plus a preview of the generated weather map. Debug and the Clouds page share it.
-	void DrawPreview(float a_size = 384.0f);
+	/// Picks the component of the generated weather map that the preview texture holds.
+	void DrawPreview();
 
 	static bool IsTextureNdf(ID3D11ShaderResourceView* srv, uint32_t channels);
 	static bool IsLinearFormat(DXGI_FORMAT format, uint32_t channels);
 	static bool IsTexturePair(NdfTextureSet maps);
 
 private:
-	static NdfTextureSet QueryTextures(const TexNdfSettings& settings, TextureManager& textures);
-	eastl::unique_ptr<ConstantBuffer> generatorCb;
-	eastl::unique_ptr<ConstantBuffer> noiseCb;
-	winrt::com_ptr<ID3D11SamplerState> sampler;
+	static NdfTextureSet QueryTextures(const TexNdfSettings& settings, NdfTextureManager& textures);
 	std::array<eastl::unique_ptr<Texture2D>, 4> noiseTextures;
 	std::array<NdfNoiseParameters, 4> generatedNoise = {};
 	std::array<bool, 4> noiseValid = {};
@@ -255,6 +298,8 @@ struct LowCloudSettings
 	float2 GetNdfAltitudeRangeKm() const;
 	float GetCurvatureRadiusKm() const;
 	float GetShadowBottomKm(float bottomKm, float rangeKm, uint32_t resolution) const;
+
+	bool operator==(const LowCloudSettings&) const = default;
 };
 
 struct CirrusNoiseLayer
@@ -313,6 +358,8 @@ struct CirrusSettings
 
 	float GetAltitudeKm() const;
 	float GetUvSize() const;
+
+	bool operator==(const CirrusSettings&) const = default;
 };
 
 struct CloudLightingSettings
@@ -330,6 +377,8 @@ struct CloudLightingSettings
 	float scatterDensityThreshold = 0.001f;
 	float scatterDensityPower = 1.f;
 	float cirrusLightThickness = 200.f;
+
+	bool operator==(const CloudLightingSettings&) const = default;
 };
 
 struct CloudWindSettings
@@ -350,6 +399,8 @@ struct MidCloudBands
 	float coverage = 0.f;
 	float thickness = 0.f;
 	float displacement = 0.f;
+
+	bool operator==(const MidCloudBands&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MidCloudBands, direction, wavelength, warp, coverage, thickness, displacement)
 
@@ -373,18 +424,18 @@ struct MidCloudSettings
 	SceneBlend weather;
 	/// Conservative curved-layer support, in metres above the atmosphere base.
 	float2 GetAltitudeRange() const;
+
+	bool operator==(const MidCloudSettings&) const = default;
 };
 
 struct MidCloudMapManager
 {
-	/// Allocate the weather-map accumulation pair and generation constants.
+	/// Allocate the weather-map accumulation pair.
 	void SetupResources();
-	/// Queue the generation shader and invalidate the cached output.
-	void CompileShaders(Util::AsyncShaderSet& a_shaders);
 	/// Regenerate changed scene/noise inputs; returns true when the map changes.
-	bool Update(const MidCloudSettings& settings, TextureManager& textures, const NdfManager& ndf);
+	bool Update(const MidCloudSettings& settings, NdfTextureManager& textures, const NdfManager& ndf);
 	/// Draw middle-layer and scene weather controls.
-	static void DrawSettings(MidCloudSettings& settings, TextureManager& textures);
+	static void DrawSettings(MidCloudSettings& settings, NdfTextureManager& textures);
 	/// Return the generated map, or null when generation is unavailable.
 	ID3D11ShaderResourceView* Weather() const { return valid ? output.get() : nullptr; }
 
@@ -399,12 +450,12 @@ private:
 		float4 shape;
 	};
 	static_assert(sizeof(Parameters) == 192);
+	/** @brief Hands the weather states to ORGCloudMaps as steps. */
+	void Submit(const MidCloudSettings& settings, NdfTextureManager& textures, const NdfManager& ndf,
+		const std::vector<std::pair<MidCloudWeatherState, float>>& states);
 	std::array<eastl::unique_ptr<Texture2D>, 2> maps;
-	eastl::unique_ptr<ConstantBuffer> parameters;
-	winrt::com_ptr<ID3D11ComputeShader> shader;
-	winrt::com_ptr<ID3D11SamplerState> sampler;
 	winrt::com_ptr<ID3D11ShaderResourceView> output;
-	std::string key;
+	Util::ChangeKey<SceneBlend, float, float> key;  // weather, heightPower, bands.displacement
 	uint64_t textureRevision = 0, noiseRevision = 0;
 	bool valid = false;
 };
@@ -428,10 +479,8 @@ struct CirrusTextureSet
 struct CirrusMapManager
 {
 	void SetupResources();
-	void CompileShaders(Util::AsyncShaderSet& a_shaders);
-	bool ShadersReady(const CirrusSettings& settings) const;
-	static void DrawSettings(CirrusSettings& settings, CloudLightingSettings& lighting, TextureManager& textures);
-	bool Update(const CirrusSettings& settings, TextureManager& textures, const NdfManager& ndf);
+	static void DrawSettings(CirrusSettings& settings, CloudLightingSettings& lighting, NdfTextureManager& textures);
+	bool Update(const CirrusSettings& settings, NdfTextureManager& textures, const NdfManager& ndf);
 	CirrusTextureSet GetTextures() const;
 
 private:
@@ -448,11 +497,11 @@ private:
 		float padding = 0.f;
 	};
 	static_assert(sizeof(GenerationParameters) == 96);
+	/** @brief Hands the weather states to ORGCloudMaps as steps, then the mips. */
+	void Submit(const std::vector<CirrusWeatherState>& states, const std::vector<float>& weights, float2 wind, NdfTextureManager& textures,
+		const NdfManager& ndf);
 	std::array<eastl::unique_ptr<Texture2D>, 2> texWeather;
-	eastl::unique_ptr<ConstantBuffer> generationCb;
-	winrt::com_ptr<ID3D11ComputeShader> weatherProgram;
-	winrt::com_ptr<ID3D11SamplerState> sampler;
-	std::string generatedKey;
+	Util::ChangeKey<SceneBlend, float> generatedKey;  // weather, uv size
 	float2 generatedWind = {};
 	uint64_t generatedRevision = 0;
 	uint64_t noiseRevision = 0;

@@ -208,6 +208,7 @@ namespace SceneSettingsOverwrites
 			if (lastUnderscore != std::string::npos)
 				featureShortName = stem.substr(lastUnderscore + 1);
 		}
+		featureShortName = Feature::CurrentShortName(featureShortName);
 
 		json migratedData;
 		const json* entrySource = &data;

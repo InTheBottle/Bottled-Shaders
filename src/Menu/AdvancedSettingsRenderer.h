@@ -52,6 +52,8 @@ public:
 	static void RenderActiveShadersSection();
 	/** @brief Developer mode, file watcher, compiler flags and build statistics. */
 	static void RenderDeveloperSection();
+	/** @brief The simulation: with the lane or without it, from the next start, and the lane's rate. */
+	static void RenderSimulationSection();
 	/** @brief A/B testing controls. */
 	static void RenderTestingSection();
 

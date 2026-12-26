@@ -69,11 +69,21 @@ static_assert(sizeof(CloudStormData) == 1840);
 /// World-placed storm instances and supercell NDF generation.
 struct CloudStormManager
 {
+	/// What the active storms hide of the engine's sky. Built whole on the render side and never changed, so the culls (in native
+	/// the game thread's shadow cull) can hold one while the next is built. The render side names references by form id; the
+	/// game side looks them up (PhysicalSky::ResolveSkyReplacement), so the render side never reads the form table.
+	struct Replacement
+	{
+		std::vector<RE::FormID> referenceIds;
+		std::vector<RE::TESObjectREFR*> references;  // referenceIds' references, filled on the game side
+		std::vector<RE::BSFixedString> nodes;
+		std::vector<std::string> textures;
+		bool Replaces(const RE::BSGeometry* geometry) const;
+	};
+
 	void LoadInstances();
-	void SetupResources();
-	void CompileShaders(Util::AsyncShaderSet& a_shaders);
 	/// Applies the resolved scene selection and advances interrupted or instantaneous transitions.
-	void Update(TextureManager& textures, ID3D11ShaderResourceView* pattern, uint64_t noiseRevision,
+	void Update(NdfTextureManager& textures, ID3D11ShaderResourceView* pattern, uint64_t noiseRevision,
 		const std::string& worldspace, bool enabled, const SceneBlend& selection, double time, float transitionSeconds);
 	void UpdateMotion(double time, double previousTime, float2 lowWind, float2 highWind, float lowWindAltitude, float highWindAltitude);
 	void CommitMotion();
@@ -82,7 +92,8 @@ struct CloudStormManager
 	void DrawSettings();
 	/// Edits the Supercell selection for the scene armed in Scene Manager.
 	void DrawSceneSettings();
-	bool Replaces(const RE::BSGeometry* geometry) const;
+	/// The active storms' replacement, none without one. Render side.
+	std::shared_ptr<const Replacement> CurrentReplacement() const { return replacement; }
 	/// Conservative low-resolution pixel rectangle, including local light probes.
 	Util::ScreenRect ScreenRect(float bottomZ, uint32_t width, uint32_t height, float2 weatherAltitude, float curvatureRadius) const;
 	bool VolcanicOnly() const
@@ -93,10 +104,9 @@ struct CloudStormManager
 	float2 Altitude() const { return altitude; }
 	ID3D11ShaderResourceView* Height() const { return height ? height->srv.get() : nullptr; }
 	ID3D11ShaderResourceView* Modeling() const { return modeling ? modeling->srv.get() : nullptr; }
-	ID3D11ShaderResourceView* Data() const { return data ? data->SRV() : nullptr; }
-	/// Constant data for the single-instance view shader, updated with the motion data.
-	ID3D11Buffer* SingleData() const { return Count() == 1 && generatorCb ? generatorCb->CB() : nullptr; }
 	uint64_t Revision() const { return revision; }
+	/// The instances' data, for the cloud renderer's latch (ORGVolumetricClouds).
+	const std::vector<CloudStormData>& Instances() const { return active; }
 
 private:
 	std::map<std::string, CloudStormSettings> instances;
@@ -126,14 +136,7 @@ private:
 	};
 	std::vector<WindState> wind;
 	void UpdatePlume(CloudStormData& instance, WindState& motion, float2 lowWind, float2 highWind, float lowAltitude, float highAltitude, double time);
-	std::vector<RE::TESObjectREFR*> references;
-	std::vector<RE::BSFixedString> replacementNodes;
-	std::vector<std::string> replacementTextures;
+	std::shared_ptr<const Replacement> replacement;
 	float2 altitude = {};
-	eastl::unique_ptr<ConstantBuffer> generatorCb;
-	eastl::unique_ptr<StructuredBuffer> data;
 	eastl::unique_ptr<Texture2D> height, modeling;
-	std::vector<std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 2>> targets;
-	winrt::com_ptr<ID3D11ComputeShader> program;
-	winrt::com_ptr<ID3D11SamplerState> sampler;
 };

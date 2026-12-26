@@ -1,9 +1,10 @@
 #include "HistogramAutoExposure.h"
+#include "Snapshot/Publication.h"
 
 #include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
 #include "I18n/I18n.h"
-#include "ShaderCache.h"
+#include "Menu/MenuIcons.h"
 #include "State.h"
 #include "Util.h"
 
@@ -22,22 +23,8 @@ bool HistogramAutoExposure::IsActive() const
 	return enabled || (owner && owner->GetActivePhysicalCameraState());
 }
 
-float HistogramAutoExposure::GetPreExposure()
+float HistogramAutoExposure::GetPreExposure() const
 {
-	for (size_t i = 0; i < preExposureReadback.size(); ++i) {
-		if (!preExposureReadbackPending[i])
-			continue;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (SUCCEEDED(globals::d3d::context->Map(preExposureReadback[i].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
-			const float luminance = *static_cast<const float*>(mapped.pData);
-			if (preExposureReadbackFrames[i] >= preExposureCompletedFrame && std::isfinite(luminance) && luminance > 0.0f) {
-				preExposureLuminance = luminance;
-				preExposureCompletedFrame = preExposureReadbackFrames[i];
-			}
-			globals::d3d::context->Unmap(preExposureReadback[i].get(), 0);
-			preExposureReadbackPending[i] = false;
-		}
-	}
 	if (!IsActive())
 		return 1.0f;
 	const auto parameters = GetExposureParameters();
@@ -62,14 +49,49 @@ HistogramAutoExposure::ExposureParameters HistogramAutoExposure::GetExposurePara
 			const float targetLuminance = parameters.ExposureTarget * exp2(parameters.CompensationEV);
 			const float minExposure = parameters.ExposureAtISO100 * cam->MinISO / 100.0f;
 			const float maxExposure = parameters.ExposureAtISO100 * cam->MaxISO / 100.0f;
-			parameters.LuminanceRange = { targetLuminance / maxExposure, targetLuminance / minExposure };
+			parameters.LuminanceRange = float2{ targetLuminance / maxExposure, targetLuminance / minExposure };
 		} else {
 			parameters.CompensationEV = 0.0f;
 			const float meteredLuminance = exp2(cam->EV100 - 3.0f);
-			parameters.LuminanceRange = { meteredLuminance, meteredLuminance };
+			parameters.LuminanceRange = float2{ meteredLuminance, meteredLuminance };
 		}
 	}
 	return parameters;
+}
+
+HistogramAutoExposure::AutoExposureCB HistogramAutoExposure::Constants(bool a_reset) const
+{
+	const auto parameters = GetExposureParameters();
+	return {
+		.AdaptArea = settings.AdaptArea,
+		.AdaptationRange = parameters.LuminanceRange,
+		// The render delta (wall clock between render frames, paused or not): the eye adapts per rendered frame, so a repeated
+		// snapshot keeps adapting at the same speed and a dropped one does not jump.
+		.AdaptLerp = a_reset ? 1.f : std::clamp(1.f - exp(-Snapshot::Render().delta * settings.AdaptSpeed), 0.f, 1.f),
+		.ExposureCompensation = exp2(parameters.CompensationEV),
+		.PurkinjeStartEV = std::max(settings.PurkinjeStartEV, settings.PurkinjeMaxEV + 0.01f),
+		.PurkinjeMaxEV = settings.PurkinjeMaxEV,
+		.PurkinjeStrength = settings.PurkinjeStrength,
+		.ExposureTarget = parameters.ExposureTarget,
+	};
+}
+
+std::array<uint32_t, 2> HistogramAutoExposure::HistogramGroups(uint a_width, uint a_height)
+{
+	uint32_t dispatchX = ((a_width - 1) >> 5) + 1;
+	uint32_t dispatchY = ((a_height - 1) >> 5) + 1;
+	return { (dispatchX + 7) / 8, (dispatchY + 7) / 8 };
+}
+
+HistogramAutoExposure::Readbacks HistogramAutoExposure::WantedReadbacks() const
+{
+	const auto frame = static_cast<int64_t>(globals::state->frameCount);
+	const bool ui = ImGui::GetCurrentContext() != nullptr;
+	Readbacks wanted;
+	wanted.histogram = histogramReadbackRequested && ui && histogramReadbackRequestFrame >= frame - 1;
+	const bool exposure = ui && exposureReadbackRequestFrame >= 0 && exposureReadbackRequestFrame >= frame - 1;
+	wanted.adaptation = wanted.histogram || exposure;
+	return wanted;
 }
 
 void HistogramAutoExposure::DrawCameraExposureReadout()
@@ -82,7 +104,7 @@ void HistogramAutoExposure::DrawCameraExposureReadout()
 	float iso = cam->ISO;
 	if (cam->Exposure == CinematicCamera::ExposureMode::AutoISO) {
 		exposureReadbackRequestFrame = static_cast<int64_t>(globals::state->frameCount);
-		if (resetAdaptation || adaptationReadbackFrame < 0 || adaptationReadbackFrame < static_cast<int64_t>(globals::state->frameCount) - 1) {
+		if (adaptationReadbackFrame < 0 || adaptationReadbackFrame < static_cast<int64_t>(globals::state->frameCount) - 1) {
 			ImGui::TextDisabled("%s", T("feature.post_processing.cinematic_camera.metering", "Metering..."));
 			return;
 		}
@@ -151,99 +173,105 @@ void HistogramAutoExposure::DrawSettings()
 	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.max_effect_ev", "Max Effect EV100"), &settings.PurkinjeMaxEV, -7.f, 3.f, "%.2f EV100");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.from_this_point_onward_the_purkinje_effect_remains", "From this point onward, the Purkinje effect remains the greatest."));
+}
 
-	if (ImGui::CollapsingHeader(T("feature.post_processing.histogram_auto_exposure.histogram", "Histogram"))) {
-		histogramReadbackRequested = true;
-		histogramReadbackRequestFrame = static_cast<int64_t>(globals::state->frameCount);
+void HistogramAutoExposure::DrawDebugSection()
+{
+	Util::SectionCard card("##AutoExposureHistogram", ICON_TI_CHART_BAR, T("feature.post_processing.histogram_auto_exposure.histogram", "Histogram"));
+	histogramReadbackRequested = true;
+	histogramReadbackRequestFrame = static_cast<int64_t>(globals::state->frameCount);
 
-		constexpr float kMinEV100 = -10.f;
-		constexpr float kMaxEV100 = 21.f;
-		constexpr int kHistogramBins = 256;
-		constexpr int kFirstLuminanceBin = 1;
-		constexpr int kLastLuminanceBin = kHistogramBins - 1;
+	constexpr float kMinEV100 = -10.f;
+	constexpr float kMaxEV100 = 21.f;
+	constexpr int kHistogramBins = 256;
+	constexpr int kFirstLuminanceBin = 1;
+	constexpr int kLastLuminanceBin = kHistogramBins - 1;
 
-		const float adaptedLum = std::max(adaptationValue, 1e-5f);
-		const float adaptedEV100 = log2(adaptedLum) + 3.0f;
-		const auto parameters = GetExposureParameters();
-		const float compensationScale = exp2(parameters.CompensationEV);
-		const float clampedAdaptedLum = std::clamp(adaptedLum, parameters.LuminanceRange.x, parameters.LuminanceRange.y);
-		const float compensatedTargetLum = clampedAdaptedLum / compensationScale;
-		const float compensatedTargetEV100 = log2(compensatedTargetLum) + 3.0f;
-		const float finalExposure = parameters.ExposureTarget * compensationScale / clampedAdaptedLum;
-		const float finalExposureEV = log2(finalExposure);
+	const float adaptedLum = std::max(adaptationValue, 1e-5f);
+	const float adaptedEV100 = log2(adaptedLum) + 3.0f;
+	const auto parameters = GetExposureParameters();
+	const float compensationScale = exp2(parameters.CompensationEV);
+	const float clampedAdaptedLum = std::clamp(adaptedLum, parameters.LuminanceRange.x, parameters.LuminanceRange.y);
+	const float compensatedTargetLum = clampedAdaptedLum / compensationScale;
+	const float compensatedTargetEV100 = log2(compensatedTargetLum) + 3.0f;
+	const float finalExposure = parameters.ExposureTarget * compensationScale / clampedAdaptedLum;
+	const float finalExposureEV = log2(finalExposure);
 
-		ImGui::Text(T("feature.post_processing.histogram_auto_exposure.adapted_luminance_ev", "Adapted Luminance: %.6g cd/m2 (%.2f EV100)"), adaptedLum, adaptedEV100);
-		ImGui::Text(T("feature.post_processing.histogram_auto_exposure.compensated_target_ev", "Exposure Target: %.6g cd/m2 (%.2f EV100)"), compensatedTargetLum, compensatedTargetEV100);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.target_hint", "Scene luminance after adaptation limits and exposure compensation. It maps to 0.18 in standalone auto exposure, or 0.104167 with Cinematic Camera (K = 12.5, q = 0.65), before tone mapping. The exposure gain readout is log2(gain) in stops, not EV100."));
-		ImGui::Text(T("feature.post_processing.histogram_auto_exposure.final_global_exposure_ev", "Global Exposure Gain: %.6g (%+.2f stops)"), finalExposure, finalExposureEV);
+	ImGui::Text(T("feature.post_processing.histogram_auto_exposure.adapted_luminance_ev", "Adapted Luminance: %.6g cd/m2 (%.2f EV100)"), adaptedLum, adaptedEV100);
+	ImGui::Text(T("feature.post_processing.histogram_auto_exposure.compensated_target_ev", "Exposure Target: %.6g cd/m2 (%.2f EV100)"), compensatedTargetLum, compensatedTargetEV100);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.target_hint", "Scene luminance after adaptation limits and exposure compensation. It maps to 0.18 in standalone auto exposure, or 0.104167 with Cinematic Camera (K = 12.5, q = 0.65), before tone mapping. The exposure gain readout is log2(gain) in stops, not EV100."));
+	ImGui::Text(T("feature.post_processing.histogram_auto_exposure.final_global_exposure_ev", "Global Exposure Gain: %.6g (%+.2f stops)"), finalExposure, finalExposureEV);
 
-		float maxBin = 1.f;
-		for (int i = 0; i < kHistogramBins; i++) {
-			maxBin = std::max(maxBin, static_cast<float>(histogramData[i]));
-		}
-
-		ImGui::Text(T("feature.post_processing.histogram_auto_exposure.luminance_histogram_ev", "Luminance Histogram (%.0f - %.0f EV100)"), kMinEV100, kMaxEV100);
-		const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
-		const ImVec2 canvasSize = ImVec2(ImGui::GetContentRegionAvail().x, 120.f);
-		ImGui::InvisibleButton("##histogram_canvas", canvasSize);
-
-		auto* drawList = ImGui::GetWindowDrawList();
-		drawList->AddRectFilled(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), ImGui::GetColorU32(IM_COL32(18, 18, 18, 255)));
-		drawList->AddRect(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), ImGui::GetColorU32(IM_COL32(80, 80, 80, 255)));
-
-		const float binWidth = canvasSize.x / static_cast<float>(kHistogramBins);
-		for (int i = 0; i < kHistogramBins; i++) {
-			const float binValue = static_cast<float>(histogramData[i]);
-			const float barHeight = canvasSize.y * std::clamp(binValue / maxBin, 0.f, 1.f);
-			const float x0 = canvasPos.x + static_cast<float>(i) * binWidth;
-			const float x1 = canvasPos.x + static_cast<float>(i + 1) * binWidth;
-			const float y0 = canvasPos.y + canvasSize.y - barHeight;
-			const ImU32 color = i == 0 ? IM_COL32(90, 90, 90, 180) : IM_COL32(90, 150, 220, 220);
-			drawList->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, canvasPos.y + canvasSize.y), ImGui::GetColorU32(color));
-		}
-
-		auto evToX = [&](float ev) {
-			const float norm = std::clamp((ev - kMinEV100) / (kMaxEV100 - kMinEV100), 0.f, 1.f);
-			const float bin = static_cast<float>(kFirstLuminanceBin) + norm * static_cast<float>(kLastLuminanceBin - kFirstLuminanceBin);
-			return canvasPos.x + (bin + 0.5f) * binWidth;
-		};
-
-		auto drawMarker = [&](float ev, ImU32 color) {
-			const float x = evToX(ev);
-			drawList->AddLine(ImVec2(x, canvasPos.y), ImVec2(x, canvasPos.y + canvasSize.y), ImGui::GetColorU32(color), 2.f);
-		};
-
-		drawMarker(log2(parameters.LuminanceRange.x) + 3.0f, IM_COL32(255, 200, 0, 255));
-		drawMarker(log2(parameters.LuminanceRange.y) + 3.0f, IM_COL32(255, 200, 0, 255));
-		drawMarker(adaptedEV100, IM_COL32(0, 255, 0, 255));
-		drawMarker(compensatedTargetEV100, IM_COL32(0, 220, 255, 255));
-
-		if (ImGui::IsItemHovered()) {
-			const float mouseX = ImGui::GetIO().MousePos.x;
-			const int bin = std::clamp(static_cast<int>((mouseX - canvasPos.x) / binWidth), 0, kHistogramBins - 1);
-			ImGui::BeginTooltip();
-			if (bin == 0) {
-				ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.bin_0_below_luminance_threshold", "Bin 0: below luminance threshold"));
-			} else {
-				const float histogramPos = static_cast<float>(bin - kFirstLuminanceBin) / static_cast<float>(kLastLuminanceBin - kFirstLuminanceBin);
-				const float ev = histogramPos * (kMaxEV100 - kMinEV100) + kMinEV100;
-				ImGui::Text(T("feature.post_processing.histogram_auto_exposure.bin", "Bin: %d"), bin);
-				ImGui::Text(T("feature.post_processing.histogram_auto_exposure.luminance", "Luminance: %.6g cd/m2"), exp2(ev - 3.0f));
-				ImGui::Text(T("feature.post_processing.histogram_auto_exposure.ev", "EV100: %.2f"), ev);
-			}
-			ImGui::Text(T("feature.post_processing.histogram_auto_exposure.samples", "Samples: %u"), histogramData[bin]);
-			ImGui::EndTooltip();
-		}
-
-		ImGui::TextColored(ImVec4(0, 1, 0, 1), T("feature.post_processing.histogram_auto_exposure.green_adapted_ev", "Green: Adapted EV100"));
-		ImGui::SameLine();
-		ImGui::TextColored(ImVec4(0, 0.86f, 1, 1), T("feature.post_processing.histogram_auto_exposure.cyan_compensation_target", "Cyan: Compensation Target"));
-		ImGui::SameLine();
-		ImGui::TextColored(ImVec4(1, 0.8f, 0, 1), T("feature.post_processing.histogram_auto_exposure.yellow_adaptation_range", "Yellow: Adaptation Range"));
-	} else {
-		histogramReadbackRequested = false;
+	float maxBin = 1.f;
+	for (int i = 0; i < kHistogramBins; i++) {
+		maxBin = std::max(maxBin, static_cast<float>(histogramData[i]));
 	}
+
+	ImGui::Text(T("feature.post_processing.histogram_auto_exposure.luminance_histogram_ev", "Luminance Histogram (%.0f - %.0f EV100)"), kMinEV100, kMaxEV100);
+	const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
+	const ImVec2 canvasSize = ImVec2(ImGui::GetContentRegionAvail().x, 120.f);
+	ImGui::InvisibleButton("##histogram_canvas", canvasSize);
+
+	auto* drawList = ImGui::GetWindowDrawList();
+	drawList->AddRectFilled(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), ImGui::GetColorU32(IM_COL32(18, 18, 18, 255)));
+	drawList->AddRect(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), ImGui::GetColorU32(IM_COL32(80, 80, 80, 255)));
+
+	const float binWidth = canvasSize.x / static_cast<float>(kHistogramBins);
+	for (int i = 0; i < kHistogramBins; i++) {
+		const float binValue = static_cast<float>(histogramData[i]);
+		const float barHeight = canvasSize.y * std::clamp(binValue / maxBin, 0.f, 1.f);
+		const float x0 = canvasPos.x + static_cast<float>(i) * binWidth;
+		const float x1 = canvasPos.x + static_cast<float>(i + 1) * binWidth;
+		const float y0 = canvasPos.y + canvasSize.y - barHeight;
+		const ImU32 color = i == 0 ? IM_COL32(90, 90, 90, 180) : IM_COL32(90, 150, 220, 220);
+		drawList->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, canvasPos.y + canvasSize.y), ImGui::GetColorU32(color));
+	}
+
+	auto evToX = [&](float ev) {
+		const float norm = std::clamp((ev - kMinEV100) / (kMaxEV100 - kMinEV100), 0.f, 1.f);
+		const float bin = static_cast<float>(kFirstLuminanceBin) + norm * static_cast<float>(kLastLuminanceBin - kFirstLuminanceBin);
+		return canvasPos.x + (bin + 0.5f) * binWidth;
+	};
+
+	auto drawMarker = [&](float ev, ImU32 color) {
+		const float x = evToX(ev);
+		drawList->AddLine(ImVec2(x, canvasPos.y), ImVec2(x, canvasPos.y + canvasSize.y), ImGui::GetColorU32(color), 2.f);
+	};
+
+	drawMarker(log2(parameters.LuminanceRange.x) + 3.0f, IM_COL32(255, 200, 0, 255));
+	drawMarker(log2(parameters.LuminanceRange.y) + 3.0f, IM_COL32(255, 200, 0, 255));
+	drawMarker(adaptedEV100, IM_COL32(0, 255, 0, 255));
+	drawMarker(compensatedTargetEV100, IM_COL32(0, 220, 255, 255));
+
+	if (ImGui::IsItemHovered()) {
+		const float mouseX = ImGui::GetIO().MousePos.x;
+		const int bin = std::clamp(static_cast<int>((mouseX - canvasPos.x) / binWidth), 0, kHistogramBins - 1);
+		ImGui::BeginTooltip();
+		if (bin == 0) {
+			ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.bin_0_below_luminance_threshold", "Bin 0: below luminance threshold"));
+		} else {
+			const float histogramPos = static_cast<float>(bin - kFirstLuminanceBin) / static_cast<float>(kLastLuminanceBin - kFirstLuminanceBin);
+			const float ev = histogramPos * (kMaxEV100 - kMinEV100) + kMinEV100;
+			ImGui::Text(T("feature.post_processing.histogram_auto_exposure.bin", "Bin: %d"), bin);
+			ImGui::Text(T("feature.post_processing.histogram_auto_exposure.luminance", "Luminance: %.6g cd/m2"), exp2(ev - 3.0f));
+			ImGui::Text(T("feature.post_processing.histogram_auto_exposure.ev", "EV100: %.2f"), ev);
+		}
+		ImGui::Text(T("feature.post_processing.histogram_auto_exposure.samples", "Samples: %u"), histogramData[bin]);
+		ImGui::EndTooltip();
+	}
+
+	ImGui::TextColored(ImVec4(0, 1, 0, 1), T("feature.post_processing.histogram_auto_exposure.green_adapted_ev", "Green: Adapted EV100"));
+	ImGui::SameLine();
+	ImGui::TextColored(ImVec4(0, 0.86f, 1, 1), T("feature.post_processing.histogram_auto_exposure.cyan_compensation_target", "Cyan: Compensation Target"));
+	ImGui::SameLine();
+	ImGui::TextColored(ImVec4(1, 0.8f, 0, 1), T("feature.post_processing.histogram_auto_exposure.yellow_adaptation_range", "Yellow: Adaptation Range"));
+}
+
+void HistogramAutoExposure::OnShadersRecompiled()
+{
+	restartRequested = true;
+	adaptationReadbackFrame = -1;
 }
 
 void HistogramAutoExposure::RestoreDefaultSettings()
@@ -259,227 +287,4 @@ void HistogramAutoExposure::LoadSettings(json& o_json)
 void HistogramAutoExposure::SaveSettings(json& o_json)
 {
 	o_json = settings;
-}
-
-void HistogramAutoExposure::SetupResources()
-{
-	resetAdaptation = true;
-	preExposureReadbackPending.fill(false);
-	preExposureCompletedFrame = 0;
-	preExposureLuminance = 0.18f;
-	adaptationReadbackFrame = -1;
-	logger::debug("Creating buffers...");
-	{
-		autoExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AutoExposureCB>());
-
-		histogramSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint>(256u, false), 256);
-		histogramSB->CreateUAV();
-
-		adaptationSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float>(1u, false), 1);
-		adaptationSB->CreateSRV();
-		adaptationSB->CreateUAV();
-	}
-
-	// Create staging buffers for histogram readback
-	{
-		auto device = globals::d3d::device;
-
-		D3D11_BUFFER_DESC stagingDesc{};
-		stagingDesc.ByteWidth = sizeof(uint32_t) * 256;
-		stagingDesc.Usage = D3D11_USAGE_STAGING;
-		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		stagingDesc.StructureByteStride = sizeof(uint32_t);
-		stagingDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		device->CreateBuffer(&stagingDesc, nullptr, histogramStagingBuffer.put());
-
-		D3D11_BUFFER_DESC adaptDesc{};
-		adaptDesc.ByteWidth = sizeof(float);
-		adaptDesc.Usage = D3D11_USAGE_STAGING;
-		adaptDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		adaptDesc.StructureByteStride = sizeof(float);
-		adaptDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		device->CreateBuffer(&adaptDesc, nullptr, adaptationStagingBuffer.put());
-		for (size_t i = 0; i < preExposureReadback.size(); ++i) {
-			preExposureReadback[i] = nullptr;
-			DX::ThrowIfFailed(device->CreateBuffer(&adaptDesc, nullptr, preExposureReadback[i].put()));
-			Util::SetResourceName(preExposureReadback[i].get(), "PostProcessing::PreExposureReadback%zu", i);
-		}
-	}
-
-	CompileComputeShaders();
-}
-
-void HistogramAutoExposure::ClearShaderCache()
-{
-	resetAdaptation = true;
-	BumpShaderGeneration();
-	const auto shaderPtrs = std::array{
-		&histogramCS, &histogramAvgCS
-	};
-
-	{
-		std::lock_guard lock(shaderMutex);
-		for (auto shader : shaderPtrs)
-			if ((*shader)) {
-				(*shader)->Release();
-				shader->detach();
-			}
-	}
-
-	CompileComputeShaders();
-}
-
-void HistogramAutoExposure::CompileComputeShaders()
-{
-	const std::vector<ComputeShaderCompileInfo> shaderInfos = {
-		{ &histogramCS, "histogram.cs.hlsl", {}, "CS_Histogram" },
-		{ &histogramAvgCS, "histogram.cs.hlsl", {}, "CS_Average" },
-	};
-
-	CompileComputeShadersAsync(L"Data\\Shaders\\PostProcessing\\HistogramAutoExposure", shaderInfos);
-}
-
-void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
-{
-	auto context = globals::d3d::context;
-	auto state = globals::state;
-
-	if (!AllShadersReady({ &histogramCS, &histogramAvgCS }))
-		return;
-
-	const auto parameters = GetExposureParameters();
-
-	AutoExposureCB cbData = {
-		.AdaptArea = settings.AdaptArea,
-		.AdaptationRange = parameters.LuminanceRange,
-		.AdaptLerp = resetAdaptation ? 1.f : std::clamp(1.f - exp(-RE::BSTimer::GetSingleton()->realTimeDelta * settings.AdaptSpeed), 0.f, 1.f),
-		.ExposureCompensation = exp2(parameters.CompensationEV),
-		.PurkinjeStartEV = std::max(settings.PurkinjeStartEV, settings.PurkinjeMaxEV + 0.01f),
-		.PurkinjeMaxEV = settings.PurkinjeMaxEV,
-		.PurkinjeStrength = settings.PurkinjeStrength,
-		.ExposureTarget = parameters.ExposureTarget,
-	};
-	autoExposureCB->Update(cbData);
-
-	std::array<ID3D11ShaderResourceView*, 2> srvs = { nullptr };
-	std::array<ID3D11UnorderedAccessView*, 2> uavs = { nullptr };
-	ID3D11Buffer* cb = autoExposureCB->CB();
-
-	auto resetViews = [&]() {
-		srvs.fill(nullptr);
-		uavs.fill(nullptr);
-
-		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
-		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
-	};
-
-	context->CSSetConstantBuffers(1, 1, &cb);
-	globals::profiler->BeginPass("PostProcessing::HistogramAutoExposure");
-	state->BeginPerfEvent("Histogram Auto Exposure");
-
-	const bool histogramReadbackActive =
-		histogramReadbackRequested &&
-		ImGui::GetCurrentContext() &&
-		histogramReadbackRequestFrame >= static_cast<int64_t>(globals::state->frameCount) - 1;
-	if (!histogramReadbackActive)
-		histogramReadbackRequested = false;
-	const bool exposureReadbackActive =
-		ImGui::GetCurrentContext() &&
-		exposureReadbackRequestFrame >= 0 &&
-		exposureReadbackRequestFrame >= static_cast<int64_t>(globals::state->frameCount) - 1;
-
-	{
-		state->BeginPerfEvent("Calculate Histogram");
-		srvs[0] = inout_tex.srv;
-		uavs[0] = histogramSB->UAV();
-		uavs[1] = adaptationSB->UAV();
-
-		context->CSSetShaderResources(0, (UINT)srvs.size(), srvs.data());
-		context->CSSetUnorderedAccessViews(0, (UINT)uavs.size(), uavs.data(), nullptr);
-
-		// Calculate histogram
-		context->CSSetShader(histogramCS.get(), nullptr, 0);
-		uint texWidth = 0;
-		uint texHeight = 0;
-		{
-			D3D11_TEXTURE2D_DESC desc;
-			inout_tex.tex->GetDesc(&desc);
-			texWidth = desc.Width;
-			texHeight = desc.Height;
-		}
-		uint32_t dispatchX = ((texWidth - 1) >> 5) + 1;
-		uint32_t dispatchY = ((texHeight - 1) >> 5) + 1;
-		dispatchX = (dispatchX + 7) / 8;
-		dispatchY = (dispatchY + 7) / 8;
-
-		context->Dispatch(dispatchX, dispatchY, 1);
-
-		if (histogramReadbackActive && histogramStagingBuffer) {
-			uavs.fill(nullptr);
-			context->CSSetUnorderedAccessViews(0, (UINT)uavs.size(), uavs.data(), nullptr);
-
-			ID3D11Resource* histResource = nullptr;
-			histogramSB->UAV()->GetResource(&histResource);
-			context->CopyResource(histogramStagingBuffer.get(), histResource);
-			histResource->Release();
-
-			uavs[0] = histogramSB->UAV();
-			uavs[1] = adaptationSB->UAV();
-			context->CSSetUnorderedAccessViews(0, (UINT)uavs.size(), uavs.data(), nullptr);
-		}
-
-		// Calculate average
-		context->CSSetShader(histogramAvgCS.get(), nullptr, 0);
-		context->Dispatch(1, 1, 1);
-		resetAdaptation = false;
-		state->EndPerfEvent();
-	}
-
-	// Clean up
-	resetViews();
-	cb = nullptr;
-	context->CSSetConstantBuffers(1, 1, &cb);
-	context->CSSetShader(nullptr, nullptr, 0);
-
-	// NOTE: We intentionally do NOT modify inout_tex here.
-	// The adaptation result is stored in adaptationSB and will be consumed
-	// by the Composite pass which applies exposure before color grading.
-	state->EndPerfEvent();
-	globals::profiler->EndPass();
-
-	// Readback histogram and adaptation data when the histogram panel is open.
-	// Queue metering for a later frame. GetPreExposure never waits for the GPU.
-	if (globals::features::linearLighting.IsLinearLightingActive()) {
-		for (size_t i = 0; i < preExposureReadback.size(); ++i) {
-			if (preExposureReadbackPending[i])
-				continue;
-			winrt::com_ptr<ID3D11Resource> resource;
-			adaptationSB->SRV()->GetResource(resource.put());
-			context->CopyResource(preExposureReadback[i].get(), resource.get());
-			preExposureReadbackPending[i] = true;
-			preExposureReadbackFrames[i] = state->frameCount;
-			break;
-		}
-	}
-	// histogramStagingBuffer was copied before CS_Average cleared the GPU histogram.
-	if (histogramReadbackActive && histogramStagingBuffer) {
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (SUCCEEDED(context->Map(histogramStagingBuffer.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-			memcpy(histogramData.data(), mapped.pData, sizeof(uint32_t) * 256);
-			context->Unmap(histogramStagingBuffer.get(), 0);
-		}
-	}
-	if ((histogramReadbackActive || exposureReadbackActive) && adaptationStagingBuffer) {
-		ID3D11Resource* adaptResource = nullptr;
-		adaptationSB->SRV()->GetResource(&adaptResource);
-		context->CopyResource(adaptationStagingBuffer.get(), adaptResource);
-		adaptResource->Release();
-
-		D3D11_MAPPED_SUBRESOURCE adaptMapped{};
-		if (SUCCEEDED(context->Map(adaptationStagingBuffer.get(), 0, D3D11_MAP_READ, 0, &adaptMapped))) {
-			adaptationValue = *reinterpret_cast<float*>(adaptMapped.pData);
-			adaptationReadbackFrame = static_cast<int64_t>(globals::state->frameCount);
-			context->Unmap(adaptationStagingBuffer.get(), 0);
-		}
-	}
 }

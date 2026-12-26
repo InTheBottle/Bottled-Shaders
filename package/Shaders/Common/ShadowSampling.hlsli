@@ -3,6 +3,7 @@
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/OrgResources.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
@@ -20,21 +21,16 @@
 #	include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #endif
 
-// Populated once per frame by Deferred::CopyShadowLightData from BSShadowDirectionalLight.
-// Column-major float4x4 projections so HLSL `mul(proj, float4(pos, 1))` matches the
-// XMMATRIX layout written by XMStoreFloat4x4 on the C++ side.
-struct DirectionalShadowLightData
-{
-	column_major float4x4 ShadowProj[2];
-	column_major float4x4 InvShadowProj[2];
-	float2 EndSplitDistances;
-	float2 StartSplitDistances;
-	float DistantEndSplit;
-	uint3 _pad0;
-	column_major float4x4 DistantShadowProj;
-};
+#include "Common/DirectionalShadowLightData.hlsli"
 
-StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
+#if defined(CS_ORG_BINDLESS) && defined(ORG_HEADER_RESOURCES)
+// An ORG pass shader (ORG_HEADER_RESOURCES): the frame's one record is a latch region, an EXTERN_LATCH entry of the shader's resource
+// list, read through the same name. Deferred writes it on the CPU, so a pass copies it into its latch.
+ORG_RESOURCE(LATCH, DirectionalShadowLightData, DirectionalShadowLight, 98)
+static const DirectionalShadowLightData DirectionalShadowLights[1] = { DirectionalShadowLight };
+#else
+ORG_HEADER_SRV(StructuredBuffer<DirectionalShadowLightData>, DirectionalShadowLights, 98)
+#endif
 
 #if defined(VOLUMETRIC_SHADOWS)
 #	include "VolumetricShadows/VolumetricShadows.hlsli"
@@ -90,7 +86,14 @@ namespace ShadowSampling
 
 	float Get3DFilteredShadow(float3 positionWS, float3 viewDirection, float2 screenPosition, out float surfaceShadow)
 	{
-#if defined(EFFECT)
+#if defined(EFFECT) && defined(DCLF_BINDLESS)
+		// Drawcall Limit Fix: EffectRadius (Community Shaders' BSEffectShader::SetupGeometry hook: the geometry's world bound radius) is the
+		// object's placement row's bound (DCLFObjects.hlsli, DCLFWorldBoundRadius), not the pipeline row's
+		// permutation block.
+		float viewRayLength = min(DCLFWorldBoundRadius(DCLFObjectIndex) * 0.2, 256);
+		float3 startPosition = positionWS - viewDirection * viewRayLength;
+		float3 endPosition = positionWS + viewDirection * viewRayLength;
+#elif defined(EFFECT)
 		float viewRayLength = min(Permutation::EffectRadius * 0.2, 256);
 		float3 startPosition = positionWS - viewDirection * viewRayLength;
 		float3 endPosition = positionWS + viewDirection * viewRayLength;

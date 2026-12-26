@@ -18,6 +18,7 @@
 #include "../Menu/Icons/helpers/IconFonts.h"
 #include "../Menu/ThemeManager.h"
 #include "Utils/Input.h"
+#include "Utils/Setting.h"
 
 // Forward declarations
 struct ID3D11Device;
@@ -29,27 +30,6 @@ struct ImVec2;
 class Menu;
 class Feature;
 
-// Helper macro for displaying texture buffers in ImGui with resolution info
-#define BUFFER_VIEWER_NODE_IMPL(a_value, a_label, a_scale)                                                       \
-	if (a_value && a_value->srv.get()) {                                                                         \
-		char buf[128];                                                                                           \
-		snprintf(buf, sizeof(buf), "%s (%ux%u)", a_label, a_value->desc.Width, a_value->desc.Height);            \
-		if (ImGui::TreeNode(buf)) {                                                                              \
-			ImGui::Image(a_value->srv.get(), { a_value->desc.Width * a_scale, a_value->desc.Height * a_scale }); \
-			ImGui::TreePop();                                                                                    \
-		}                                                                                                        \
-	}
-
-#define BUFFER_VIEWER_NODE(a_value, a_scale) \
-	BUFFER_VIEWER_NODE_IMPL(a_value, #a_value, a_scale)
-
-#define BUFFER_VIEWER_NODE_TITLE(a_value, a_title, a_scale) \
-	BUFFER_VIEWER_NODE_IMPL(a_value, a_title, a_scale)
-
-#define BUFFER_VIEWER_NODE_BULLET(a_value, a_scale) \
-	ImGui::BulletText(#a_value);                    \
-	ImGui::Image(a_value->srv.get(), { a_value->desc.Width * a_scale, a_value->desc.Height * a_scale });
-
 #define ADDRESS_NODE(a_value) Util::AddressButton(#a_value, reinterpret_cast<uintptr_t>(a_value))
 
 namespace Util
@@ -59,6 +39,9 @@ namespace Util
 
 	/** @brief Feeds ImGui the display size and the mouse position, mapped from window to render-target pixels, and drops stick values short of a press. */
 	void UpdateImGuiInput(HWND hwnd, float bufferWidth, float bufferHeight);
+
+	/** @brief Render-target pixels in a window pixel, as of the last UpdateImGuiInput. */
+	ImVec2 GetScreenScaleRatio();
 	/**
 	 * Represents a single line and its color for any colored text rendering (tooltips, legends, etc.).
 	 */
@@ -194,11 +177,8 @@ namespace Util
 	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
 	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
 
-	/**
-	 * @brief Draws an editable list of worldspace editor IDs with an Add Current button; true when it changed.
-	 * Edits a copy and writes it back under a_mutex, so readers holding a_mutex never see the list change mid-scan.
-	 */
-	bool WorldspaceListEditor(std::vector<std::string>& a_list, std::mutex& a_mutex);
+	/** @brief Draws an editable list of worldspace editor IDs with an Add Current button; true when it changed. */
+	bool WorldspaceListEditor(std::vector<std::string>& a_list);
 
 	/** @brief ImGui::SeparatorText in the given font role. */
 	void SeparatorTextWithFont(const char* a_text, Menu::FontRole a_role);
@@ -411,19 +391,16 @@ namespace Util
 		return g_activeDefaultsScopes > 0;
 	}
 
-	/**
-	 * @brief While active, shows a default-constructed copy in place of the saved settings until the scope ends.
-	 * @param a_mutex Held during each swap, for settings that other threads read under it.
-	 */
+	/** @brief While active, shows a default-constructed copy in place of the saved settings until the scope ends. */
 	template <class Settings>
 	class DefaultsWhileActive
 	{
 	public:
-		DefaultsWhileActive(Settings& a_settings, bool a_active, std::mutex* a_mutex = nullptr) :
-			m_settings(a_settings), m_mutex(a_mutex), m_active(a_active)
+		DefaultsWhileActive(Settings& a_settings, bool a_active) :
+			m_settings(a_settings), m_active(a_active)
 		{
 			if (m_active) {
-				Swap();
+				std::swap(m_settings, m_saved);
 				++g_activeDefaultsScopes;
 			}
 		}
@@ -431,7 +408,7 @@ namespace Util
 		{
 			if (m_active) {
 				--g_activeDefaultsScopes;
-				Swap();
+				std::swap(m_settings, m_saved);
 			}
 		}
 
@@ -439,17 +416,8 @@ namespace Util
 		DefaultsWhileActive& operator=(const DefaultsWhileActive&) = delete;
 
 	private:
-		void Swap()
-		{
-			std::unique_lock<std::mutex> lock;
-			if (m_mutex)
-				lock = std::unique_lock(*m_mutex);
-			std::swap(m_settings, m_saved);
-		}
-
 		Settings& m_settings;
 		Settings m_saved{};
-		std::mutex* m_mutex;
 		bool m_active;
 	};
 
@@ -991,6 +959,44 @@ namespace Util
 
 	/** @brief Slider that shows a 0..1 member as a percentage (lb..ub) and writes back only on edit. */
 	bool PercentageSlider(const char* label, float* data, float lb = 0.f, float ub = 100.f, const char* format = "%.1f %%", ImGuiSliderFlags flags = 0);
+
+	// Controls over a CS::Setting. Each edits a copy and calls Set on an edit, so the write raises the setting's event.
+	// The copy stands for the setting in scene authoring, as PercentageSlider's temporary does.
+
+	/** @brief ImGui::Checkbox over a bool setting. @return True when the control edited the value. */
+	bool Checkbox(const char* label, CS::Setting<bool>& setting);
+
+	/** @brief ImGui::Checkbox over an unsigned setting used as a flag. An edit stores 0 or 1. */
+	bool Checkbox(const char* label, CS::Setting<std::uint32_t>& setting);
+
+	/** @brief ImGui::SliderInt over an int setting. @return True when the control edited the value. */
+	bool SliderInt(const char* label, CS::Setting<int>& setting, int min, int max, const char* format = "%d", ImGuiSliderFlags flags = 0);
+
+	/** @brief ImGui::SliderInt over an unsigned setting. Negative slider values clamp to zero. */
+	bool SliderInt(const char* label, CS::Setting<std::uint32_t>& setting, int min, int max, const char* format = "%d", ImGuiSliderFlags flags = 0);
+
+	/** @brief ImGui::SliderFloat over a float setting. @return True when the control edited the value. */
+	bool SliderFloat(const char* label, CS::Setting<float>& setting, float min, float max, const char* format = "%.3f", ImGuiSliderFlags flags = 0);
+
+	/** @brief ImGui::SliderFloat over one element of an array setting. An edit sets the whole array. */
+	template <class S>
+	bool SliderFloat(const char* label, CS::SettingElement<S, float> element, float min, float max, const char* format = "%.3f", ImGuiSliderFlags flags = 0)
+	{
+		float value = element.Get();
+		if (!ImGui::SliderFloat(label, &value, min, max, format, flags))
+			return false;
+		element = value;
+		return true;
+	}
+
+	/** @brief ImGui::Combo over an int setting holding the item index. @return True when the control edited the value. */
+	bool Combo(const char* label, CS::Setting<int>& setting, const char* const items[], int itemCount, int popupMaxHeightInItems = -1);
+
+	/** @brief ImGui::Combo over an unsigned setting holding the item index. */
+	bool Combo(const char* label, CS::Setting<std::uint32_t>& setting, const char* const items[], int itemCount, int popupMaxHeightInItems = -1);
+
+	/** @brief ImGui::RadioButton over an int setting: a click stores v_button. @return True when the control edited the value. */
+	bool RadioButton(const char* label, CS::Setting<int>& setting, int v_button);
 
 	/**
 	 * @brief Drop-in for ImGui::ColorEdit3 that keeps HDR HSV inputs bounded: H and S in [0, 1], V from 0 up.

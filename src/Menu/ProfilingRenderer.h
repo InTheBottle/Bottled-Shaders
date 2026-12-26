@@ -96,6 +96,12 @@ public:
 	static void RenderOverlayGraph();
 
 	/**
+	 * @brief In GPU mode, when no pass has a GPU time: says why in place of an empty graph.
+	 * @return True if it drew the message, so the caller draws no graph.
+	 */
+	static bool DrawNoGpuTimes();
+
+	/**
 	 * @brief Gets the profiler groups (timer name prefixes before "::") reporting right now, in pass order.
 	 */
 	static std::vector<std::string> GetActiveGroups();
@@ -132,6 +138,7 @@ private:
 		float avgMs;
 		float p95Ms;
 		float p99Ms;
+		bool split = false;
 	};
 	struct GroupEntry
 	{
@@ -140,7 +147,13 @@ private:
 		float totalP95Ms = 0.0f;
 		float totalP99Ms = 0.0f;
 		std::vector<PassEntry> passes;
+		bool split = false;
 	};
+	static inline bool cachedAnySplit = false;
+	/// Share of recent samples that must straddle a DXVK submission before a timer is marked.
+	static constexpr float kSplitMarkFraction = 0.5f;
+	/** @brief Draws the "*" after a timer label whose GPU span straddles DXVK submissions, with its tooltip. */
+	static void SplitMarker(bool a_split);
 	static inline float cachedTotalAvgMs = 0.0f;
 	static inline float cachedTotalP95Ms = 0.0f;
 	static inline float cachedTotalP99Ms = 0.0f;

@@ -56,6 +56,7 @@ struct NightEye : Feature
 	virtual inline std::string GetName() override { return "Night Eye"; }
 	virtual std::string GetDisplayName() override { return T("feature.night_eye.name", "Night Eye"); }
 	virtual inline std::string GetShortName() override { return "NightEye"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetShaderDefineName() override { return "NIGHT_EYE"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kPostProcessing; }
 

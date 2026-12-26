@@ -1,11 +1,20 @@
 #include "Game.h"
+#include "Features/Upscaling/LegacyRenderScale.h"
+#include "Snapshot/CoreFrame.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/FrameCamera.h"
 
 #include <atomic>
 #include <cmath>
 #include <limits>
 
 #include "Globals.h"
+#include "RenderGraph/Frame/Variables.h"
+#include "RenderGraph/FrameAnchors.h"
+#include "EnginePorts/Engine.h"
+#include "RenderGraph/Mode.h"
 #include "State.h"
+#include "Utils/GameThread.h"
 
 namespace
 {
@@ -52,6 +61,7 @@ namespace Util
 	{
 		if (!a_sky)
 			return;
+		GameThread::ExpectWritable("ForceWeather");
 
 		a_sky->ForceWeather(a_weather, a_override);
 		if (a_sky->auroraRoot) {
@@ -78,10 +88,10 @@ namespace Util
 		if (a_available)
 			return;
 
-		// Bitwise or, not ||: both requests must be drained even when the first one was already pending.
-		const bool hadPendingTransition = timeJumpTransitionRequested.exchange(false, std::memory_order_acq_rel) |
-		                                  gameLoadTransitionRequested.exchange(false, std::memory_order_acq_rel);
-		if (hadPendingTransition)
+		// Both requests must be drained even when the first one was already pending.
+		const bool timeJumped = timeJumpTransitionRequested.exchange(false, std::memory_order_acq_rel);
+		const bool gameLoaded = gameLoadTransitionRequested.exchange(false, std::memory_order_acq_rel);
+		if (timeJumped || gameLoaded)
 			MarkCelestialTransitionComplete();
 	}
 
@@ -116,14 +126,11 @@ namespace Util
 		return completedCelestialTransitionGeneration.load(std::memory_order_acquire);
 	}
 
-	float4 TryGetWaterData(float offsetX, float offsetY)
+	float4 TryGetWaterData(const RE::NiPoint3& a_position)
 	{
-		if (globals::game::shadowState) {
-			if (auto tes = RE::TES::GetSingleton()) {
-				auto position = GetEyePosition();
-				position.x += offsetX;
-				position.y += offsetY;
-				if (auto cell = tes->GetCell(position)) {
+		{
+			if (auto tes = CS_ENGINE_READ(TES, CapturePoint, RE::TES::GetSingleton())) {
+				if (auto cell = tes->GetCell(a_position)) {
 					float4 data = float4(1.0f, 1.0f, 1.0f, -FLT_MAX);
 
 					bool extraCellWater = false;
@@ -131,9 +138,9 @@ namespace Util
 					if (auto extraCellWaterType = cell->extraList.GetByType<RE::ExtraCellWaterType>()) {
 						if (auto water = extraCellWaterType->water) {
 							{
-								data = { float(water->data.deepWaterColor.red) + float(water->data.shallowWaterColor.red),
+								data = float4(float(water->data.deepWaterColor.red) + float(water->data.shallowWaterColor.red),
 									float(water->data.deepWaterColor.green) + float(water->data.shallowWaterColor.green),
-									float(water->data.deepWaterColor.blue) + float(water->data.shallowWaterColor.blue) };
+									float(water->data.deepWaterColor.blue) + float(water->data.shallowWaterColor.blue), 0.0f);  // w = 0, as MSVC's XMVECTORF32 assignment gave
 
 								data.x /= 255.0f;
 								data.y /= 255.0f;
@@ -150,9 +157,9 @@ namespace Util
 					if (!extraCellWater) {
 						if (auto worldSpace = tes->GetRuntimeData2().worldSpace) {
 							if (auto water = worldSpace->worldWater) {
-								data = { float(water->data.deepWaterColor.red) + float(water->data.shallowWaterColor.red),
+								data = float4(float(water->data.deepWaterColor.red) + float(water->data.shallowWaterColor.red),
 									float(water->data.deepWaterColor.green) + float(water->data.shallowWaterColor.green),
-									float(water->data.deepWaterColor.blue) + float(water->data.shallowWaterColor.blue) };
+									float(water->data.deepWaterColor.blue) + float(water->data.shallowWaterColor.blue), 0.0f);  // w = 0, as MSVC's XMVECTORF32 assignment gave
 
 								data.x /= 255.0f;
 								data.y /= 255.0f;
@@ -165,14 +172,14 @@ namespace Util
 						}
 					}
 
-					if (auto sky = globals::game::sky) {
+					if (auto sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky)) {
 						const auto& color = sky->skyColor[RE::TESWeather::ColorTypes::kWaterMultiplier];
 						data.x *= color.red;
 						data.y *= color.green;
 						data.z *= color.blue;
 					}
 
-					data.w = cell->GetExteriorWaterHeight() - position.z;
+					data.w = cell->GetExteriorWaterHeight();
 
 					return data;
 				}
@@ -183,14 +190,27 @@ namespace Util
 
 	RE::NiPoint3 GetEyePosition()
 	{
-		auto shadowState = globals::game::shadowState;
+		// Native's render owner draws with the frame camera, and the engine's renderer state there holds whatever eye the engine
+		// last drew with on that thread: the load's camera on native's render thread, or the main thread's last menu frame.
+		if (!Snapshot::FrameCamera::Owned() || FrameAnchors::IsRenderOwner())
+			return Snapshot::FrameCamera::DrawnEye();
+		auto shadowState = CS_ENGINE_READ(ShadowState, RecordTime, globals::game::shadowState);
 		return shadowState->GetRuntimeData().posAdjust.getEye();
 	}
 
 	float4 GetCameraData()
 	{
-		static float& cameraNear = (*(float*)(REL::RelocationID(517032, 403540).address() + 0x40));
-		static float& cameraFar = (*(float*)(REL::RelocationID(517032, 403540).address() + 0x44));
+		float cameraNear = 0.0f, cameraFar = 0.0f;
+		if (Snapshot::EngineReads::InCapture()) {
+			// The high actor culler's frustum (+0x30 in it), which Main::SetupSunAndSky copies from the world camera.
+			static const auto culler = REL::RelocationID(517032, 403540).address();
+			cameraNear = CS_ENGINE_READ(Camera, CapturePoint, *reinterpret_cast<const float*>(culler + 0x40));
+			cameraFar = *reinterpret_cast<const float*>(culler + 0x44);
+		} else {
+			const auto& core = Snapshot::Core();
+			cameraNear = core.cameraNear;
+			cameraFar = core.cameraFar;
+		}
 
 		float4 cameraData{};
 		cameraData.x = cameraFar;
@@ -201,65 +221,118 @@ namespace Util
 		return cameraData;
 	}
 
+	namespace
+	{
+		/** @brief CS's copy of the TAA shader's flag. Only CS sets it (SetTemporal), so the frame reads it from here. */
+		struct TemporalFlag
+		{
+			bool known = false;
+			bool enabled = false;
+		};
+
+		TemporalFlag& Temporal()
+		{
+			static TemporalFlag flag;
+			return flag;
+		}
+
+		/**
+		* @brief The ImageSpace manager's TAA shader: made with the manager and never replaced, so it is read once. Read from the
+		* engine's singleton, not globals::game (set at kDataLoaded): the loading screen of a data load that outlasts the intro movie
+		* draws its UI before that, and its menu scene must see TAA off too.
+		*/
+		RE::ImageSpaceManager::UNK_BSImagespaceShaderISTemporalAA* TemporalShader()
+		{
+			static RE::ImageSpaceManager::UNK_BSImagespaceShaderISTemporalAA* shader = nullptr;
+			if (!shader)
+				if (auto* imageSpaceManager = CS_ENGINE_READ(ImageSpace, Other, RE::ImageSpaceManager::GetSingleton()))
+					shader = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISTemporalAA;
+			return shader;
+		}
+	}
+
 	bool GetTemporal()
 	{
-		auto* imageSpaceManager = globals::game::imageSpaceManager;
-		if (!imageSpaceManager)
-			return false;
-		auto& taaShader = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISTemporalAA;
-		return taaShader && taaShader->taaEnabled;
+		auto& flag = Temporal();
+		// Before CS first sets it, the engine's value (from its INI) is the one in force.
+		if (!flag.known) {
+			const auto* shader = TemporalShader();
+			flag = { true, shader && shader->taaEnabled };
+		}
+		return flag.enabled;
 	}
 
 	void SetTemporal(bool enabled)
 	{
-		auto* imageSpaceManager = globals::game::imageSpaceManager;
-		if (!imageSpaceManager)
-			return;
-		if (auto& taaShader = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISTemporalAA)
-			taaShader->taaEnabled = enabled;
+		auto* shader = TemporalShader();
+		Temporal() = { true, shader && enabled };
+		if (shader)
+			shader->taaEnabled = enabled;
 	}
 
 	void DisableVanillaTAA()
 	{
-		if (auto* setting = RE::GetINISetting("bUseTAA:Display"))
+		if (auto* setting = CS_ENGINE_READ(Ini, RecordTime, RE::GetINISetting("bUseTAA:Display")))
 			setting->data.b = false;
+	}
+
+	float GetWorldFOVDegrees()
+	{
+		if (!Snapshot::EngineReads::InCapture())
+			return Snapshot::Core().fovDegrees;
+		// The FOV Main::SetWorldFOV last gave the world scene graph (+0x13C): PlayerCamera::worldFOV plus the camera node's
+		// fovOffset, the FOV the world camera's frustum was made from (SE 100409 / AE 107127).
+		if (!REL::Module::IsVR()) {
+			static const auto worldSceneGraph = REL::RelocationID(528087, 415032).address();
+			if (const auto* graph = CS_ENGINE_READ(Camera, CapturePoint, *reinterpret_cast<const std::byte* const*>(worldSceneGraph)))
+				return *reinterpret_cast<const float*>(graph + 0x13C);
+		}
+		static const auto* setting = RE::GetINISetting("fDefaultWorldFOV:Display");
+		return setting ? setting->GetFloat() : 80.0f;
 	}
 
 	float GetVerticalFOVRad()
 	{
-		static float& cameraFOVDeg = (*(float*)(REL::RelocationID(513786, 388785).address()));  // FOV degrees
-		float hFOVRad = cameraFOVDeg * (3.14159265359f / 180.0f);
-		float unitHalfWidth = tan(hFOVRad / 2);                                                                                                         // This is same as camera frustum RL
-		float unitHalfHeight = unitHalfWidth / ((float)globals::game::graphicsState->screenWidth / (float)globals::game::graphicsState->screenHeight);  // frustum TB
-		float vFOVRad = 2.0f * atan(unitHalfHeight);
-		return vFOVRad;
+		const float hFOVRad = GetWorldFOVDegrees() * (3.14159265359f / 180.0f);
+		const float unitHalfWidth = tan(hFOVRad / 2);  // This is same as camera frustum RL
+		const auto display = DisplaySize();
+		const float unitHalfHeight = unitHalfWidth / (display.x / display.y);  // frustum TB
+		return 2.0f * atan(unitHalfHeight);
 	}
 
-	float2 ConvertToDynamic(float2 a_size, bool a_ignoreLock)
+	float2 RenderSize()
 	{
-		auto viewport = globals::game::graphicsState;
-		auto& runtimeData = viewport->GetRuntimeData();
-
-		if (runtimeData.dynamicResolutionLock && !a_ignoreLock)
-			return a_size;
-
-		return float2(
-			a_size.x * runtimeData.dynamicResolutionWidthRatio,
-			a_size.y * runtimeData.dynamicResolutionHeightRatio);
+		// D3D11 takes upscaler settings changes on the frame ConfigureUpscaling reads them, not with a revision.
+		if (!RenderGraph::Engine::GraphMode()) {
+			if (const auto configured = LegacyRenderScale::ConfiguredRenderSize(); configured.x > 0.0f && configured.y > 0.0f)
+				return configured;
+		}
+		const auto render = RenderGraph::Frame::Vars::Adopted(RenderGraph::Frame::Vars::RenderSize());
+		return { static_cast<float>(render.width), static_cast<float>(render.height) };
 	}
 
-	DispatchCount GetScreenDispatchCount(bool a_dynamic)
+	float2 DisplaySize()
 	{
-		float2 resolution{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
+		const auto display = RenderGraph::Frame::Vars::Adopted(RenderGraph::Frame::Vars::DisplaySize());
+		return { static_cast<float>(display.width), static_cast<float>(display.height) };
+	}
 
-		// Feature passes use the scaled render area even when the vanilla dynamic-resolution lock is set.
-		if (a_dynamic)
-			resolution = ConvertToDynamic(resolution, true);
+	namespace
+	{
+		DispatchCount DispatchCountFor(float2 a_size)
+		{
+			return { static_cast<uint>(std::ceil(a_size.x / 8.0f)), static_cast<uint>(std::ceil(a_size.y / 8.0f)) };
+		}
+	}
 
-		uint dispatchX = (uint)std::ceil(resolution.x / 8.0f);
-		uint dispatchY = (uint)std::ceil(resolution.y / 8.0f);
+	DispatchCount RenderDispatchCount()
+	{
+		return DispatchCountFor(RenderSize());
+	}
 
-		return { dispatchX, dispatchY };
+	DispatchCount DisplayDispatchCount()
+	{
+		return DispatchCountFor(DisplaySize());
 	}
 
 	void ScreenRect::Include(const ScreenRect& a_other)
@@ -278,7 +351,8 @@ namespace Util
 
 	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size)
 	{
-		const auto& frameBuffer = globals::game::frameBufferCached;
+		// The frame's camera: native's own, else the engine's cached block (Snapshot::FrameCamera).
+		const auto& frameBuffer = Snapshot::FrameCamera::Main();
 		const auto camera = frameBuffer.GetCameraPosAdjust();
 		const auto matrix = frameBuffer.GetCameraViewProjUnjittered().Transpose();
 
@@ -297,8 +371,8 @@ namespace Util
 			crossesEye |= clip.w <= 0.f;
 			if (clip.w > 0.f) {
 				const float x = clip.x / clip.w * .5f + .5f, y = .5f - clip.y / clip.w * .5f;
-				lower = { std::min(lower.x, x), std::min(lower.y, y) };
-				upper = { std::max(upper.x, x), std::max(upper.y, y) };
+				lower = float2{ std::min(lower.x, x), std::min(lower.y, y) };
+				upper = float2{ std::max(upper.x, x), std::max(upper.y, y) };
 			}
 			// Corner flags by plane; a plane that every corner is beyond rejects the box.
 			outside &= (clip.x < -clip.w * marginX ? 1u : 0u) | (clip.x > clip.w * marginX ? 2u : 0u) |
@@ -317,13 +391,6 @@ namespace Util
 			(uint)std::min(width, std::ceil(upper.x * a_size.x) + 1.f),
 			(uint)std::min(height, std::ceil(upper.y * a_size.y) + 1.f)
 		};
-	}
-
-	bool IsDynamicResolution()
-	{
-		const static auto address = REL::RelocationID{ 508794, 380760 }.address();
-		bool* bDynamicResolution = reinterpret_cast<bool*>(address);
-		return *bDynamicResolution;
 	}
 
 	std::string FormatTESForm(const RE::TESForm* form)
@@ -497,7 +564,9 @@ namespace Util
 
 	bool IsInterior()
 	{
-		auto tes = RE::TES::GetSingleton();
+		if (!Snapshot::EngineReads::InCapture())
+			return Snapshot::Core().noSky;
+		auto tes = CS_ENGINE_READ(TES, CapturePoint, RE::TES::GetSingleton());
 		if (tes && !tes->interiorCell) {
 			if (auto worldSpace = tes->GetRuntimeData2().worldSpace) {
 				if (!worldSpace->flags.any(RE::TESWorldSpace::Flag::kNoSky, RE::TESWorldSpace::Flag::kFixedDimensions)) {

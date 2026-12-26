@@ -322,7 +322,7 @@ RE::BSVisit::BSVisitControl InteriorVoxels::CollectGeometry(RE::BSGeometry* a_ge
 		indexBuffer->GetDesc(&indexDesc);
 		// the engine reads the stride from the desc's low nibble; clib's GetSize counts every position as full precision
 		const auto desc = data.rendererData->vertexDesc;
-		const uint stride = VertexStrideFromDesc(std::bit_cast<uint64_t>(desc));
+		const uint stride = static_cast<uint>((std::bit_cast<uint64_t>(desc) & 0xF) * 4);
 		const auto& counts = a_geometry->AsTriShape()->GetTrishapeRuntimeData();
 		const uint vertexCount = stride ? std::min<uint>(counts.vertexCount, vertexDesc.ByteWidth / stride) : 0;
 		const uint triangleCount = std::min<uint>(counts.triangleCount, indexDesc.ByteWidth / (3 * sizeof(uint16_t)));
@@ -973,7 +973,7 @@ void InteriorVoxels::TakeLight(RE::BSLight* a_light, bool a_shadow)
 	auto& effects11 = globals::features::effects11;
 	if (effects11.enableEffect)
 		effects11.OverridePointLightColor(light.color);
-	light.positionWS.data = { p.x, p.y, p.z };
+	light.positionWS.data = float3{ p.x, p.y, p.z };
 
 	const auto [entry, added] = slotOf.try_emplace(a_light, kMaxLights);
 	if (added) {
@@ -1171,7 +1171,6 @@ void InteriorVoxels::FindSunWindows(ID3D11ShaderResourceView* (&a_maps)[3])
 	}
 	if (!cb.SunOn)
 		return;
-	globals::features::interiorSun.GetWindowEntries(a_maps);
 	auto* sunShadow = globals::game::smState->shadowSceneNode[0]->GetRuntimeData().sunShadowDirLight;
 	if (!sunShadow || !a_maps[0])
 		return;

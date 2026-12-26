@@ -16,3 +16,7 @@ shadertoolsconfig.json
 
 # Proprietary NVIDIA DLSS Neural Rendering runtime: user-supplied, never committed or distributed.
 **/nvngx_dlssnr.dll
+# OMS pass shaders, copied from the ORGModuleServices checkout at configure time (cmake/RenderGraph.cmake).
+/package/Shaders/ORGModuleServices/
+# Old copies of ORG's built-in shaders, from before they moved to ORGModuleServices.
+/package/Shaders/OpenRenderGraph/

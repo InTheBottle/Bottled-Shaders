@@ -13,10 +13,13 @@ Community Shaders is GPL-3.0 (see COPYING.txt) WITH the Modding Exception and GP
 | `Shaders/Common/Color.hlsli` (color conversion section)                                                                               | Google LLC      | Apache-2.0 | Header in file                                                                     |
 | `Shaders/Common/Color.hlsli` (Luma Framework adaptation)                                                                              | Filippo Tarpini | MIT        | Comment in file                                                                    |
 | Night Eye (`src/Features/NightEye.*`, `Shaders/NightEye/*` including the eyeshine masks), ported from Truly Night Eye 1.0              | Aswordmaster    | GPL-3.0-or-later with the Modding and Linking exceptions | SPDX header in each file                                       |
+| `SKSE/Plugins/CommunityShaders/bin/RadeonDeveloperPanel/` (Radeon Developer Panel CLI, Radeon GPU Detective)                          | AMD             | MIT        | [LICENSE-RadeonDeveloperPanel-MIT.txt](LICENSE-RadeonDeveloperPanel-MIT.txt)       |
+| Third-party code in the Radeon Developer Panel CLI                                                                                    | Various         | Various    | [NOTICES-RadeonDeveloperPanel.txt](NOTICES-RadeonDeveloperPanel.txt)               |
+| Third-party code in Radeon GPU Detective (`rgd.exe`)                                                                                  | Various         | Various    | [NOTICES-RadeonGPUDetective.txt](NOTICES-RadeonGPUDetective.txt)                   |
 
 ## Inspired by
 
-| Community Shaders code                           | Mod                                                                                         | Author |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------- | ------ |
-| `src/EngineFixes/SunOcclusionPollFix.cpp`        | [Hitch Hunter and Fixes - SKSE](https://www.nexusmods.com/skyrimspecialedition/mods/194231) | Zzyxzz |
-| `src/EngineFixes/ShadowmapCascadeCullingFix.cpp` | [Shadow Fixes - SKSE](https://www.nexusmods.com/skyrimspecialedition/mods/195345)           | Zzyxzz |
+| Community Shaders code                                                | Mod                                                                                         | Author |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------ |
+| `src/EngineFixes/SunOcclusionPollFix.cpp`                             | [Hitch Hunter and Fixes - SKSE](https://www.nexusmods.com/skyrimspecialedition/mods/194231) | Zzyxzz |
+| `src/Features/DrawcallLimitFix/Features/Shadows/Native/SunCamera.cpp` | [Shadow Fixes - SKSE](https://www.nexusmods.com/skyrimspecialedition/mods/195345)           | Zzyxzz |

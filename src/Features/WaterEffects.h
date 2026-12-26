@@ -1,12 +1,18 @@
 #pragma once
 
-#include <winrt/base.h>
+#include "RenderGraph/GraphResources.h"
+#include "Snapshot/FrameSnapshot.h"
+
+#include <memory>
+#include <string_view>
 
 /** @brief Enhances water rendering with realistic caustics and underwater lighting effects. */
 struct WaterEffects : Feature
 {
 public:
-	winrt::com_ptr<ID3D11ShaderResourceView> causticsView;
+	/** @brief The id SetupResources publishes the caustics texture under, which the scene renderer reads at t65. */
+	static constexpr std::string_view kCausticsId = "WaterEffects::Caustics";
+	std::unique_ptr<GraphResources::Texture2D> graphCaustics;
 	virtual inline std::string GetName() override { return "Water Effects"; }
 	virtual std::string GetDisplayName() override { return T("feature.water_effects.name", "Water Effects"); }
 	/** @brief Returns the short identifier used for file paths and logging. */
@@ -53,20 +59,26 @@ public:
 
 	Settings settings;
 
-	mutable float4 cameraEye{};
-	mutable float4x4 cameraViewProjInverse{};
-	mutable bool hasCamera = false;
+	/** @brief The water surface over the player, captured on the game thread. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::WaterEffects;
+
+		float surfaceHeight = -FLT_MAX;
+		bool operator==(const Block&) const = default;
+	};
+
+	/** @brief Fills the block. Registered with Snapshot::RegisterCapture in PostPostLoad. Game thread. */
+	static void Capture(Snapshot::Builder& a_builder);
+	virtual void PostPostLoad() override;
 
 	/** @brief Packs the underwater settings for the shared feature constant buffer. */
 	PerFrame GetCommonBufferData() const;
 
 	bool HasShaderDefine(RE::BSShader::Type shaderType) override;
 
-	/** @brief Loads the water caustics DDS texture from disk. */
+	/** @brief Loads the water caustics DDS texture from disk, as a published graph texture. */
 	virtual void SetupResources() override;
-
-	/** @brief Binds the caustics texture SRV to the pixel shader for the current frame. */
-	virtual void Prepass() override;
 
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;

@@ -2,8 +2,12 @@
 
 #include <DirectXTex.h>
 #include <bit>
+#include <ranges>
 
+#include "Features/ExtendedMaterials.h"
+#include "Features/ExtendedMaterials/ORGTerrainVT.h"
 #include "Features/TerrainHelper.h"
+#include "Snapshot/Publication.h"
 #include "State.h"
 #include "TruePBR.h"
 #include "Util.h"
@@ -17,6 +21,11 @@ namespace
 	constexpr uint8_t kNoSlice = 0xFF;
 	constexpr uint32_t kQuadPbr = 1;        // EM_LOD_TERRAIN_QUAD_PBR
 	constexpr uint32_t kQuadDisplaced = 2;  // EM_LOD_TERRAIN_QUAD_DISPLACED
+
+	/// Key of a data slot no cell uses: cell (-32768, -32768).
+	constexpr uint32_t kNoCell = 0x80008000;
+	/// Bytes of a layer's mips as RGBA8.
+	constexpr size_t kLayerTexelBytes = static_cast<size_t>(LodTerrain::kPaletteResolution) * LodTerrain::kPaletteResolution * 4 * 4 / 3 + 64;
 
 	constexpr uint32_t Tag(const char (&s)[5])
 	{
@@ -81,7 +90,7 @@ namespace
 		const auto& image = *source.GetImage(mip, 0, 0);
 		const DXGI_FORMAT format = DirectX::IsSRGB(image.format) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
 
-		// Never WIC: it needs COM, which this worker thread does not initialise.
+		// Never WIC: it needs COM, which the lane's threads do not initialise.
 		constexpr auto kFilter = DirectX::TEX_FILTER_DEFAULT | DirectX::TEX_FILTER_FORCE_NON_WIC;
 		DirectX::ScratchImage decoded;
 		const DirectX::Image* top = &image;
@@ -105,6 +114,7 @@ namespace
 			return fail("mip");
 
 		std::vector<uint8_t> pixels;
+		pixels.reserve(kLayerTexelBytes);
 		for (size_t level = 0; level < LodTerrain::kPaletteMips; ++level) {
 			const auto& m = *mips.GetImage(level, 0, 0);
 			const size_t rowBytes = m.width * 4;
@@ -114,33 +124,22 @@ namespace
 		return pixels;
 	}
 
-	/**
-	 * @brief Compresses mips packed as DecodeTexture packs them to BC3, packed the same way.
-	 * @return Empty on failure.
-	 */
-	std::vector<uint8_t> CompressMips(std::vector<uint8_t>& pixels, DirectX::TEX_COMPRESS_FLAGS flags)
+	/** @brief a_pixels, a layer as DecodeTexture packs it, in kPaletteFormat, its mips' rows of blocks packed. Empty on failure. */
+	std::vector<uint8_t> CompressLayer(const uint8_t* a_pixels, DirectX::TEX_COMPRESS_FLAGS a_flags)
 	{
-		std::array<DirectX::Image, LodTerrain::kPaletteMips> mips;
-		uint8_t* level = pixels.data();
-		for (size_t mip = 0; mip < mips.size(); ++mip) {
+		std::vector<uint8_t> blocks;
+		blocks.reserve(kLayerTexelBytes / 4 + 64);
+		for (uint32_t mip = 0; mip < LodTerrain::kPaletteMips; ++mip) {
 			const size_t side = LodTerrain::kPaletteResolution >> mip;
-			mips[mip] = { side, side, DXGI_FORMAT_R8G8B8A8_UNORM, side * 4, side * side * 4, level };
-			level += side * side * 4;
+			const DirectX::Image image{ side, side, DXGI_FORMAT_R8G8B8A8_UNORM, side * 4, side * side * 4, const_cast<uint8_t*>(a_pixels) };
+			DirectX::ScratchImage compressed;
+			if (FAILED(DirectX::Compress(image, LodTerrain::kPaletteFormat, a_flags, DirectX::TEX_THRESHOLD_DEFAULT, compressed)))
+				return {};
+			const auto& out = *compressed.GetImage(0, 0, 0);
+			blocks.insert(blocks.end(), out.pixels, out.pixels + out.slicePitch);
+			a_pixels += side * side * 4;
 		}
-		DirectX::TexMetadata metadata{};
-		metadata.width = LodTerrain::kPaletteResolution;
-		metadata.height = LodTerrain::kPaletteResolution;
-		metadata.depth = 1;
-		metadata.arraySize = 1;
-		metadata.mipLevels = mips.size();
-		metadata.format = DXGI_FORMAT_R8G8B8A8_UNORM;
-		metadata.dimension = DirectX::TEX_DIMENSION_TEXTURE2D;
-		DirectX::ScratchImage compressed;
-		if (FAILED(DirectX::Compress(mips.data(), mips.size(), metadata, DXGI_FORMAT_BC3_UNORM, flags, DirectX::TEX_THRESHOLD_DEFAULT, compressed))) {
-			logger::warn("[Extended Materials] LOD terrain cannot compress a layer; LOD land keeps its LOD diffuse there");
-			return {};
-		}
-		return { compressed.GetPixels(), compressed.GetPixels() + compressed.GetPixelsSize() };
+		return blocks;
 	}
 
 	/** @brief The specular exponent of `landTexture`, or of the land texture `textureSet` belongs to when a seasonal swap gave it. */
@@ -157,7 +156,7 @@ namespace
 
 	/**
 	 * @brief Decodes a layer for the palette: its diffuse, then its normal map (gloss in alpha; flat with no
-	 * gloss when the set has none), as CompressMips packs them.
+	 * gloss when the set has none), each as CompressLayer packs it.
 	 * @param textureSet The land texture's set after any seasonal swap.
 	 * @param specularExponent Receives the layer's specular power, as loaded terrain's IsSpecPower takes it.
 	 * @param pbr Receives a TruePBR set's RMAOS as loaded TruePBR land scales it, (roughness scale, 1, 1, specular
@@ -177,7 +176,7 @@ namespace
 		// The diffuse alpha is the layer's height for the bake's height blend. A PBR set's height is its displacement
 		// map (slot 3) scaled about 0.5 by displacementScale, and 0.5 (no relief) without one, as loaded terrain reads it;
 		// a Terrain Helper displacement map replaces a legacy set's.
-		pbr = {};
+		pbr = float4{};
 		if (const auto* pbrData = globals::features::truePBR.GetPBRTextureSetData(textureSet)) {
 			const char* heightPath = textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3));
 			const auto height = heightPath && *heightPath ? DecodeTexture(heightPath) : std::vector<uint8_t>{};
@@ -209,13 +208,15 @@ namespace
 				normal[i + 3] = 0;
 			}
 		}
-		auto packed = CompressMips(pixels, DirectX::TEX_COMPRESS_DEFAULT);
+		auto blocks = CompressLayer(pixels.data(), DirectX::TEX_COMPRESS_DEFAULT);
 		// A normal's channels weigh the same, unlike a colour's.
-		const auto packedNormal = CompressMips(normal, DirectX::TEX_COMPRESS_UNIFORM);
-		if (packed.empty() || packedNormal.empty())
+		const auto normalBlocks = CompressLayer(normal.data(), DirectX::TEX_COMPRESS_UNIFORM);
+		if (blocks.empty() || normalBlocks.empty()) {
+			logger::warn("[Extended Materials] LOD terrain cannot compress {}; LOD land keeps its LOD diffuse there", diffusePath);
 			return {};
-		packed.insert(packed.end(), packedNormal.begin(), packedNormal.end());
-		return packed;
+		}
+		blocks.insert(blocks.end(), normalBlocks.begin(), normalBlocks.end());
+		return blocks;
 	}
 
 	/**
@@ -307,135 +308,112 @@ namespace
 	}
 }
 
-LodTerrain::~LodTerrain()
+void LodTerrain::SetupGraph(ORGTerrainVT::Writes& a_writes, ORGTerrainVT::Writes& a_constants, std::function<void()> a_wake)
 {
-	worker.request_stop();
-	wake.notify_all();
+	writes = &a_writes;
+	constantWrites = &a_constants;
+	wake = std::move(a_wake);
+	// The data's first contents are unloaded texels (ORGTerrainVT::Setup).
+	StartLane();
 }
 
-void LodTerrain::SetupResources()
+void LodTerrain::StartLane()
 {
-	try {
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = kCells * kSlotTexels;
-		desc.Height = kCells * kSlotTexels + kCells * 2;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		data = std::make_unique<Texture2D>(desc, "ExtendedMaterials::LodTerrainData");
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = desc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-		data->CreateSRV(srvDesc);
-		ClearData();
+	lane = std::make_unique<RenderGraph::Frame::JobLane<Request>>(RenderGraph::Frame::LaneDesc{ .name = "ExtendedMaterials.LodTerrain", .taskClass = RenderGraph::Frame::Executor::Streaming },
+		[this](Request& a_request) { Run(a_request); });
+}
 
-		D3D11_TEXTURE2D_DESC paletteDesc = desc;
-		paletteDesc.Width = kPaletteResolution;
-		paletteDesc.Height = kPaletteResolution;
-		paletteDesc.MipLevels = kPaletteMips;
-		paletteDesc.ArraySize = kPaletteSize * kPaletteLayers;
-		paletteDesc.Format = DXGI_FORMAT_BC3_UNORM;
-		palette = std::make_unique<Texture2D>(paletteDesc, "ExtendedMaterials::LodTerrainPalette");
-		D3D11_SHADER_RESOURCE_VIEW_DESC paletteSRV{};
-		paletteSRV.Format = paletteDesc.Format;
-		paletteSRV.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-		paletteSRV.Texture2DArray.MipLevels = kPaletteMips;
-		paletteSRV.Texture2DArray.ArraySize = kPaletteSize * kPaletteLayers;
-		palette->CreateSRV(paletteSRV);
-
-		cb = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindowCB>(), "ExtendedMaterials::LodTerrainCB");
-	} catch (...) {
-		logger::error("[Extended Materials] LOD terrain creation failed; LOD terrain keeps its LOD diffuse");
-		data.reset();
-		palette.reset();
-		cb.reset();
-		return;
-	}
-	worker = std::jthread([this](std::stop_token stop) { WorkerLoop(stop); });
-	// Below the game's own threads: it is never in a hurry.
-	SetThreadPriority(worker.native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
+LodTerrain::View LodTerrain::CurrentView(uint64_t a_world)
+{
+	const auto eye = Util::GetEyePosition();
+	return { CurrentLandWorldSpace(), a_world, float3(eye.x, eye.y, eye.z) };
 }
 
 void LodTerrain::Post(Request request)
 {
-	{
-		std::lock_guard lock(mutex);
-		requests.push_back(std::move(request));
-	}
-	wake.notify_one();
+	lane->Post(std::move(request));
 }
 
 RE::TESWorldSpace* LodTerrain::CurrentLandWorldSpace()
 {
-	auto* player = RE::PlayerCharacter::GetSingleton();
-	auto* parentCell = player ? player->GetParentCell() : nullptr;
-	if (!parentCell || parentCell->IsInteriorCell())
-		return nullptr;
-	auto* tes = RE::TES::GetSingleton();
-	return tes ? Util::GetLandDataWorldspace(tes->GetRuntimeData2().worldSpace) : nullptr;
+	const auto* block = Snapshot::CurrentBlock<ExtendedMaterials::Block>();
+	return block ? block->landWorldSpace : nullptr;
 }
 
-namespace
+std::vector<uint32_t> LodTerrain::UnloadedTexels(size_t texels)
 {
-	/// `texels` unloaded data texels. Zero weights: an unfilled slot blends nothing and keeps the LOD diffuse. Its
-	/// elevation is the no-heights sentinel: cell (0, 0) matches the zero key before its upload, and must not read as
-	/// ground at z 0.
-	std::vector<uint32_t> UnloadedTexels(size_t texels)
-	{
-		std::vector<uint32_t> out(texels * 4, 0u);
-		for (size_t i = 2; i < out.size(); i += 4)
-			out[i] = std::bit_cast<uint32_t>(-std::numeric_limits<float>::max());
-		return out;
+	std::vector<uint32_t> out(texels * 4, 0u);
+	for (size_t i = 0; i < out.size(); i += 4) {
+		out[i] = kNoCell;
+		out[i + 2] = std::bit_cast<uint32_t>(-std::numeric_limits<float>::max());
 	}
+	return out;
+}
+
+void LodTerrain::WriteData(const D3D11_BOX* a_box, const void* a_bytes, uint32_t a_rowPitch)
+{
+	writes->WriteTexture(ORGTerrainVT::Target::LodData, 0, 0, a_box, a_bytes, a_rowPitch);
+}
+
+void LodTerrain::WriteConstants()
+{
+	constantWrites->WriteLodConstants(std::as_bytes(std::span(&cbData, 1)));
 }
 
 void LodTerrain::ClearData()
 {
-	const auto& desc = data->desc;
-	const auto texels = UnloadedTexels(static_cast<size_t>(desc.Width) * desc.Height);
-	globals::d3d::context->UpdateSubresource(data->resource.get(), 0, nullptr, texels.data(), desc.Width * 16, 0);
+	// The quad texels alone: they hold the keys. The vertices are written with a cell's quads.
+	constexpr uint32_t width = kCells * 4, height = kCells * 2, row = kCells * kSlotTexels;
+	auto texels = UnloadedTexels(static_cast<size_t>(width) * height);
+	const D3D11_BOX box{ 0, row, 0, width, row + height, 1 };
+	WriteData(&box, texels.data(), width * 16);
 }
 
 void LodTerrain::ClearSlot(int32_t x, int32_t y)
 {
-	auto* context = globals::d3d::context;
 	const uint32_t slot[2] = { static_cast<uint32_t>(x & (kCells - 1)), static_cast<uint32_t>(y & (kCells - 1)) };
-	const auto texels = UnloadedTexels(static_cast<size_t>(kSlotTexels) * kSlotTexels);
-	const D3D11_BOX vertexBox{ slot[0] * kSlotTexels, slot[1] * kSlotTexels, 0, (slot[0] + 1) * kSlotTexels, (slot[1] + 1) * kSlotTexels, 1 };
-	context->UpdateSubresource(data->resource.get(), 0, &vertexBox, texels.data(), kSlotTexels * 16, 0);
+	const auto texels = UnloadedTexels(4 * 2);
 	const uint32_t quadRow = kCells * kSlotTexels + slot[1] * 2;
 	const D3D11_BOX quadBox{ slot[0] * 4, quadRow, 0, slot[0] * 4 + 4, quadRow + 2, 1 };
-	context->UpdateSubresource(data->resource.get(), 0, &quadBox, texels.data(), 4 * 16, 0);
+	WriteData(&quadBox, texels.data(), 4 * 16);
 }
 
-void LodTerrain::Update()
+void LodTerrain::Pump()
 {
-	if (!data)
-		return;
+	results.Drain([this](Job&& a_job) {
+		inFlight -= std::holds_alternative<CellJob>(a_job) ? 1 : 0;
+		ready.push_back(std::move(a_job));
+	});
+	// Results nobody uploads yet hold the reads back too.
+	while (inFlight < kLoadsInFlight && !waiting.empty() && ready.size() < 4 * kLoadsInFlight) {
+		const LoadRequest request = waiting.front();
+		waiting.pop_front();
+		// Its window moved on.
+		if (const auto found = cells.find(Key(request.x, request.y)); found == cells.end() || found->second.id != request.id)
+			continue;
+		++inFlight;
+		Post(request);
+	}
+}
 
-	RE::TESWorldSpace* current = CurrentLandWorldSpace();
-	const bool reread = std::exchange(resetRequested, false);
-	if (reread || current != worldSpace) {
-		worldSpace = current;
+void LodTerrain::Update(const View& a_view)
+{
+	const bool reread = resetRequested.exchange(false, std::memory_order_relaxed);
+	if (reread || a_view.world != world || a_view.worldSpace != worldSpace) {
+		world = a_view.world;
+		worldSpace = a_view.worldSpace;
+		RE::TESWorldSpace* current = worldSpace;
 		placed = false;
 		cells.clear();
+		waiting.clear();
 		// Slots are keyed by cell coordinates only, so the previous world's cells would read as this world's
 		// until replaced, and a cell with no LAND here never replaces its slot.
 		ClearData();
-		{
-			// Seasonal swaps resolve against the current world and season, so cells queued before must not run.
-			std::lock_guard lock(mutex);
-			requests.clear();
-		}
 		Post(ResetRequest{ current, reread });
 	}
 
 	if (worldSpace) {
-		const auto eye = Util::GetEyePosition();
+		const auto& eye = a_view.eye;
 		const int32_t eyeCell[2] = { static_cast<int32_t>(std::floor(eye.x / kCellUnits)), static_cast<int32_t>(std::floor(eye.y / kCellUnits)) };
 		if (!placed || std::abs(eyeCell[0] - (corner[0] + kCells / 2)) > kRecentreCells || std::abs(eyeCell[1] - (corner[1] + kCells / 2)) > kRecentreCells) {
 			corner[0] = eyeCell[0] - kCells / 2;
@@ -468,23 +446,16 @@ void LodTerrain::Update()
 				});
 				return offsets;
 			}();
-			std::vector<Request> batch;
+			// The cells still waiting are asked for again, in the order of the new window.
+			waiting.clear();
 			for (const auto& [ox, oy] : order) {
 				const int32_t x = corner[0] + ox, y = corner[1] + oy;
-				if (cells.try_emplace(Key(x, y), CellEntry{ nextId, CellState::Requested }).second)
-					batch.push_back(LoadRequest{ nextId++, x, y });
+				const auto [cell, added] = cells.try_emplace(Key(x, y), CellEntry{ nextId, CellState::Waiting });
+				if (added)
+					++nextId;
+				if (cell->second.state == CellState::Waiting)
+					waiting.push_back({ cell->second.id, x, y });
 			}
-			{
-				std::lock_guard lock(mutex);
-				// Cells the window left, or of the previous world, would hold up the new ones.
-				std::erase_if(requests, [&](const Request& request) {
-					const auto* load = std::get_if<LoadRequest>(&request);
-					const auto found = load ? cells.find(Key(load->x, load->y)) : cells.end();
-					return load && (found == cells.end() || found->second.id != load->id);
-				});
-				requests.insert(requests.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
-			}
-			wake.notify_one();
 		}
 
 		// Absolute: posAdjust here is not the camera the draws use, which the shader adds itself.
@@ -494,37 +465,47 @@ void LodTerrain::Update()
 	} else {
 		cbData.Window.z = 0.0f;
 	}
-	cb->Update(cbData);
+	TakeSeamChanges();
+	Pump();
 
-	// In order: a cell's palette slices are queued before the cell.
+	// In order: a cell's palette slices come before the cell.
 	uint32_t cellUploads = 0, paletteUploads = 0;
-	while (cellUploads < kCellUploadsPerFrame) {
-		Job job;
-		{
-			std::lock_guard lock(mutex);
-			if (jobs.empty() || (std::holds_alternative<PaletteJob>(jobs.front()) && paletteUploads == kPaletteUploadsPerFrame))
+	while (!ready.empty() && cellUploads < kCellUploadsPerFrame) {
+		if (auto* paletteJob = std::get_if<PaletteJob>(&ready.front())) {
+			if (paletteUploads++ == kPaletteUploadsPerFrame)
 				break;
-			job = std::move(jobs.front());
-			jobs.pop_front();
-		}
-		if (auto* paletteJob = std::get_if<PaletteJob>(&job)) {
 			Upload(*paletteJob);
-			++paletteUploads;
 		} else {
-			Upload(std::get<CellJob>(job));
+			Upload(std::get<CellJob>(ready.front()));
 			++cellUploads;
 		}
+		ready.pop_front();
+	}
+	Pump();
+	// After the uploads, whose specular rows go up with them.
+	WriteConstants();
+}
+
+void LodTerrain::TakeSeamChanges()
+{
+	const auto now = std::chrono::steady_clock::now();
+	for (const auto& quad : LandscapeSeamsFix::GetInstance().TakeChangedQuads())
+		seamChanges.emplace_back(now + kSeamBindTime, quad);
+	while (!seamChanges.empty() && seamChanges.front().first <= now) {
+		const auto& quad = seamChanges.front().second;
+		if (worldSpace && quad.worldSpace == worldSpace->GetFormID())
+			uploadedCells.emplace_back(quad.x >> 1, quad.y >> 1);
+		seamChanges.pop_front();
 	}
 }
 
 void LodTerrain::Upload(PaletteJob& job)
 {
-	auto* context = globals::d3d::context;
 	size_t offset = 0;
 	for (uint32_t layer = 0; layer < kPaletteLayers; ++layer) {
 		for (uint32_t mip = 0; mip < kPaletteMips; ++mip) {
-			const uint32_t blocks = std::max(kPaletteResolution >> mip >> 2, 1u);
-			context->UpdateSubresource(palette->resource.get(), D3D11CalcSubresource(mip, job.slice * kPaletteLayers + layer, kPaletteMips), nullptr, job.pixels.data() + offset, blocks * 16, 0);
+			const uint32_t blocks = std::max((kPaletteResolution >> mip) / 4, 1u);
+			writes->WriteTexture(ORGTerrainVT::Target::LodPalette, mip, job.slice * kPaletteLayers + layer, nullptr, job.pixels.data() + offset, blocks * 16);
 			offset += static_cast<size_t>(blocks) * blocks * 16;
 		}
 	}
@@ -535,7 +516,7 @@ void LodTerrain::Upload(PaletteJob& job)
 void LodTerrain::Upload(CellJob& job)
 {
 	const auto found = cells.find(Key(job.x, job.y));
-	if (found == cells.end() || found->second.id != job.id || found->second.state != CellState::Requested) {
+	if (found == cells.end() || found->second.id != job.id || found->second.state == CellState::Loaded) {
 		// The window left this cell, or it was requested again since.
 		Post(ReleaseRequest{ job.id });
 		return;
@@ -544,14 +525,13 @@ void LodTerrain::Upload(CellJob& job)
 	if (!job.hasLand)
 		return;
 
-	auto* context = globals::d3d::context;
 	const uint32_t slot[2] = { static_cast<uint32_t>(job.x & (kCells - 1)), static_cast<uint32_t>(job.y & (kCells - 1)) };
 	// Vertices before the quads: the quad texels carry the key that makes the slot readable.
 	const D3D11_BOX vertexBox{ slot[0] * kSlotTexels, slot[1] * kSlotTexels, 0, (slot[0] + 1) * kSlotTexels, (slot[1] + 1) * kSlotTexels, 1 };
-	context->UpdateSubresource(data->resource.get(), 0, &vertexBox, job.vertices.data(), kSlotTexels * 16, 0);
+	WriteData(&vertexBox, job.vertices.data(), kSlotTexels * 16);
 	const uint32_t quadRow = kCells * kSlotTexels + slot[1] * 2;
 	const D3D11_BOX quadBox{ slot[0] * 4, quadRow, 0, slot[0] * 4 + 4, quadRow + 2, 1 };
-	context->UpdateSubresource(data->resource.get(), 0, &quadBox, job.quads.data(), 4 * 16, 0);
+	WriteData(&quadBox, job.quads.data(), 4 * 16);
 	uploadedCells.emplace_back(job.x, job.y);
 }
 
@@ -560,86 +540,43 @@ std::vector<std::pair<int32_t, int32_t>> LodTerrain::TakeUploadedCells()
 	return std::exchange(uploadedCells, {});
 }
 
-void LodTerrain::Bind(ID3D11DeviceContext* context, bool vertex)
+void LodTerrain::Finish(Job a_job)
 {
-	ID3D11ShaderResourceView* srvs[2] = { data ? data->srv.get() : nullptr, palette ? palette->srv.get() : nullptr };
-	static_assert(kPaletteSlot == kDataSlot + 1);
-	context->PSSetShaderResources(kDataSlot, 2, srvs);
-	ID3D11Buffer* constants = cb ? cb->CB() : nullptr;
-	context->PSSetConstantBuffers(kConstantSlot, 1, &constants);
-	if (vertex) {
-		context->VSSetShaderResources(kDataSlot, 1, srvs);
-		context->VSSetConstantBuffers(kConstantSlot, 1, &constants);
-	}
+	const bool cell = std::holds_alternative<CellJob>(a_job);
+	results.Push(std::move(a_job));
+	if (cell && wake)
+		wake();
 }
 
-void LodTerrain::BindForLodLand(ID3D11DeviceContext* context)
+void LodTerrain::Run(Request& a_request)
 {
-	// Rewritten only when the camera offset or the snap changes: once a frame, plus reflection cameras.
-	const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
-	// The world map's Lighting variant never snaps, so its depth prepass must not either.
-	const float4 eyeAndSnap(eye.x, eye.y, eye.z, globals::state->isMapMenuOpen ? 0.0f : 1.0f);
-	if (cb && cbData.CameraPosAdjust != eyeAndSnap) {
-		cbData.CameraPosAdjust = eyeAndSnap;
-		cb->Update(cbData);
-	}
-	Bind(context);
-}
-
-void LodTerrain::BindForBake(ID3D11DeviceContext* context, float2 minimum, float2 minimumFromEye, float side)
-{
-	if (cb) {
-		cbData.VTBakeRect = float4(minimum.x, minimum.y, side, side);
-		cbData.VTBakeEyeRect = float4(minimumFromEye.x, minimumFromEye.y, side, side);
-		cb->Update(cbData);
-	}
-	Bind(context);
-}
-
-void LodTerrain::WorkerLoop(std::stop_token stop)
-{
-	bool failureLogged = false;
-	while (!stop.stop_requested()) {
-		Request request;
-		{
-			std::unique_lock lock(mutex);
-			if (!wake.wait(lock, stop, [this] { return !requests.empty(); }))
-				return;
-			request = std::move(requests.front());
-			requests.pop_front();
-		}
-		try {
-			std::visit(Overloaded{
-						   [this](const LoadRequest& load) {
-							   try {
-								   CellJob job{ load.id, load.x, load.y };
-								   if (workerWorldSpace) {
-									   RegisterQuads(load.x, load.y);
-									   if (const auto land = TakeLand(load.x, load.y))
-										   job = BuildCell(load, *land, cellRefs[load.id]);
-								   }
-								   std::lock_guard lock(mutex);
-								   jobs.push_back(std::move(job));
-							   } catch (...) {
-								   Release(load.id);
-								   throw;
-							   }
-						   },
-						   [this](const ReleaseRequest& release) { Release(release.id); },
-						   [this](const ResetRequest& reset) {
-							   workerWorldSpace = reset.worldSpace;
-							   if (reset.reread)
-								   LandscapeSeamsFix::GetInstance().ForgetDistant();
-							   lands.clear();
-							   cellRefs.clear();
-							   paletteRefs.fill(0);
-						   } },
-				request);
-		} catch (const std::exception& e) {
-			if (!std::exchange(failureLogged, true))
-				logger::error("[Extended Materials] LOD terrain request failed, its cell keeps the LOD diffuse: {}", e.what());
-		}
-	}
+	std::visit(Overloaded{
+				   [this](const LoadRequest& load) {
+					   CellJob job{ load.id, load.x, load.y };
+					   try {
+						   if (workerWorldSpace) {
+							   RegisterQuads(load.x, load.y);
+							   if (const auto land = TakeLand(load.x, load.y))
+								   job = BuildCell(load, *land, cellRefs[load.id]);
+						   }
+					   } catch (const std::exception& e) {
+						   Release(load.id);
+						   job = CellJob{ load.id, load.x, load.y };
+						   if (!std::exchange(failureLogged, true))
+							   logger::error("[Extended Materials] LOD terrain request failed, its cell keeps the LOD diffuse: {}", e.what());
+					   }
+					   Finish(std::move(job));
+				   },
+				   [this](const ReleaseRequest& release) { Release(release.id); },
+				   [this](const ResetRequest& reset) {
+					   workerWorldSpace = reset.worldSpace;
+					   if (reset.reread)
+						   LandscapeSeamsFix::GetInstance().ForgetDistant();
+					   lands.clear();
+					   cellRefs.clear();
+					   paletteRefs.fill(0);
+				   } },
+		a_request);
 }
 
 bool LodTerrain::ReadLand(RE::TESWorldSpace* space, int32_t x, int32_t y, LandRecord& out)
@@ -750,8 +687,7 @@ uint8_t LodTerrain::AcquireLayer(const RE::TESLandTexture* landTexture, std::vec
 	paletteSlots[key] = static_cast<uint8_t>(slice);
 	paletteRefs[slice] = 1;
 	acquired.push_back(static_cast<uint8_t>(slice));
-	std::lock_guard lock(mutex);
-	jobs.push_back(PaletteJob{ slice, specularExponent, pbr, std::move(pixels) });
+	Finish(PaletteJob{ slice, specularExponent, pbr, std::move(pixels) });
 	return static_cast<uint8_t>(slice);
 }
 
@@ -783,7 +719,7 @@ LodTerrain::CellJob LodTerrain::BuildCell(const LoadRequest& request, const Land
 		for (uint32_t layer = 0; layer < kLayers; ++layer) {
 			const bool drawn = std::ranges::any_of(blend.weights[layer], [](uint8_t weight) { return weight != 0; });
 			slices[layer] = drawn ? AcquireLayer(blend.layers[layer], acquired) : kNoSlice;
-			// Without the seams fix loaded land has no ids either (LandscapeSeamsFix::GetLayerIds).
+			// Without the seams fix loaded land has no ids either (LandscapeSeams.hlsli).
 			ids[layer] = seams.IsInstalled() ? blend.layerIds[layer] : layer;
 		}
 

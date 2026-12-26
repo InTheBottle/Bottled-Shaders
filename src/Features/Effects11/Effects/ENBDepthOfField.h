@@ -8,24 +8,23 @@ public:
 	virtual std::string GetName() const override { return "enbdepthoffield.fx"; }
 
 	virtual bool Apply() override;
-	virtual void Execute() override;
 	virtual void UpdateEffectVariables() override;
 
-	ID3D11ShaderResourceView* GetApertureSRV() const;
+	/** @brief The chain that runs: the selected UIName technique, or the fallback when the effect has none. */
+	std::string GetChainTechnique() const;
 
-protected:
-	void CreateEffectTextures() override;
+	/** @brief Marks which helper techniques the ORG FX runtime ran this frame, whose history the next frame blends with. */
+	void MarkHistoryValid(bool a_aperture, bool a_focus)
+	{
+		apertureValid = a_aperture;
+		focusValid = a_focus;
+	}
 
 private:
 	uint32_t idApertureTime = 0xFFFFFFFF;
 	uint32_t idFocusingTime = 0xFFFFFFFF;
-	uint32_t idEnableAdaptation = 0xFFFFFFFF;
 	bool idsCached = false;
 	bool apertureValid = false;
 	bool focusValid = false;
 	std::string fallbackTechnique;
-
-	ID3D11ShaderResourceView* apertureSRV = nullptr;
-	uint32_t apertureFrame = UINT32_MAX;
-	bool swapHistory = false;
 };

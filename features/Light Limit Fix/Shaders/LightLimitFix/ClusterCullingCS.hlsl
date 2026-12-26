@@ -1,5 +1,20 @@
-#include "Common/FrameBuffer.hlsli"
 #include "LightLimitFix/Common.hlsli"
+
+// See ClusterBuildingCS.hlsl for the LLF_ORG_BINDLESS build.
+#if defined(LLF_ORG_BINDLESS)
+#	include "LightLimitFix/OrgBindless.hlsli"
+#	define LLF_WORLD_TO_VIEW(p) LLFWorldToView(p)
+#	define LLF_DECLARE_RESOURCES \
+		LLFLoadLatch(); \
+		StructuredBuffer<ClusterAABB> clusters = ResourceDescriptorHeap[ClustersIndex]; \
+		StructuredBuffer<Light> lights = ResourceDescriptorHeap[LightsIndex]; \
+		RWStructuredBuffer<uint> lightIndexCounter = ResourceDescriptorHeap[LightIndexCounterIndex]; \
+		RWStructuredBuffer<uint> lightIndexList = ResourceDescriptorHeap[LightIndexListIndex]; \
+		RWStructuredBuffer<LightGrid> lightGrid = ResourceDescriptorHeap[LightGridIndex];
+#else
+#	include "Common/FrameBuffer.hlsli"
+#	define LLF_WORLD_TO_VIEW(p) FrameBuffer::WorldToView(p)
+#	define LLF_DECLARE_RESOURCES
 
 cbuffer PerFrame : register(b0)
 {
@@ -8,15 +23,16 @@ cbuffer PerFrame : register(b0)
 	uint4 ClusterSize;
 }
 
-//references
-//https://github.com/pezcode/Cluster
-
 StructuredBuffer<ClusterAABB> clusters : register(t0);
 StructuredBuffer<Light> lights : register(t1);
 
 RWStructuredBuffer<uint> lightIndexCounter : register(u0);
 RWStructuredBuffer<uint> lightIndexList : register(u1);
 RWStructuredBuffer<LightGrid> lightGrid : register(u2);
+#endif
+
+//references
+//https://github.com/pezcode/Cluster
 
 groupshared float4 sharedLightsVS[GROUP_SIZE];
 
@@ -30,9 +46,11 @@ bool LightIntersectsCluster(float3 position, float radiusSquared, ClusterAABB cl
 
 [numthreads(NUMTHREAD_X, NUMTHREAD_Y, NUMTHREAD_Z)] void main(
 	uint3 groupId : SV_GroupID, uint3 dispatchThreadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex) {
+	LLF_DECLARE_RESOURCES
+
 	if (groupIndex < LightCount) {
 		Light light = lights[groupIndex];
-		sharedLightsVS[groupIndex] = float4(FrameBuffer::WorldToView(light.positionWS.xyz), light.radius * light.radius);
+		sharedLightsVS[groupIndex] = float4(LLF_WORLD_TO_VIEW(light.positionWS.xyz), light.radius * light.radius);
 	}
 
 	GroupMemoryBarrierWithGroupSync();
@@ -48,11 +66,19 @@ bool LightIntersectsCluster(float3 position, float radiusSquared, ClusterAABB cl
 
 	ClusterAABB cluster = clusters[clusterIndex];
 
-	for (uint i = 0; i < LightCount && visibleLightCount < MAX_CLUSTER_LIGHTS; i++) {
+	// Counted first, then written straight into lightIndexList, not staged through a local uint[MAX_CLUSTER_LIGHTS]. Such an array is
+	// indexed by a runtime value, which no GPU can keep in registers, so it becomes scratch memory (1024 bytes a thread on RDNA2) in
+	// the hottest loop of this shader. Testing each light twice costs far less than that traffic, and the second pass gives the same
+	// answers: neither the light set nor the cluster changes between the two.
+	for (uint i = 0; i < LightCount; i++) {
 		float4 lightVS = sharedLightsVS[i];
 
 		[branch] if (LightIntersectsCluster(lightVS.xyz, lightVS.w, cluster))
+		{
 			visibleLightCount++;
+			if (visibleLightCount >= MAX_CLUSTER_LIGHTS)
+				break;
+		}
 	}
 
 	uint offset = 0;
@@ -63,14 +89,15 @@ bool LightIntersectsCluster(float3 position, float radiusSquared, ClusterAABB cl
 	lightIndexList.GetDimensions(capacity, stride);
 	visibleLightCount = min(visibleLightCount, capacity - min(offset, capacity));
 
-	uint writtenLightCount = 0;
-	for (uint j = 0; j < LightCount && writtenLightCount < visibleLightCount; j++) {
-		float4 lightVS = sharedLightsVS[j];
+	uint written = 0;
+
+	for (uint k = 0; k < LightCount && written < visibleLightCount; k++) {
+		float4 lightVS = sharedLightsVS[k];
 
 		[branch] if (LightIntersectsCluster(lightVS.xyz, lightVS.w, cluster))
 		{
-			lightIndexList[offset + writtenLightCount] = j;
-			writtenLightCount++;
+			lightIndexList[offset + written] = k;
+			written++;
 		}
 	}
 

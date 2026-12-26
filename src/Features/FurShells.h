@@ -5,6 +5,7 @@ struct FurShells : Feature
 	virtual inline std::string GetName() override { return "Fur Shells"; }
 	virtual std::string GetDisplayName() override { return T("feature.fur_shells.name", "Fur Shells"); }
 	virtual inline std::string GetShortName() override { return "FurShells"; }
+	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kCharacters; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override

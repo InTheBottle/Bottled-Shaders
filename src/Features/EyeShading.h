@@ -49,6 +49,8 @@ struct EyeShading : Feature
 	PerFrame GetCommonBufferData() const;
 	bool IsEligible(uint32_t a_descriptor) const;
 	bool ShouldPrecompile(uint32_t a_descriptor) const;
+	/** @brief Whether a reference is an actor whose race uses the human eye texture layout. */
+	static bool HasHumanEyes(const RE::TESObjectREFR& a_reference);
 	static bool IsEyePass(uint32_t a_descriptor, const RE::BSRenderPass* a_pass);
 	static void Sanitize(Settings& a_settings);
 };

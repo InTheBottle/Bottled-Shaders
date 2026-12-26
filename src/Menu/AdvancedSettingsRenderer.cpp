@@ -1,12 +1,14 @@
 #include "AdvancedSettingsRenderer.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
+#include "Snapshot/EngineReads.h"
 
 #include <algorithm>
 #include <format>
 #include <functional>
+#include <future>
 #include <imgui.h>
 #include <imgui_stdlib.h>
-#include <thread>
+#include <memory>
 
 #include "CSEditor/EditorWindow.h"
 #include "Deferred.h"
@@ -22,11 +24,25 @@
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "Menu/MenuIcons.h"
 #include "Menu/ProfilingRenderer.h"
+#include "Menu/TextureViewer.h"
+#include "RenderGraph/Mode.h"
 #include "ShaderCache.h"
+#include "Simulation/Lane/Lane.h"
+#include "Simulation/Step.h"
+#include "Snapshot/PresentationClock.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/DebugSection.h"
 #include "Utils/Format.h"
+#include "Utils/GameThread.h"
+#include "Utils/MenuState.h"
+#include "Utils/Switches.h"
 #include "Utils/UI.h"
+#include "Vram/Debug.h"
+#include "Vram/VramLedger.h"
+
+#include "RenderGraph/Async/Lanes.h"
+#include "RenderGraph/MemoryWindow.h"
 
 namespace
 {
@@ -35,8 +51,6 @@ namespace
 	// Setting labels the Settings page search matches, per section; keep in step with the widgets below
 	constexpr SettingsSearchEntry kSearchIndex[] = {
 		// Shaders & Cache (compiler controls)
-		{ Ids::kShadersCache, "menu.advanced.compiler_threads", "Compiler Threads" },
-		{ Ids::kShadersCache, "menu.advanced.background_compiler_threads", "Background Compiler Threads" },
 		{ Ids::kShadersCache, "menu.advanced.dump_shaders", "Dump Shaders" },
 		{ Ids::kShadersCache, "menu.advanced.clear_shader_cache", "Clear Shader Cache" },
 		// Developer
@@ -48,6 +62,7 @@ namespace
 		{ Ids::kDeveloper, "menu.advanced.shader_debug_info", "Shader Debug Info" },
 		{ Ids::kDeveloper, "menu.advanced.half_precision", "Half Precision (Partial Precision)" },
 		{ Ids::kDeveloper, "menu.advanced.throttle_water_cubemap", "Throttle Water Reflection Cubemap" },
+		{ Ids::kDeveloper, "menu.advanced.shader_store_limit", "Shader Store Size Limit" },
 		{ Ids::kDeveloper, "menu.advanced.avoid_flow_control", "Avoid Flow Control" },
 		// Logging
 		{ Ids::kLogging, "menu.advanced.log_level", "Log Level" },
@@ -57,7 +72,12 @@ namespace
 		// Shader Debug
 		{ Ids::kShaderDebug, "menu.advanced.replace_original_shaders", "Replace Original Shaders" },
 		{ Ids::kShaderDebug, "menu.advanced.enable_shader_blocking", "Enable Shader Blocking" },
+		{ Ids::kShaderDebug, "menu.advanced.texture_viewer", "Texture Viewer" },
 		{ Ids::kActiveShaders, "menu.advanced.active_shaders", "Active Shaders" },
+		// Simulation
+		{ Ids::kSimulation, "menu.advanced.simulation_decoupled", "Decouple NPC Simulation" },
+		{ Ids::kSimulation, "menu.advanced.simulation_rate", "NPC Simulation Rate" },
+		{ Ids::kSimulation, "menu.advanced.motion_interpolation", "Motion Interpolation" },
 		// Testing
 		{ Ids::kTesting, "feature.perf_overlay.ab_test_interval", "A/B Test Interval" },
 		{ Ids::kTesting, "menu.advanced.test_conditions", "Test Conditions" },
@@ -65,25 +85,61 @@ namespace
 		{ Ids::kDisableAtBoot, "menu.settings.disabled_only", "Disabled only" },
 	};
 
-	/** @brief Clipboard text describing an active shader: type, class, descriptor, key and cache path. */
+	/** @brief Clipboard text describing an active shader: type, class, descriptor and key. */
 	std::string DescribeShader(const SIE::ShaderCache::ActiveShaderInfo& shader)
 	{
-		std::string diskPath;
-		diskPath.reserve(shader.diskPath.size());
-		for (wchar_t wc : shader.diskPath)
-			diskPath += static_cast<char>(wc);
-
-		return std::format("Type: {}\nClass: {}\nDescriptor: 0x{:X}\nKey: {}\nCache Path: {}",
+		return std::format("Type: {}\nClass: {}\nDescriptor: 0x{:X}\nKey: {}",
 			magic_enum::enum_name(shader.shaderType).data(),
 			magic_enum::enum_name(shader.shaderClass).data(),
 			shader.descriptor,
-			shader.key,
-			diskPath);
+			shader.key);
 	}
 
 	// Short name of a utility feature whose tab should be activated on the next frame,
 	// set when navigation is requested from elsewhere in the UI.
 	std::string g_pendingUtilityTab;
+
+	constexpr double kStoreUsageRefreshSeconds = 5.0;
+	constexpr double kBytesPerMB = 1024.0 * 1024.0;
+
+	/// Location and size of the shader store, with its size limit.
+	void DrawShaderStoreDetails(SIE::ShaderCache* a_cache)
+	{
+		// Measuring walks the whole store, so it runs on the blocking lane every few seconds instead of in the frame. The result
+		// is shared with the job, which nothing waits for.
+		static SIE::ShaderCache::ShaderStoreUsage usage;
+		static std::future<SIE::ShaderCache::ShaderStoreUsage> pendingUsage;
+		static double lastRefresh = -kStoreUsageRefreshSeconds;
+		const double now = ImGui::GetTime();
+		if (pendingUsage.valid() && pendingUsage.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+			usage = pendingUsage.get();
+		if (!pendingUsage.valid() && now - lastRefresh >= kStoreUsageRefreshSeconds) {
+			const auto measuring = std::make_shared<std::promise<SIE::ShaderCache::ShaderStoreUsage>>();
+			pendingUsage = measuring->get_future();
+			if (!RenderGraph::Frame::Detach(RenderGraph::Frame::Executor::Streaming, "shader store usage",
+					[a_cache, promise = measuring] { promise->set_value(a_cache->GetShaderStoreUsage()); }))
+				pendingUsage = {};
+			lastRefresh = now;
+		}
+
+		ImGui::SeparatorText(T("menu.advanced.shader_store", "Shader Store"));
+		ImGui::TextDisabled("%s", I18n::GetSingleton()->Format("menu.advanced.shader_store_location", { { "path", usage.path } }, "Location: {path}").c_str());
+		ImGui::TextDisabled("%s", I18n::GetSingleton()->Format("menu.advanced.shader_store_usage",
+														  { { "count", std::to_string(usage.artifacts) },
+															  { "size", std::format("{:.0f}", static_cast<double>(usage.bytes) / kBytesPerMB) },
+															  { "cap", std::format("{:.0f}", static_cast<double>(usage.maxBytes) / kBytesPerMB) } },
+														  "Stored: {count} shaders, {size} MB (limit {cap} MB)")
+									  .c_str());
+
+		auto limitMB = static_cast<int>(globals::state->shaderStoreMaxMB.load(std::memory_order_relaxed));
+		if (ImGui::SliderInt(T("menu.advanced.shader_store_limit", "Shader Store Size Limit"), &limitMB,
+				static_cast<int>(State::kShaderStoreMinMB), static_cast<int>(State::kShaderStoreMaxMB), "%d MB", ImGuiSliderFlags_AlwaysClamp))
+			globals::state->shaderStoreMaxMB.store(static_cast<uint32_t>(limitMB), std::memory_order_relaxed);
+		Util::HoverTip(T("menu.advanced.shader_store_limit_tooltip",
+			"Applies at the next start. Shaders that no setup uses any more are deleted first, then the longest unused. "
+			"Shaders used in the last few starts are always kept, even over this limit. "
+			"Keep several builds' worth if you switch branches or feature sets."));
+	}
 }
 
 std::span<const SettingsSearchEntry> AdvancedSettingsRenderer::GetSearchIndex()
@@ -196,35 +252,83 @@ void AdvancedSettingsRenderer::RenderCompilerSection()
 	auto shaderCache = globals::shaderCache;
 	Util::SectionCard card("##ShaderCompiler", ICON_TI_SETTINGS, T("menu.settings.section_compiler", "Compiler"));
 
-	// Startup and in-game thread counts side by side
-	{
-		Util::SettingColumns columns("##CompilerThreadColumns");
-		const char* threadsLabel = T("menu.advanced.compiler_threads", "Compiler Threads");
-		Util::FitNextItemWithLabel(threadsLabel);
-		ImGui::SliderInt(threadsLabel, &shaderCache->compilationThreadCount, 1, static_cast<int32_t>(std::thread::hardware_concurrency()), "%d", ImGuiSliderFlags_AlwaysClamp);
-		Util::HoverTip(T("menu.advanced.compiler_threads_tooltip",
-			"Number of threads used to compile shaders at startup. "
-			"Defaults to all logical cores minus one for OS headroom (E-cores included). "
-			"Higher values finish compilation faster but may make the system less responsive."));
-		Util::SettingHint(T("menu.advanced.compiler_threads_hint", "Used at startup. More finishes sooner but leaves less for the rest of the system."), false);
-
-		columns.Next();
-		const char* backgroundLabel = T("menu.advanced.background_compiler_threads", "Background Compiler Threads");
-		Util::FitNextItemWithLabel(backgroundLabel);
-		ImGui::SliderInt(backgroundLabel, &shaderCache->backgroundCompilationThreadCount, 1, static_cast<int32_t>(std::thread::hardware_concurrency()), "%d", ImGuiSliderFlags_AlwaysClamp);
-		Util::HoverTip(T("menu.advanced.background_compiler_threads_tooltip",
-			"Number of threads used to compile shaders during gameplay. "
-			"Defaults to half of performance cores to avoid impacting the render thread. "
-			"Higher values finish compilation faster but may cause stuttering."));
-		Util::SettingHint(T("menu.advanced.background_compiler_threads_hint", "Used while playing. More finishes sooner but can stutter."), false);
-	}
-
-	ImGui::Spacing();
 	bool useDump = shaderCache->IsDump();
 	if (ImGui::Checkbox(T("menu.advanced.dump_shaders", "Dump Shaders"), &useDump)) {
 		shaderCache->SetDump(useDump);
 	}
 	Util::SettingHint(T("menu.advanced.dump_shaders_tooltip", "Dump shaders at startup. This should be used only when reversing shaders. Normal users don't need this."));
+}
+
+void AdvancedSettingsRenderer::RenderSimulationSection()
+{
+	Util::SectionCard card("##Simulation", ICON_TI_SETTINGS, T("menu.advanced.simulation", "Simulation Lane"));
+	{
+		// Lockstep (Graphics API's Multithreaded engine off) runs the engine's own order whatever the setting says.
+		const bool lockstep = RenderGraph::Mode::Lockstep();
+		const Util::DisableGuard disable(lockstep);
+		bool decoupled = Simulation::Setting() == Simulation::Variant::Lane;
+		if (ImGui::Checkbox(T("menu.advanced.simulation_decoupled", "Decouple NPC Simulation"), &decoupled))
+			Simulation::SetSetting(decoupled ? Simulation::Variant::Lane : Simulation::Variant::EngineUpdate);
+		Util::SettingHint(T("menu.advanced.simulation_decoupled_hint",
+			"Steps non-player characters, physics, scripts and the world at the rate below, while your character, the camera, input and "
+			"menus update as fast as the game runs. Many animating characters then no longer slow down your own updates. "
+			"Turn it off to step everything together, as the game does without Bottled Shaders. A change takes a restart."));
+		if (lockstep)
+			Util::SettingHint(T("menu.advanced.simulation_lockstep_hint", "Off while Multithreaded engine is off (Graphics API)."));
+	}
+	{
+		const Util::DisableGuard disable(Simulation::Running() != Simulation::Variant::Lane);
+		auto rate = static_cast<int>(Simulation::Lane::GetRate());
+		if (ImGui::SliderInt(T("menu.advanced.simulation_rate", "NPC Simulation Rate"), &rate, static_cast<int>(Simulation::Lane::kRateMin),
+				static_cast<int>(Simulation::Lane::kRateMax), "%d Hz", ImGuiSliderFlags_AlwaysClamp))
+			Simulation::Lane::SetRate(static_cast<std::uint32_t>(rate));
+		Util::SettingHint(T("menu.advanced.simulation_rate_hint",
+			"How many times a second non-player characters and the world are stepped when decoupled. Higher is smoother and costs more."));
+	}
+
+	namespace Presentation = Snapshot::PresentationClock;
+	const bool native = Presentation::Available();
+	{
+		const Util::DisableGuard disable(!native || Presentation::Overridden());
+		bool interpolate = Presentation::Overridden() ? Presentation::Effective() : Presentation::Setting();
+		if (ImGui::Checkbox(T("menu.advanced.motion_interpolation", "Motion Interpolation"), &interpolate))
+			Presentation::SetSetting(interpolate);
+		Util::SettingHint(T("menu.advanced.motion_interpolation_hint",
+			"Native renderer only. Moves things smoothly between game updates: each frame shows the camera, your character, other "
+			"characters, physics objects, lights, grass bending and scrolling textures blended between their last two updates, instead "
+			"of jumping at each update. The cost is a small delay: your character and the camera's position are shown one game update "
+			"late, and other characters and physics one NPC simulation step late. Mouse and gamepad look stay immediate."));
+	}
+	if (!native)
+		ImGui::TextDisabled("%s", T("menu.advanced.motion_interpolation_native_only", "Needs the native renderer."));
+	else if (Presentation::Overridden())
+		ImGui::TextDisabled("%s", T("menu.advanced.motion_interpolation_overridden", "Set by CS_MOTION_INTERP for this session."));
+
+	if (Util::DebugSection section; section) {
+		if (!native) {
+			ImGui::TextDisabled("%s", T("menu.advanced.motion_debug_native_only", "Motion interpolation runs with the native renderer only."));
+			return;
+		}
+		ImGui::Text(T("menu.advanced.motion_debug_state", "Blending now: %s, clock resets: %llu"),
+			Presentation::Active() ? T("menu.advanced.motion_debug_yes", "yes") : T("menu.advanced.motion_debug_no", "no (off, paused, a menu or a cut)"),
+			static_cast<unsigned long long>(Presentation::Resets()));
+		const auto drawClock = [](const char* a_format, Presentation::Clock a_clock) {
+			const auto stats = Presentation::GetStats(a_clock);
+			ImGui::Text(a_format, stats.periodMs, stats.delayMs, stats.marginMs, stats.alpha, static_cast<unsigned long long>(stats.samples),
+				static_cast<unsigned long long>(stats.anchors), static_cast<unsigned long long>(stats.lateRenders));
+		};
+		drawClock(T("menu.advanced.motion_debug_main_clock",
+					  "Player and camera clock: period %.2f ms, delay %.2f ms, margin %.2f ms, alpha %.2f; %llu samples, %llu anchors, %llu late renders"),
+			Presentation::Clock::Main);
+		drawClock(T("menu.advanced.motion_debug_lane_clock",
+					  "NPC and physics clock: period %.2f ms, delay %.2f ms, margin %.2f ms, alpha %.2f; %llu samples, %llu anchors, %llu late renders"),
+			Presentation::Clock::Lane);
+		const auto held = [](Presentation::Held a_kind) { return static_cast<unsigned long long>(Presentation::HeldCount(a_kind)); };
+		ImGui::Text(T("menu.advanced.motion_debug_held", "Blending: rows %llu, palette blocks %llu, lights %llu, grass bodies %llu, texture transforms %llu"),
+			held(Presentation::Held::Rows), held(Presentation::Held::Palettes), held(Presentation::Held::Lights), held(Presentation::Held::Grass),
+			held(Presentation::Held::TextureTransforms));
+		ImGui::TextDisabled("%s", T("menu.advanced.motion_debug_input_hint", "The mouse and gamepad source is in Camera Latency Fix's Debug section."));
+	}
 }
 
 void AdvancedSettingsRenderer::RenderLoggingSection()
@@ -305,6 +409,10 @@ void AdvancedSettingsRenderer::RenderShaderDebugSection()
 		});
 		ImGui::EndTable();
 	}
+
+	ImGui::Spacing();
+	Util::DrawSectionHeader(T("menu.advanced.texture_viewer", "Texture Viewer"));
+	TextureViewer::DrawPanel();
 
 	if (!state->IsDeveloperMode())
 		return;
@@ -591,13 +699,16 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 		"Writes every feature's built-in default settings to FeatureDefaults.json and opens it. "
 		"Defaults come from the running build; Baseline packs and your edits are not included."));
 
+	ImGui::Spacing();
+	DrawShaderStoreDetails(shaderCache);
+
 	// Engine object addresses, for attaching a debugger; each button copies its address
 	ImGui::Spacing();
 	Util::SeparatorTextWithFont(T("menu.advanced.addresses", "Addresses"), Menu::FontRole::Subheading);
 	{
-		auto Renderer = globals::game::renderer;
-		auto BSShaderAccumulator = *globals::game::currentAccumulator.get();
-		auto RendererShadowState = globals::game::shadowState;
+		auto Renderer = CS_ENGINE_READ(Renderer, Other, globals::game::renderer);
+		auto BSShaderAccumulator = *CS_ENGINE_READ(Accumulator, Other, globals::game::currentAccumulator).get();
+		auto RendererShadowState = CS_ENGINE_READ(ShadowState, Other, globals::game::shadowState);
 		ADDRESS_NODE(Renderer);
 		ADDRESS_NODE(BSShaderAccumulator);
 		ADDRESS_NODE(RendererShadowState);
@@ -748,25 +859,31 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 	}
 }
 
-/** @brief True while in a loaded game (not the main menu) with a menu open, the things the console needs. */
+/**
+ * @brief True while in a loaded game (not the main menu) with a menu open, the things the console needs. The ImGui frame may run off
+ * the main thread, so the main menu comes from the menu event flags, not the UI's menu map.
+ */
 static bool CanRunConsoleCommands()
 {
-	auto ui = RE::UI::GetSingleton();
-	auto player = RE::PlayerCharacter::GetSingleton();
-	return ui && !ui->menuStack.empty() && !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && player && player->GetParentCell();
+	auto ui = CS_ENGINE_READ(UI, Other, RE::UI::GetSingleton());
+	auto player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
+	return ui && !ui->menuStack.empty() && !Util::MenuState::Open(Util::MenuState::Menu::Main) && player && player->GetParentCell();
 }
 
 void AdvancedSettingsRenderer::RunTestConditions()
 {
-	if (!CanRunConsoleCommands())
-		return;
-	RE::Console::ExecuteCommand("player.setav speedmult 1000");
-	RE::Console::ExecuteCommand("tgm");
-	RE::Console::ExecuteCommand("tcl");
-	EditorWindow::GetSingleton()->PauseTime();
-	RE::Console::ExecuteCommand("set gamehour to 12");
-	RE::Console::ExecuteCommand("coc whiterun");
-	RE::Console::ExecuteCommand("fw 81a");
+	// Console commands and the engine state they read run on the game thread.
+	GameThread::Write(GameWrite::kTestConditions, [] {
+		if (!CanRunConsoleCommands())
+			return;
+		RE::Console::ExecuteCommand("player.setav speedmult 1000");
+		RE::Console::ExecuteCommand("tgm");
+		RE::Console::ExecuteCommand("tcl");
+		EditorWindow::GetSingleton()->PauseTime();
+		RE::Console::ExecuteCommand("set gamehour to 12");
+		RE::Console::ExecuteCommand("coc whiterun");
+		RE::Console::ExecuteCommand("fw 81a");
+	});
 }
 
 const char* AdvancedSettingsRenderer::GetTestConditionsTooltip()
@@ -795,25 +912,28 @@ void AdvancedSettingsRenderer::ResetDevelopmentConditionsState()
 
 void AdvancedSettingsRenderer::RunDevelopmentConditions()
 {
-	auto player = RE::PlayerCharacter::GetSingleton();
-	if (!player || !player->GetParentCell())
-		freezeTogglesApplied = false;
-	if (!CanRunConsoleCommands())
-		return;
-	RE::Console::ExecuteCommand("player.setav speedmult 500");
-	if (!freezeTogglesApplied) {
-		RE::Console::ExecuteCommand("tai");
-		// prid 14 selects the player (form ID 0x14) so tcl cannot act on a leftover console selection
-		RE::Console::ExecuteCommand("prid 14");
-		RE::Console::ExecuteCommand("tcl");
-		freezeTogglesApplied = true;
-	}
-	EditorWindow::GetSingleton()->PauseTime();
-	RE::Console::ExecuteCommand("set gamehour to 12");
-	RE::Console::ExecuteCommand("fw 81a");
-	// Stops the idle auto-vanity camera from orbiting the player
-	if (auto* vanityDelay = RE::GetINISetting("fAutoVanityModeDelay:Camera"))
-		vanityDelay->data.f = 99999.0f;
+	// As RunTestConditions: on the game thread, which also owns freezeTogglesApplied.
+	GameThread::Write(GameWrite::kDevelopmentConditions, [] {
+		auto player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
+		if (!player || !player->GetParentCell())
+			freezeTogglesApplied = false;
+		if (!CanRunConsoleCommands())
+			return;
+		RE::Console::ExecuteCommand("player.setav speedmult 500");
+		if (!freezeTogglesApplied) {
+			RE::Console::ExecuteCommand("tai");
+			// prid 14 selects the player (form ID 0x14) so tcl cannot act on a leftover console selection
+			RE::Console::ExecuteCommand("prid 14");
+			RE::Console::ExecuteCommand("tcl");
+			freezeTogglesApplied = true;
+		}
+		EditorWindow::GetSingleton()->PauseTime();
+		RE::Console::ExecuteCommand("set gamehour to 12");
+		RE::Console::ExecuteCommand("fw 81a");
+		// Stops the idle auto-vanity camera from orbiting the player
+		if (auto* vanityDelay = CS_ENGINE_READ(Ini, Other, RE::GetINISetting("fAutoVanityModeDelay:Camera")))
+			vanityDelay->data.f = 99999.0f;
+	});
 }
 
 const char* AdvancedSettingsRenderer::GetDevelopmentConditionsTooltip()
@@ -841,11 +961,31 @@ void AdvancedSettingsRenderer::RenderTestingSection()
 		ImGui::Spacing();
 		ImGui::Separator();
 		ImGui::Spacing();
-		globals::deferred->DrawSettings();
-		ImGui::Spacing();
-		ImGui::Separator();
-		ImGui::Spacing();
 		FeatureIssues::Test::DrawDeveloperModeTestingUI();
+
+		ImGui::Spacing();
+		if (Util::Button(T("menu.advanced.vram_attribution", "VRAM Attribution")))
+			RenderGraphMemory::OpenWindow();
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T("menu.advanced.vram_attribution_tooltip",
+				"Every D3D11 and render graph resource with its owner and size, by owner, source or heap, reconciled against the driver's "
+				"heap usage."));
+		ImGui::SameLine();
+		if (Util::Button(T("menu.advanced.vram_dump", "Dump VRAM Attribution"))) {
+			const auto path = Vram::WriteJson(::Switches::Directory());
+			if (path.empty())
+				logger::warn("[VRAM] Could not write the VRAM attribution dump");
+			else
+				logger::info("[VRAM] Wrote VRAM attribution to {}", path.string());
+		}
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T("menu.advanced.vram_dump_tooltip",
+				"Writes every resource, heap and reconciliation line as JSON next to the Bottled Shaders log, for comparing runs."));
+		ImGui::SameLine();
+		if (Vram::Debug::Enabled())
+			ImGui::TextUnformatted(T("menu.advanced.vram_debug_on", "VRAM debug mode is on"));
+		else
+			ImGui::TextDisabled("%s", T("menu.advanced.vram_debug_off", "Set CS_VRAM_DEBUG=1 and restart to list the render graph's device memory by call site"));
 
 		ImGui::Spacing();
 		if (Util::LabeledButton("##TestConditions", Icons::TI(MenuIcons::kTestScene), T("menu.advanced.test_conditions", "Test Conditions")))

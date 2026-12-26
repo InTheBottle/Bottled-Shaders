@@ -2,13 +2,17 @@
 #include "Features/ExtendedHorizon.h"
 
 #include "Coverage.h"
+#include "Features/DrawcallLimitFix.h"
+#include "Utils/Zones.h"
 #include "Globals.h"
 #include "ShaderCache.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
 #include "State.h"
 #include "Utils/Game.h"
+#include "Utils/GameThread.h"
 
 #include <DirectXPackedVector.h>
-#include <atomic>
 #include <chrono>
 #include <numbers>
 #include <optional>
@@ -275,24 +279,26 @@ namespace
 		return shape;
 	}
 
-	struct Request
+	/** @brief The resolved scene settings, as the game thread last received them. */
+	struct Control
 	{
-		RE::TESWorldSpace* world = nullptr;
+		bool enabled = false;
 		int radius = 0;
 		int quality = 0;
 		std::optional<float> heightOverride;
-		bool operator==(const Request&) const = default;
+		std::vector<std::string> allowedWorldspaces;
+		bool operator==(const Control&) const = default;
 	};
 
-	std::atomic<float> farWaterDistance = 0.0f;
-	std::atomic_uint64_t revision = 0;
-
-	// Only the main thread owns the scene graph, donor, map coverage and live request.
+	// Only the main thread touches this: the scene graph, the donor, the map coverage and the settings it received.
 	struct WaterSkirt final : RE::BSTEventSink<RE::MenuOpenCloseEvent>
 	{
-		Request request;
+		Control control;
+		float farWaterDistance = 0.0f;       // the radius while the skirt is shown, read by the snapshot's capture
+		RE::TESWorldSpace* world = nullptr;  // the exterior the skirt was built for
+		const RE::TESWorldSpace* checkedWorld = nullptr;
+		bool checkedAllowed = false;
 		RE::NiPointer<RE::NiNode> root;
-		RE::NiPointer<RE::BSPortalGraph> graph;
 		RE::NiPointer<RE::BSTriShape> donor;
 		// Root children: tile clones first, then the merged far tiles.
 		std::vector<Tile> tiles;
@@ -303,24 +309,30 @@ namespace
 		int radius = 0;
 		int quality = 0;
 		bool mapOpen = false;
+		bool mainMenuOpen = false;
+		bool loading = false;
 		std::chrono::steady_clock::time_point nextSearch{};
+
+		/** @brief Whether the list holds the world itself, not its LOD parent: walled cities can inherit Tamriel's water. */
+		bool IsAllowed(const RE::TESWorldSpace* a_world)
+		{
+			if (a_world != checkedWorld) {
+				checkedWorld = a_world;
+				checkedAllowed = Util::IsWorldspaceListed(control.allowedWorldspaces, a_world);
+			}
+			return checkedAllowed;
+		}
 
 		void Detach()
 		{
-			if (graph) {
-				auto& list = graph->alwaysRenderChildren;
-				const auto it = std::ranges::find_if(list, [&](const auto& child) { return child.get() == root.get(); });
-				if (it != list.end())
-					list.erase(it);
-				graph.reset();
-			}
 			if (root && root->parent)
 				root->parent->DetachChild(root.get());
 		}
 
 		void Clear()
 		{
-			farWaterDistance.store(0.0f);
+			farWaterDistance = 0.0f;
+			world = nullptr;
 			Detach();
 			root.reset();
 			donor.reset();
@@ -333,20 +345,10 @@ namespace
 
 		void Attach(RE::TES* tes)
 		{
-			// Both the main view and the water mask/motion-vector pass traverse this list.
-			// A cell transition can replace the portal graph or clear the existing list.
-			const auto scene = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
-			const auto current = scene ? scene->GetRuntimeData().portalGraph : nullptr;
-			const auto fallback = tes->lodLandRoot ? tes->lodLandRoot : tes->objLODWaterRoot;
-			if (current != graph.get() || (root->parent && root->parent != fallback))
+			// Drawcall Limit Fix lists the water under the LOD water root itself.
+			if (root->parent != tes->objLODWaterRoot) {
 				Detach();
-			if (current) {
-				graph.reset(current);
-				auto& list = current->alwaysRenderChildren;
-				if (std::ranges::none_of(list, [&](const auto& child) { return child.get() == root.get(); }))
-					list.push_back(RE::NiPointer<RE::NiAVObject>{ root.get() });
-			} else if (!root->parent) {
-				fallback->AttachChild(root.get(), true);
+				tes->objLODWaterRoot->AttachChild(root.get(), true);
 			}
 		}
 
@@ -378,8 +380,8 @@ namespace
 
 		void BuildLayout()
 		{
-			radius = request.radius;
-			quality = request.quality;
+			radius = control.radius;
+			quality = control.quality;
 			tiles.clear();
 			farTiles.clear();
 			const int span = static_cast<int>(std::ceil(radius / kTileSize)) + 1;
@@ -524,8 +526,11 @@ namespace
 			}
 
 			const bool first = !root;
-			const bool relayout = first || radius != request.radius || quality != request.quality;
+			const bool relayout = first || radius != control.radius || quality != control.quality;
 			if (relayout) {
+				// A detached skirt is captured whole when it is attached again, so its tiles need no transform events.
+				if (root)
+					Detach();
 				BuildLayout();
 				if (!ResizeSkirt()) {
 					Clear();
@@ -540,9 +545,10 @@ namespace
 			const int originY = (by - 1) * kBlockCells;
 			const RE::NiPoint3 target{ (bx + 0.5f) * kTileSize, (by + 0.5f) * kTileSize, height };
 			if (first || center.x != target.x || center.y != target.y)
-				map.ReadMap(request.world, originX, originY);
+				map.ReadMap(world, originX, originY);
 			if (relayout || center != target) {
 				const bool heightChanged = relayout || center.z != target.z;
+				Detach();
 				center = target;
 				root->local.translate = center;
 				if (heightChanged) {
@@ -569,30 +575,39 @@ namespace
 			view.fFar = (center - camera->world.translate).Length() + radius + kTileSize;
 			RE::NiFrustumPlanes frustum{};
 			Util::ComputeFrustumPlanes(frustum, view, camera->world);
+			// The graph can draw with a later camera than this one. The extra tenth of the distance covers about six degrees of turn.
+			constexpr float kTurnSlack = 0.1f;
 			const auto& children = root->GetChildren();
 			for (uint16_t i = 0; i < tiles.size(); ++i) {
 				const auto& tile = tiles[i];
 				const RE::NiPoint3 position{ center.x + tile.x, center.y + tile.y, center.z };
 				// One side length leaves slack over the half-diagonal for camera motion.
-				const bool hide = tile.Covered(coverage) || !Util::IsSphereInFrustum(frustum, position, tile.size);
+				const float slack = kTurnSlack * (position - camera->world.translate).Length();
+				const bool hide = tile.Covered(coverage) || !Util::IsSphereInFrustum(frustum, position, tile.size + slack);
 				if (children[i]->GetAppCulled() != hide)
-					children[i]->SetAppCulled(hide);
+					DrawcallLimitFix::WriteHidden(children[i].get(), hide);
 			}
 			if (root->GetAppCulled())
-				root->SetAppCulled(false);
-			farWaterDistance.store(static_cast<float>(radius), std::memory_order_relaxed);
+				DrawcallLimitFix::WriteHidden(root.get(), false);
+			farWaterDistance = static_cast<float>(radius);
 		}
 
 		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 		{
 			// The map pauses sky updates and renders the local map with its own camera.
 			// Only show the root again after checking the fast-travel destination.
-			if (event && event->menuName == RE::MapMenu::MENU_NAME) {
+			if (!event)
+				return RE::BSEventNotifyControl::kContinue;
+			if (event->menuName == RE::MapMenu::MENU_NAME) {
 				mapOpen = event->opening;
 				if (mapOpen && root) {
-					root->SetAppCulled(true);
-					farWaterDistance.store(0.0f);
+					DrawcallLimitFix::WriteHidden(root.get(), true);
+					farWaterDistance = 0.0f;
 				}
+			} else if (event->menuName == RE::MainMenu::MENU_NAME || event->menuName == RE::LoadingMenu::MENU_NAME) {
+				(event->menuName == RE::MainMenu::MENU_NAME ? mainMenuOpen : loading) = event->opening;
+				if (event->opening)
+					Clear();
 			}
 			return RE::BSEventNotifyControl::kContinue;
 		}
@@ -601,67 +616,61 @@ namespace
 
 void ExtendedHorizon::DataLoaded()
 {
-	if (auto ui = RE::UI::GetSingleton())
+	if (auto ui = CS_ENGINE_READ(UI, Other, RE::UI::GetSingleton()))
 		ui->AddEventSink<RE::MenuOpenCloseEvent>(&skirt);
 }
 
 void ExtendedHorizon::GameReset()
 {
-	++revision;
-	worldspaceListChanged = true;
 	skirt.Clear();
-	skirt.request = {};
 }
 
 void ExtendedHorizon::Reset()
 {
-	// Scene Manager applies the resolved settings on the render thread. Send only changes,
-	// tagged with their exterior so a delayed task cannot build in a different worldspace.
-	static Request sent;
-	static uint64_t sentRevision = 0;
-	Request next;
+	// Scene Manager applies the resolved settings on the render thread. Send only changes.
+	static Control sent;
+	Control next;
 	const auto state = globals::state;
-	if (userSettings.Enabled && globals::shaderCache->IsEnabled() && state->enableVShaders && state->enablePShaders &&
-		state->ShaderEnabled(RE::BSShader::Type::Water) && !state->IsMainOrLoadingMenuOpen()) {
-		const auto tes = RE::TES::GetSingleton();
-		const auto world = tes && !tes->interiorCell ? tes->GetRuntimeData2().worldSpace : nullptr;
-		if (IsWorldspaceAllowed(world)) {
-			next.world = world;
-			next.radius = userSettings.WaterSkirtRadius;
-			next.quality = userSettings.WaterSkirtRimQuality;
-			if (userSettings.OverrideWaterHeight)
-				next.heightOverride = userSettings.WaterHeight;
-		}
+	if (userSettings.Enabled && state->enableVShaders && state->enablePShaders &&
+		state->ShaderEnabled(RE::BSShader::Type::Water)) {
+		next.enabled = true;
+		next.radius = userSettings.WaterSkirtRadius;
+		next.quality = userSettings.WaterSkirtRimQuality;
+		if (userSettings.OverrideWaterHeight)
+			next.heightOverride = userSettings.WaterHeight;
+		next.allowedWorldspaces = userSettings.AllowedWorldspaces;
 	}
-	if (sent == next && sentRevision == revision.load())
+	if (sent == next)
 		return;
 	sent = next;
-	sentRevision = ++revision;
-	SKSE::GetTaskInterface()->AddTask([this, next, id = sentRevision] {
-		// Drop edits superseded by a newer scene or a game reset before the queue drained.
-		if (id != revision.load())
-			return;
-		if (skirt.request.world != next.world)
-			skirt.Clear();
-		skirt.request = next;
+	GameThread::Write(GameWrite::kExtendedHorizonSettings, [this, next = std::move(next)]() mutable {
+		skirt.control = std::move(next);
+		skirt.checkedWorld = nullptr;
 		OnSkyUpdate();
 	});
 }
 
 void ExtendedHorizon::OnSkyUpdate()
 {
-	const auto world = skirt.request.world;
-	if (!world || skirt.mapOpen)
+	DCLF_ZONE("CS.ExtendedHorizon.Update");
+	if (skirt.mapOpen)
 		return;
-	const auto tes = RE::TES::GetSingleton();
-	if (!tes || tes->interiorCell || tes->GetRuntimeData2().worldSpace != world || !tes->objLODWaterRoot) {
+	const auto& control = skirt.control;
+	const auto tes = CS_ENGINE_READ(TES, CapturePoint, RE::TES::GetSingleton());
+	const auto world = control.enabled && !skirt.mainMenuOpen && !skirt.loading && tes && !tes->interiorCell && tes->objLODWaterRoot ?
+	                       tes->GetRuntimeData2().worldSpace :
+	                       nullptr;
+	if (!world || !skirt.IsAllowed(world)) {
 		skirt.Clear();
 		return;
 	}
-	const auto& heightOverride = skirt.request.heightOverride;
-	const float height = heightOverride ? *heightOverride : GetLODWaterHeight(world);
-	const auto player = RE::PlayerCharacter::GetSingleton();
-	const auto camera = RE::Main::WorldRootCamera();
+	if (skirt.world != world) {
+		skirt.Clear();
+		skirt.world = world;
+	}
+	const float height = control.heightOverride ? *control.heightOverride : GetLODWaterHeight(world);
+	const auto player = CS_ENGINE_READ(Player, CapturePoint, RE::PlayerCharacter::GetSingleton());
+	const auto camera = CS_ENGINE_READ(Camera, CapturePoint, RE::Main::WorldRootCamera());
 	if (!player || !camera || !std::isfinite(height) || std::abs(height) > kMaxHeight) {
 		skirt.Clear();
 		return;
@@ -669,7 +678,31 @@ void ExtendedHorizon::OnSkyUpdate()
 	skirt.Update(tes, player->GetPosition(), height, camera);
 }
 
+void ExtendedHorizon::PostPostLoad()
+{
+	Snapshot::RegisterCapture(&ExtendedHorizon::Capture);
+}
+
+void ExtendedHorizon::Capture(Snapshot::Builder& a_builder)
+{
+	DCLF_ZONE("CS.ExtendedHorizon.Capture");
+	if (!globals::features::extendedHorizon.loaded)
+		return;
+	Block block{ .farWaterDistance = skirt.farWaterDistance };
+	const auto tes = CS_ENGINE_READ(TES, CapturePoint, RE::TES::GetSingleton());
+	if (const auto world = tes && !tes->interiorCell ? tes->GetRuntimeData2().worldSpace : nullptr) {
+		block.automaticHeight = GetLODWaterHeight(world);
+		block.hasHeight = std::isfinite(block.automaticHeight) && std::abs(block.automaticHeight) <= kMaxHeight;
+		if (!block.hasHeight)
+			block.automaticHeight = 0.0f;
+	}
+	a_builder.Set(std::move(block));
+}
+
 ExtendedHorizon::Settings ExtendedHorizon::GetCommonBufferData() const
 {
-	return { .farWaterDistance = loaded ? farWaterDistance.load() : 0.0f };
+	// The map's frames can repeat the last world update's blocks, taken before the skirt was hidden.
+	const auto& snapshot = Snapshot::Current();
+	const Block* block = loaded && snapshot && !snapshot->menus.map ? Snapshot::CurrentBlock<Block>() : nullptr;
+	return { .farWaterDistance = block ? block->farWaterDistance : 0.0f };
 }

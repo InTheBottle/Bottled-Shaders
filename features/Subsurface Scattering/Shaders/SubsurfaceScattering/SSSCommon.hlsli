@@ -12,11 +12,17 @@
 #define SSS_PROFILE_TRANSLUCENT 3
 #define SSS_PROFILE_COUNT 4
 
+// Must match SubsurfaceScattering::SkinRects::kMax.
+#define SSS_MAX_SKIN_RECTS 8
+
 #define SSS_SCATTER_MODE_PRE 0
 #define SSS_SCATTER_MODE_POST 1
 #define SSS_SCATTER_MODE_PRE_POST 2
 
-cbuffer PerFrameSSS : register(b1)
+// The pass constants. Must match SubsurfaceScattering::BlurCB. Each shader lists them as the CBUFFER
+// entry PerFrameSSS (b1): D3D11 binds the constant buffer, ORG a view of the execution's latch region
+// (ORGSubsurfaceScattering.cpp).
+struct SSSConstants
 {
 	float4 Kernels[SSSS_N_SAMPLES * SSS_PROFILE_COUNT];
 	float4 Profiles[SSS_PROFILE_COUNT];
@@ -25,6 +31,8 @@ cbuffer PerFrameSSS : register(b1)
 	uint BurleySamples;
 	uint ScatterMode;
 	uint pad;
+	// Left, top, right and bottom of the pixels each dispatch runs over: skin and the reach of the blur. They do not overlap.
+	uint4 SkinRects[SSS_MAX_SKIN_RECTS];
 };
 
 uint SSSDecodeProfile(float encodedProfile)
@@ -32,19 +40,20 @@ uint SSSDecodeProfile(float encodedProfile)
 	return min((uint)(max(encodedProfile, 0.0) + 0.5), SSS_PROFILE_COUNT - 1);
 }
 
-float SSSGetAmount(float2 mask, uint profile)
-{
-	return Profiles[profile].z > 0.5 ? saturate(mask.x) : 0.0;
-}
+#define SSSGetAmount(mask, profile) (ORG_CB(PerFrameSSS).Profiles[profile].z > 0.5 ? saturate((mask).x) : 0.0)
+#define SSSGetMatchingAmount(mask, profile) (SSSDecodeProfile((mask).y) == (profile) ? SSSGetAmount(mask, profile) : 0.0)
 
-float SSSGetAmount(float2 mask)
-{
-	return SSSGetAmount(mask, SSSDecodeProfile(mask.y));
-}
+// The rect of this dispatch.
+#define SSS_SKIN_RECT ORG_CB(PerFrameSSS).SkinRects[SkinRectIndex]
 
-float SSSGetMatchingAmount(float2 mask, uint profile)
+// One kernel sample. The blur indexes the kernels by a value known only at run time, so they are read in place: a copy of the
+// array would go to scratch memory.
+#define SSSKernel(i) ORG_CB(PerFrameSSS).Kernels[i]
+
+/** Whether the extraction covered a pixel. ColorTexture holds nothing defined outside. */
+bool SSSInSkinRect(uint2 pixel, uint4 rect)
 {
-	return SSSDecodeProfile(mask.y) == profile ? SSSGetAmount(mask, profile) : 0.0;
+	return all(pixel >= rect.xy) && all(pixel < rect.zw);
 }
 
 float3 SSSDecodeAlbedo(float3 encodedAlbedo)

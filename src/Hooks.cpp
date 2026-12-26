@@ -1,15 +1,55 @@
 #include "Hooks.h"
+#include "Features/CameraLatencyFix/LateLook.h"
+#include "Features/Upscaling/ExternalLimits.h"
+#include "GpuFrameTimer.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Holders.h"
 
+#include "CSEditor/EditorWindow.h"
+#include "EnginePorts/Constants/EngineConstants.h"
+#include "EnginePorts/Engine.h"
+#include "EnginePorts/Flush/Flush.h"
+#include "EnginePorts/ImageSpace/ImageSpace.h"
+#include "EnginePorts/Pipeline/EngineHooks.h"
+#include "EnginePorts/Skeleton/Skeleton.h"
+#include "EnginePorts/Targets/EngineTargets.h"
+#include "EnginePorts/Textures/EngineTextures.h"
+#include "EnginePorts/Tripwire/ForeignDraws.h"
+#include "EnginePorts/Tripwire/GuestDevice.h"
+#include "EnginePorts/Tripwire/Tripwire.h"
+#include "GpuEventTimers.h"
+#include "HangWatchdog.h"
+#include "I18n/I18n.h"
+#include "RenderGraph/Fatal.h"
+#include "RenderGraph/GpuTimingSource.h"
+#include "RenderGraph/Mode.h"
 #include "ShaderTools/BSShaderHooks.h"
 #include "ShaderTools/LegacyGraphicsCompatibility.h"
+#include "Simulation/Lane/Lane.h"
+#include "StallProbe.h"
+#include "Testing/Testing.h"
 #include "Utils/ExternalEmittance.h"
+#include "Utils/GameThread.h"
+#include "Utils/NativeHooks.h"
+#include "Utils/Runtime.h"
+#include "Utils/Switches.h"
+#include "Utils/SystemInfo.h"
 #include "Utils/VersionedRelocation.h"
+#include <intrin.h>
 
+#include "Aftermath.h"
+#include "D3DX9MathUpgrade.h"
+#include "Diagnostics/Sections/Recovery.h"
 #include "EngineFix.h"
 #include "Feature.h"
 #include "Globals.h"
+#include "Input/CursorGate.h"
 #include "Menu.h"
-#include "Menu/BackgroundBlur.h"
+#include "Menu/HardwareCursor.h"
+#include "RenderGraph/Native/FreeSlice.h"
+#include "RenderGraph/Native/Native.h"
+#include "RenderGraph/Native/PluginPresents.h"
+#include "RenderGraph/Native/RenderThread.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
@@ -18,36 +58,47 @@
 #include "VanillaBinding.h"
 
 #include "CSEditor/SceneManager/WeatherTransition.h"
+#include "EnginePorts/Bink/Bink.h"
+#include "EnginePorts/Buffers/EngineBuffers.h"
+#include "EnginePorts/LoadingScreen/LoadingScreen.h"
+#include "EnginePorts/Scaleform/Scaleform.h"
+#include "EnginePorts/TonemapAnchor.h"
+#include "Features/DrawcallLimitFix.h"
 #include "Features/Effects11.h"
-#include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedHorizon.h"
 #include "Features/GrassLighting.h"
-#include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
-#include "Features/HiZOcclusion.h"
 #include "Features/InteriorSun.h"
-#include "Features/LightLimitFix.h"
-#include "Features/NeuralRendering.h"
-#include "Features/NightEye.h"
-#include "Features/ParticleSim.h"
+#include "Features/PerformanceOverlay.h"
 #include "Features/PostProcessing.h"
+#include "Features/ProceduralAurora.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/RealRain.h"
 #include "Features/RemoteControl/FrameRecorder.h"
-#include "Features/RemoteControl/NvPerf.h"
+#include "Features/RemoteControl/GpuCounters.h"
 #include "Features/RenderDoc.h"
-#include "Features/ReverseZ.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
-#include "Features/Skylighting.h"
-#include "Features/TreeInstancing.h"
 #include "Features/Upscaling.h"
+#include "Features/Upscaling/FramePresenter.h"
+#include "Features/Upscaling/Streamline.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/WindFeature.h"
-#include "Wind.h"
+#include "RenderGraph/FrameAnchors.h"
+#include "RenderGraph/RenderGraphRuntime.h"
+#include "Snapshot/Publication.h"
+#include "TextureStreaming/Census.h"
+#include "TextureStreaming/Streamer.h"
+#include "Utils/FrameTiming.h"
+#include "Utils/ImportCallSites.h"
+#include "Vram/BlockTrim.h"
+#include "Vram/Debug.h"
+#include "Vram/VramLedger.h"
 
+#include <intrin.h>
 #include <unordered_map>
+#include <xmmintrin.h>
 
 namespace
 {
@@ -55,6 +106,16 @@ namespace
 
 	std::unordered_map<void*, std::shared_ptr<const ShaderBytecode>> ShaderBytecodeMap;
 	std::mutex ShaderBytecodeMutex;
+	[[maybe_unused]] const bool g_shaderBytecodeHolders = Snapshot::Holders::Register({ .name = "Hooks.ShaderBytecode", .bound = Snapshot::Holders::Bound::Process,
+		.side = Snapshot::Holders::Side::Any,
+		.count = [] {
+			std::scoped_lock lock(ShaderBytecodeMutex);
+			Snapshot::Holders::Count count{ .items = ShaderBytecodeMap.size() };
+			for (const auto& [shader, bytecode] : ShaderBytecodeMap)
+				count.bytes += bytecode ? bytecode->size() : 0;
+			return count;
+		},
+		.limit = "unbounded, on the D3D11 path only: one per engine shader ever created, keyed by its raw pointer", .holds = "a copy of an engine shader's bytecode" });
 	std::mutex ShaderDumpMutex;
 
 	void NormalizeLegacyUtilityDescriptors(const RE::BSShader& a_shader, uint& a_vertexDescriptor, uint& a_pixelDescriptor)
@@ -123,14 +184,40 @@ struct BSShader_LoadShaders
 {
 	static void thunk(RE::BSShader* shader, std::uintptr_t stream)
 	{
+		NativeHooks::Fired<BSShader_LoadShaders>();
 		func(shader, stream);
 
 		auto state = globals::state;
 		auto shaderCache = globals::shaderCache;
+		// The engine draw families' ORG stages for every descriptor the engine loaded, in CS's lookup form, whatever CS's own precompile
+		// below does (with background compilation it compiles nothing here): the sky, water, screen blood and shadow mask programs exist
+		// before their first draw (DrawcallLimitFix::PrecompileFamilyStages).
+		// DCLF's Lighting and Utility stages too, when CS's own precompile below makes no compile task to hand them over.
+		const bool csPrecompiles = shaderCache->IsDiskCache() && !shaderCache->backgroundCompilation;
+		for (const auto& entry : shader->vertexShaders) {
+			auto vertexDescriptor = entry->id;
+			auto pixelDescriptor = entry->id;
+			NormalizeLegacyUtilityDescriptors(*shader, vertexDescriptor, pixelDescriptor);
+			state->ModifyShaderLookup(*shader, vertexDescriptor, pixelDescriptor);
+			DrawcallLimitFix::PrecompileFamilyStages(*shader, false, vertexDescriptor);
+			if (!csPrecompiles)
+				DrawcallLimitFix::QueueProgramStages(*shader, false, vertexDescriptor);
+		}
+		for (const auto& entry : shader->pixelShaders) {
+			for (const bool deferred : { false, true }) {
+				auto vertexDescriptor = entry->id;
+				auto pixelDescriptor = entry->id;
+				NormalizeLegacyUtilityDescriptors(*shader, vertexDescriptor, pixelDescriptor);
+				state->ModifyShaderLookup(*shader, vertexDescriptor, pixelDescriptor, deferred);
+				DrawcallLimitFix::PrecompileFamilyStages(*shader, true, pixelDescriptor);
+				if (!csPrecompiles)
+					DrawcallLimitFix::QueueProgramStages(*shader, true, pixelDescriptor);
+			}
+		}
+		// The shadow, occlusion and refraction techniques DCLF composes, which the engine never loads (ShaderPrograms::PrecompileDerivedStages).
+		if (shader->shaderType.get() == RE::BSShader::Type::Utility)
+			DrawcallLimitFix::PrecompileDerivedStages(*shader);
 		if ((shaderCache->IsDiskCache() && !shaderCache->backgroundCompilation) || shaderCache->IsDump()) {
-			shaderCache->SetPrecompiling(true);
-			const SKSE::stl::scope_exit endPrecompile([shaderCache]() noexcept { shaderCache->SetPrecompiling(false); });
-
 			if (shaderCache->IsDiskCache() && !shaderCache->backgroundCompilation) {
 				Feature::ForEachLoadedFeature("GenerateShaderPermutations", [shader](Feature* feature) {
 					feature->GenerateShaderPermutations(shader);
@@ -140,7 +227,7 @@ struct BSShader_LoadShaders
 
 			for (const auto& entry : shader->vertexShaders) {
 				if (entry->shader && shaderCache->IsDump()) {
-					if (const auto bytecode = GetShaderBytecode(entry->shader)) {
+					if (const auto bytecode = GetShaderBytecode(RenderGraph::Engine::Tripwire::Unwrap(reinterpret_cast<IUnknown*>(entry->shader)))) {
 						DumpShader(shader, entry, std::span(*bytecode));
 					} else {
 						logger::warn("No captured bytecode for vertex shader {} descriptor {:X}", shader->fxpFilename ? shader->fxpFilename : "Unknown", entry->id);
@@ -154,7 +241,7 @@ struct BSShader_LoadShaders
 			}
 			for (const auto& entry : shader->pixelShaders) {
 				if (entry->shader && shaderCache->IsDump()) {
-					if (const auto bytecode = GetShaderBytecode(entry->shader)) {
+					if (const auto bytecode = GetShaderBytecode(RenderGraph::Engine::Tripwire::Unwrap(reinterpret_cast<IUnknown*>(entry->shader)))) {
 						DumpShader(shader, entry, std::span(*bytecode));
 					} else {
 						logger::warn("No captured bytecode for pixel shader {} descriptor {:X}", shader->fxpFilename ? shader->fxpFilename : "Unknown", entry->id);
@@ -198,8 +285,8 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 		constexpr auto landscapeSeams = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
 		if (pixelDescriptor & pbrMato) {
 			vertexDescriptor &= ~static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred);
-			// Cached hybrid shaders can outlive the replacement toggle. Vanilla needs the base descriptor.
-			if (!shaderCache->IsEnabled() || !state->ShaderEnabled(type))
+			// Cached hybrid shaders can outlive the shader class switch. Vanilla needs the base descriptor.
+			if (!state->ShaderEnabled(type))
 				pixelDescriptor &= ~pbrMato;
 		}
 
@@ -219,7 +306,6 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	state->updateShader = true;
 	state->currentShader = shader;
-	globals::features::reverseZ.SetSkinnedGeometry(false);
 
 	state->currentVertexDescriptor = vertexDescriptor;
 	state->currentPixelDescriptor = pixelDescriptor;
@@ -233,30 +319,14 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 	NormalizeLegacyUtilityDescriptors(*shader, state->modifiedVertexDescriptor, state->modifiedPixelDescriptor);
 	state->ModifyShaderLookup(*shader, state->modifiedVertexDescriptor, state->modifiedPixelDescriptor);
 
-	constexpr auto reflectionsFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Reflections);
-	constexpr auto deferredFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred);
-	if (shader->shaderType.get() == RE::BSShader::Type::Lighting && !skipPixelShader &&
-		(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) != 0 &&
-		(state->modifiedPixelDescriptor & deferredFlag) == 0 &&
-		shaderCache->IsEnabled() && state->ShaderEnabled(RE::BSShader::Type::Lighting) &&
-		shaderCache->FindPixelShader(*shader, state->modifiedPixelDescriptor | reflectionsFlag) != nullptr) {
-		state->modifiedPixelDescriptor |= reflectionsFlag;
-	}
-
 	// Only check against non-shader bits
 	state->permutationData.PixelShaderDescriptor = Util::ShaderDescriptor::UploadedPixelDescriptor(state->permutationData.PixelShaderDescriptor, state->modifiedPixelDescriptor, State::GetRuntimePixelBits(*shader));
 
 	state->customVertexShader = nullptr;
 	state->customPixelShader = nullptr;
-	const bool pinnedToFarPlane = type == RE::BSShader::Type::Sky ||
-	                              (type == RE::BSShader::Type::Effect && (vertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject)) != 0);
-	if (pinnedToFarPlane && globals::features::reverseZ.IsActive() &&
-		(!state->ShaderEnabled(type) || !shaderCache->GetVertexShader(*shader, state->modifiedVertexDescriptor)))
-		return false;
-
 	bool shaderFound = func(shader, vertexDescriptor, pixelDescriptor, skipPixelShader);
 
-	if (!shaderFound && shaderCache->IsEnabled() && type > 0 && type < RE::BSShader::Type::Total &&
+	if (!shaderFound && type > 0 && type < RE::BSShader::Type::Total &&
 		state->enabledClasses[type - 1] && type != RE::BSShader::Type::Effect) {
 		RE::BSGraphics::VertexShader* vertexShader = shaderCache->GetVertexShader(*shader, state->modifiedVertexDescriptor);
 		RE::BSGraphics::PixelShader* pixelShader = shaderCache->GetPixelShader(*shader, state->modifiedPixelDescriptor);
@@ -264,17 +334,18 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 			shaderFound = false;
 		} else {
 			state->settingCustomShader = true;
-			globals::d3d::context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader), NULL, NULL);
+			// Through the engine's context, which keeps the bind in graph mode.
+			RenderGraph::Engine::Flush::BindVertexShader(reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader));
 			state->customVertexShader = vertexShader;
 			*globals::game::currentVertexShader = vertexShader;
-			globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_VERTEX_DESC);
+			CS_ENGINE_READ(Shaders, CapturePoint, globals::game::stateUpdateFlags)->set(RE::BSGraphics::DIRTY_VERTEX_DESC);
 			if (skipPixelShader) {
 				pixelShader = nullptr;
 			}
 			*globals::game::currentPixelShader = pixelShader;
 			state->customPixelShader = pixelShader;
 			if (pixelShader)
-				globals::d3d::context->PSSetShader(reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader), NULL, NULL);
+				RenderGraph::Engine::Flush::BindPixelShader(reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader));
 			state->settingCustomShader = false;
 			shaderFound = true;
 		}
@@ -282,11 +353,6 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	state->lastModifiedVertexDescriptor = state->modifiedVertexDescriptor;
 	state->lastModifiedPixelDescriptor = state->modifiedPixelDescriptor;
-
-	if (type == RE::BSShader::Type::Grass)
-		VanillaBinding::BindGrassResources();
-
-	state->BeginLightingVariants(shader, skipPixelShader, shaderFound);
 
 	return shaderFound;
 }
@@ -297,12 +363,8 @@ namespace LightingExtensions
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
-			globals::state->UpdateLightingShaderPermutation(shader, pass);
+			globals::state->UpdateLightingShaderPermutation(pass);
 			func(shader, pass, renderFlags);
-			globals::state->UpdateLightingVariant(pass);
-			globals::features::reverseZ.SetSkinnedGeometry(pass->geometry && pass->geometry->GetGeometryRuntimeData().skinInstance != nullptr);
-			if (globals::features::nightEye.loaded)
-				globals::features::nightEye.SetupGeometry(pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -315,22 +377,9 @@ namespace EffectExtensions
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
 			func(shader, pass, renderFlags);
-			if (globals::state->currentVertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject))
-				globals::features::reverseZ.ClearSkyDepthBias();
-			globals::features::reverseZ.SetSkinnedGeometry(pass->geometry && pass->geometry->GetGeometryRuntimeData().skinInstance != nullptr);
 			ExternalEmittance::UpdatePermutation(pass);
+			globals::state->UpdateEffectShaderPermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
-			constexpr auto placedEffect = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedEffect);
-			constexpr auto placedFire = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedFire);
-			globals::state->permutationData.ExtraShaderDescriptor &= ~(placedEffect | placedFire);
-			const auto* reference = pass->geometry->GetUserData();
-			const auto* base = reference ? reference->GetBaseObject() : nullptr;
-			if (base && (base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Static)))
-				globals::state->permutationData.ExtraShaderDescriptor |= placedEffect;
-			if (base && globals::features::particleSim.IsGradedFire(base->GetFormID()))
-				globals::state->permutationData.ExtraShaderDescriptor |= placedFire;
-			if (globals::features::nightEye.loaded)
-				globals::features::nightEye.SetupGeometry(pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -345,7 +394,6 @@ namespace SkyExtensions
 			globals::state->UpdateSkyShaderPermutation(pass);
 			VanillaBinding::BindSkyResources(pass);
 			func(shader, pass, renderFlags);
-			globals::features::reverseZ.ClearSkyDepthBias();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -357,6 +405,7 @@ namespace GrassExtensions
 	{
 		static RE::BSLightingShaderProperty* thunk(RE::BSLightingShaderProperty* property)
 		{
+			NativeHooks::Fired<BSGrassShaderProperty_ctor>();
 			const uint64_t stackPointer = reinterpret_cast<uint64_t>(_AddressOfReturnAddress());
 			const uint64_t lightingPropertyAddress = stackPointer + (REL::Module::IsAE() ? 0x68 : 0x70);
 			auto* lightingProperty = *reinterpret_cast<RE::BSLightingShaderProperty**>(lightingPropertyAddress);
@@ -377,10 +426,6 @@ namespace GrassExtensions
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
-			// Grass Optimizations' setup replaces this for its buckets, and covered shapes draw nothing.
-			if (globals::features::grassOptimizations.SetupGrassPass(shader, pass) != GrassOptimizations::GrassPassSetup::kNative)
-				return;
-
 			func(shader, pass, renderFlags);
 			LegacyGraphicsCompatibility::BindLegacyGrassPerGeometryToPixelShader();
 
@@ -404,8 +449,6 @@ namespace GrassExtensions
 			// TruePBR marks converted grass properties with kMenuScreen.
 			state->SetGrassFlags(shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting),
 				shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen));
-			// native groups carry no scaled bound
-			state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowInactive);
 
 			const auto& bound = pass->geometry->GetModelData().modelBound;
 			state->permutationData.GrassCanopyHeight = GrassLighting::GetCanopyHeight(bound.center.z, bound.radius);
@@ -420,13 +463,14 @@ namespace WaterBlendHistory
 	{
 		static void thunk(void* imageSpaceShader, RE::BSTriShape* shape, RE::ImageSpaceEffectParam* param)
 		{
-			auto& renderTargets = globals::game::shadowState->GetRuntimeData().renderTargets;
+			auto& renderTargets = CS_ENGINE_READ(ShadowState, CapturePoint, globals::game::shadowState)->GetRuntimeData().renderTargets;
 
 			// Clear stale coverage left by discarded non-water pixels
 			const float clearColor[4] = { 0.f, 0.f, 0.f, 0.f };
 			const auto target = renderTargets[1];
+			// Engine target fields can be tripwire handles: DXVK's context takes the wrapped view.
 			globals::d3d::context->ClearRenderTargetView(
-				REX::W32::AsReal(globals::game::renderer->GetRuntimeData().renderTargets[target].RTV),
+				RenderGraph::Engine::Tripwire::Unwrap(CS_ENGINE_READ(Renderer, CapturePoint, globals::game::renderer)->GetRuntimeData().renderTargets[target].RTV),
 				clearColor);
 
 			func(imageSpaceShader, shape, param);
@@ -453,10 +497,11 @@ namespace WeatherExtensions
 	{
 		static void thunk(RE::NiPointer<RE::BSGeometry>* geometry, RE::BGSShaderParticleGeometryData* data, float* cubeSize, float* density)
 		{
+			NativeHooks::Fired<Precipitation_Restore>();
 			const auto previous = *geometry;
 			func(geometry, data, cubeSize, density);
 			if (previous != *geometry) {
-				auto* sky = RE::Sky::GetSingleton();
+				auto* sky = CS_ENGINE_READ(Sky, CapturePoint, RE::Sky::GetSingleton());
 				DetachRetiredPrecipitation(previous, sky ? sky->precip : nullptr);
 			}
 		}
@@ -467,6 +512,7 @@ namespace WeatherExtensions
 	{
 		static void thunk(RE::Sky* sky, float a_delta)
 		{
+			NativeHooks::Fired<Sky_UpdateColors>();
 			func(sky, a_delta);
 			globals::features::volumetricLighting.BeginSkyUpdate();
 			// Moonlight colours feed Effects11's grading; the dim must follow it, as its colour filter lifts zero
@@ -476,12 +522,14 @@ namespace WeatherExtensions
 				globals::features::effects11.OnSkyUpdateColors(sky);
 			const RE::NiColor undimmedSunlight = sky->skyColor[RE::TESWeather::ColorTypes::kSunlight];
 			globals::features::skySync.OnSkyUpdateColors(sky);
-			globals::features::proceduralNightSky.ApplyAuroraSunlight(sky, undimmedSunlight);
+			if (globals::features::proceduralNightSky.loaded)
+				globals::features::proceduralNightSky.ApplyAuroraSunlight(sky, undimmedSunlight);
 			if (globals::features::effects11.loaded)
 				globals::features::effects11.FinishSkyUpdateColors(sky);
 			if (globals::features::volumetricLighting.loaded)
 				globals::features::volumetricLighting.ApplyGodRaySettings();
 			globals::features::interiorSun.OnSkyUpdateColors();
+			globals::features::proceduralAurora.OnSkyUpdate(sky);
 			globals::features::volumetricLighting.FinishSkyUpdate(sky);
 			if (globals::features::extendedHorizon.loaded)
 				globals::features::extendedHorizon.OnSkyUpdate();
@@ -493,6 +541,7 @@ namespace WeatherExtensions
 	{
 		static void thunk(RE::Sky* sky)
 		{
+			NativeHooks::Fired<Sky_UpdateWeather>();
 			WeatherTransition::BeforeUpdate(sky);
 			func(sky);
 			WeatherTransition::AfterUpdate(sky);
@@ -504,14 +553,16 @@ namespace WeatherExtensions
 	{
 		static void thunk(Effects11::DirectionalAmbientColors& DirectionalAmbientColors, RE::NiColor* AmbientSpecularTint, float AmbientSpecularFresnel)
 		{
+			NativeHooks::Fired<Sky_SetDirectionalAmbientColors>();
 			if (globals::features::effects11.loaded) {
+				const Effects11::GameSideFactors factors;
 				globals::features::effects11.CheckCommonData();
 				if (globals::features::effects11.enableEffect) {
 					// The engine passes Sky's own cube by reference, so overriding in place would
 					// compound on every call Sky has not recomputed colors for.
 					Effects11::DirectionalAmbientColors overridden = DirectionalAmbientColors;
 					globals::features::effects11.OverrideAmbientLighting(overridden);
-					if (auto* sky = globals::game::sky; sky && &DirectionalAmbientColors.directionalAmbientColors[0][0] == &sky->directionalAmbientColors[0][0])
+					if (auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky); sky && &DirectionalAmbientColors.directionalAmbientColors[0][0] == &sky->directionalAmbientColors[0][0])
 						globals::features::effects11.BlendGradedAmbient(sky, overridden);
 					func(overridden, AmbientSpecularTint, AmbientSpecularFresnel);
 					return;
@@ -530,47 +581,7 @@ namespace PostProcessingExtensions
 	{
 		static void thunk(RE::ImageSpaceManager* a1, RE::ImageSpaceEffect* a2, uint32_t a3, uint32_t a4, RE::ImageSpaceShaderParam* a5)
 		{
-			auto* state = globals::state;
-			const auto input = static_cast<RE::RENDER_TARGET>(a3);
-			const auto output = static_cast<RE::RENDER_TARGET>(a4);
-
-			const bool renderToUI = state->permutationData.RenderToUI;
-
-			// Effects11 replaces the pass outright; when it does, the vanilla call is skipped
-			// and HandlePostProcessing fixes up the render-target state the pass would have set.
-			// Night Eye grades later, before the interface (NightEye::DrawBeforeInterface).
-			if (!renderToUI)
-				globals::features::exponentialHeightFog.GradeMapWeather(input);
-			if (state->HandlePostProcessing(input, output)) {
-				auto& neuralRendering = globals::features::neuralRendering;
-				if (neuralRendering.loaded) {
-					// The vanilla pass did not run, so there is no ISHDR exposure/grading to replicate.
-					neuralRendering.CaptureDisplayTransform(nullptr);
-					// Effects11 already wrote its finished, tonemapped frame into `output`.
-					neuralRendering.ApplyFinishedImage(output);
-				}
-				return;
-			}
-
-			auto& postProcessing = globals::features::postProcessing;
-			const bool previousFallback = state->IsPostProcessingFallback();
-			const auto fallback = postProcessing.loaded ? postProcessing.PreProcess(input) : std::nullopt;
-			state->SetPostProcessingFallback(fallback.has_value());
-			// On failure the scene is still in its original target. Refraction may
-			// have routed it through kMAIN_COPY independently of the hook input.
-			const auto source = fallback && *fallback != output ? static_cast<uint32_t>(*fallback) : a3;
-			func(a1, a2, source, a4, a5);
-			if (renderToUI)
-				state->SetPostProcessingFallback(previousFallback);
-
-			// Capture vanilla grading for next frame's Neural Rendering proxy.
-			auto& neuralRendering = globals::features::neuralRendering;
-			if (neuralRendering.loaded)
-				neuralRendering.CaptureDisplayTransform(a5);
-
-			// Neural Rendering consumes the finished output after either vanilla or Post Processing tone mapping.
-			if (neuralRendering.loaded)
-				neuralRendering.ApplyFinishedImage(output);
+			RenderGraph::Engine::TonemapCallSite(a3, a4, [&](uint32_t a_source) { func(a1, a2, a_source, a4, a5); });
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -586,13 +597,8 @@ namespace PostProcessingExtensions
 			// Both are put back after the draw.
 			RE::BSParticleShaderCubeEmitter* cube = nullptr;
 			RE::NiPoint3 savedComposite{}, savedFrameVelocity{};
-			const float gustSetting = globals::features::wind.GetPrecipitationGust();
-			const bool shifts = globals::features::wind.ShiftsActive();
-			const bool active = gustSetting > 0.0f || shifts;
-			// Once an offset has built up it stays applied when both settings are turned off (only its growth stops), so the
-			// snow and rain pattern does not jump. Before any offset exists, nothing runs while both are off.
-			static bool hasOffset = false;
-			if ((active || hasOffset) && !REL::Module::IsVR() && Pass && Pass->shaderProperty) {
+			auto& wind = globals::features::wind;
+			if (wind.DriftsPrecipitation() && Pass && Pass->shaderProperty) {
 				if (const auto* property = netimmerse_cast<RE::BSParticleShaderProperty*>(Pass->shaderProperty)) {
 					auto* candidate = property->particleEmitter;
 					// Only the engine's snow and rain emitter classes (both derive from BSParticleShaderCubeEmitter, whose layout the
@@ -603,144 +609,302 @@ namespace PostProcessingExtensions
 					if (candidate && ((vtable == snowVtable && candidate->emitterType == RE::BSParticleShaderEmitter::EMITTER_TYPE::kSnow) ||
 										 (vtable == rainVtable && candidate->emitterType == RE::BSParticleShaderEmitter::EMITTER_TYPE::kRain))) {
 						cube = static_cast<RE::BSParticleShaderCubeEmitter*>(candidate);
-						constexpr double kPrecipGustSpeed = 1500.0;  // world units per second at a full gust and setting 1
-						// One step per frame and emitter type, in game time (0 while paused).
-						static std::uint32_t lastFrame[2] = { UINT32_MAX, UINT32_MAX };
-						static double step[2][2]{};   // this frame's added displacement per type, x and y
-						static double extra[2][2]{};  // integrated added displacement per type, x and y
-						const auto frame = globals::state->frameCount;
-						const int type = candidate->emitterType == RE::BSParticleShaderEmitter::EMITTER_TYPE::kRain ? 1 : 0;
-						const double cubeSize = std::max(static_cast<double>(cube->cubeSize), 1.0);
-						if (frame != lastFrame[type]) {
-							lastFrame[type] = frame;
-							// CS's pause-aware clock, so snow and rain stop in menus, the console and the map like the engine's own.
-							static double lastTime[2] = { -1.0, -1.0 };
-							const double now = globals::state ? static_cast<double>(globals::state->timer) : 0.0;
-							const double dt = lastTime[type] < 0.0 ? 0.0 : std::clamp(now - lastTime[type], 0.0, 0.1);
-							lastTime[type] = now;
-							const auto& wind = Wind::Get();
-							// Shift: the engine's own horizontal wind for this emitter, turned by the shift angle and scaled by the
-							// shift speed, minus the engine's wind. With no shift this is zero.
-							double vx = 0.0, vy = 0.0;
-							if (shifts) {
-								const double wx = cube->windVelocity.x, wy = cube->windVelocity.y;
-								const double c = std::cos(wind.rawAngleOffset), sn = std::sin(wind.rawAngleOffset);
-								const double scale = wind.rawSpeedScale;
-								vx = (wx * c - wy * sn) * scale - wx;
-								vy = (wx * sn + wy * c) * scale - wy;
-							}
-							// Gated by the weather's wind speed, so still snow and windless drizzle stay calm: snow fades in from
-							// 0.3 to 0.6 (the shifts' snow gate), rain from a lower 0.1 to 0.3 (rain is pushed in moderate wind too).
-							const double lo = type == 1 ? 0.1 : 0.3, hi = type == 1 ? 0.3 : 0.6;
-							const double t = std::clamp((wind.baseSpeed - lo) / (hi - lo), 0.0, 1.0);
-							const double gate = t * t * (3.0 - 2.0 * t);
-							const double push = gustSetting * gate * std::clamp(Wind::GetCameraGust(), 0.0f, 1.0f) * kPrecipGustSpeed;
-							vx += wind.rawDirection.x * push;
-							vy += wind.rawDirection.y * push;
-							if (!std::isfinite(vx) || !std::isfinite(vy) || !active)
-								vx = vy = 0.0;  // with both settings off, keep the built-up offset but add nothing to it
-							else
-								hasOffset = true;
-							step[type][0] = vx * dt;
-							step[type][1] = vy * dt;
-							// Kept unwrapped: two emitters of a type (outgoing and incoming weather) can share it with different cube
-							// sizes, and wrapped() below wraps per draw with that draw's own cube size.
-							extra[type][0] += step[type][0];
-							extra[type][1] += step[type][1];
-						}
-						// The shader wraps each axis with a signed fmod over the cube size, so the added offset must keep the
-						// sign of the engine's offset on that axis; shifting by whole cubes is invisible.
-						const auto wrapped = [cubeSize](double a_extra, float a_engine) {
-							double e = std::fmod(a_extra, cubeSize);
-							if (e < 0.0)
-								e += cubeSize;
-							return static_cast<float>(a_engine < 0.0f ? e - cubeSize : e);
-						};
 						savedComposite = cube->compositeOffsetVector;
 						savedFrameVelocity = cube->frameVelocityVector;
-						cube->compositeOffsetVector.x += wrapped(extra[type][0], savedComposite.x);
-						cube->compositeOffsetVector.y += wrapped(extra[type][1], savedComposite.y);
-						cube->frameVelocityVector.x += static_cast<float>(step[type][0]);
-						cube->frameVelocityVector.y += static_cast<float>(step[type][1]);
+						wind.DriftPrecipitation(candidate->emitterType == RE::BSParticleShaderEmitter::EMITTER_TYPE::kRain, cube->windVelocity, cube->cubeSize,
+							cube->compositeOffsetVector, cube->frameVelocityVector);
 					}
 				}
 			}
-			// Real Rain's drops fall by themselves, so its rain leaves out the engine's own fall.
-			auto& realRain = globals::features::realRain;
-			auto* fallingRain = realRain.loaded && realRain.IsRefractiveRainPass() ? RealRain::GetRainEmitter(Pass) : nullptr;
-			const float savedCompositeZ = fallingRain ? fallingRain->compositeOffsetVector.z : 0.0f;
-			if (fallingRain)
-				fallingRain->compositeOffsetVector.z -= fallingRain->offsetVector.z;
 			func(This, Pass, RenderFlags);
-			if (fallingRain)
-				fallingRain->compositeOffsetVector.z = savedCompositeZ;
 			if (cube) {
 				cube->compositeOffsetVector = savedComposite;
 				cube->frameVelocityVector = savedFrameVelocity;
 			}
-			if (realRain.loaded)
-				realRain.ModifyParticle(Pass);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct BSParticleShader_RestoreGeometry
-	{
-		static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-		{
-			// Before the engine restores its state, while the rain draw's targets and occlusion map are still bound
-			if (globals::features::realRain.loaded) {
-				globals::features::realRain.DrawDropCopies();
-				globals::features::realRain.DrawRainLayers();
-				globals::features::realRain.RestoreParticleResources();
-			}
-			func(This, Pass, RenderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 }
 
-// DXGI rejects ResizeBuffers while any view of the back buffer is alive, leaving the old buffers in place.
-struct IDXGISwapChain_ResizeBuffers
-{
-	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags)
-	{
-		BackgroundBlur::ReleaseSourceCache();
-
-		const HRESULT hr = func(This, BufferCount, Width, Height, NewFormat, SwapChainFlags);
-		if (FAILED(hr)) {
-			logger::warn("IDXGISwapChain::ResizeBuffers({}x{}) failed (HRESULT: 0x{:08X})", Width, Height, static_cast<uint32_t>(hr));
-		} else {
-			DXGI_SWAP_CHAIN_DESC desc{};
-			This->GetDesc(&desc);
-			logger::info("Swap chain resized to {}x{}", desc.BufferDesc.Width, desc.BufferDesc.Height);
-		}
-
-		return hr;
-	}
-	static inline REL::Relocation<decltype(thunk)> func;
-};
-
 struct IDXGISwapChain_Present
 {
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 	{
-		// Nsight Perf passes span one frame's rendering: ended before the overlay and Present, begun after.
-		NvPerf::OnPresentBegin();
+		namespace PluginPresents = RenderGraph::Engine::Native::PluginPresents;
+		// The game thread's call of other plugins' hooks: it ends no frame and shows none.
+		if (PluginPresents::Running())
+			return PluginPresents::Continue(This, SyncInterval, Flags);
+		if (RenderGraph::Engine::Native::RenderThread::IsForeignPresent()) {
+			RenderGraph::Engine::Native::RenderThread::ServeForeignPresent();
+			return S_OK;
+		}
+		// A Present on the main thread is in Main::Update's render half, with the frame's jobs beside it: game writes post.
+		const GameThread::BesideJobsScope besideJobs;
+		PluginPresents::NoteEntry(SyncInterval, Flags, _ReturnAddress());
+		const HRESULT retval = RenderFrameEnd(This, SyncInterval, Flags);
+		PluginPresents::NoteResult(retval);
+		RenderGraph::Engine::Native::RenderThread::NotePresented();
+		// The game side of the Present point: the test runner's milestones and steps read and queue game work. A routed update runs it at
+		// its publish, so a routed render's Present has none.
+		if (!RenderGraph::Engine::Native::RenderThread::InRoutedRender())
+			Testing::OnGamePresent();
+		return retval;
+	}
 
-		HRESULT retval = globals::features::hdrDisplay.HandleSwapChainPresent(
+	/**
+	* @brief The render side's frame end: the UI stage, DCLF's frame end, the present, the seal, pacing, metrics, the features' Reset,
+	* the test runner's shots and exit. It reads only the adopted snapshot, CS's frame and render-owned state (the live-read
+	* detector's Half::FrameEnd scope), so the render thread can call it. Today on the thread that presents.
+	*/
+	static HRESULT RenderFrameEnd(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
+	{
+		// The engine lock's 1/61 s, held here from one Present to the next while bLockFramerate is CS's to hold (no Reflex), so the
+		// work below counts toward the interval. The engine's own wait ended where this one sits.
+		if (const auto waited = ExternalLimits::WaitAtPresent(); waited.count() > 0)
+			FrameTiming::AddWaitMs(std::chrono::duration<double, std::milli>(waited).count());
+		RenderGraph::Engine::Native::RenderThread::NotePresentEntered();
+		// Nsight Perf passes span one frame's rendering: ended before the overlay and Present, begun after.
+		GpuCounters::OnPresentBegin();
+		// A feature or the engine writing a target field is fatal in graph modes.
+		RenderGraph::Engine::Targets::CheckFields("at the present");
+
+		ZoneScopedN("CS.Present");
+		const Snapshot::EngineReads::RenderHalfScope half(Snapshot::EngineReads::Half::FrameEnd);
+		{
+			// Instrumentation: the render thread's CPU time over the last Present-to-Present period (its thread cycles at the TSC's
+			// rate against the wall clock), plotted for Tracy. Less than the period means the thread slept or waited in it.
+			static ULONG64 lastCycles = 0;
+			static std::uint64_t lastTsc = 0;
+			static LARGE_INTEGER lastQpc{};
+			ULONG64 cycles = 0;
+			QueryThreadCycleTime(GetCurrentThread(), &cycles);
+			const std::uint64_t tsc = __rdtsc();
+			LARGE_INTEGER qpc, freq;
+			QueryPerformanceCounter(&qpc);
+			QueryPerformanceFrequency(&freq);
+			if (lastTsc && tsc > lastTsc) {
+				[[maybe_unused]] const double wallMs = static_cast<double>(qpc.QuadPart - lastQpc.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+				TracyPlot("CS.RenderThread.CpuMs", wallMs * static_cast<double>(cycles - lastCycles) / static_cast<double>(tsc - lastTsc));
+			}
+			lastCycles = cycles;
+			lastTsc = tsc;
+			lastQpc = qpc;
+		}
+		{
+			ZoneScopedN("CS.Present.Begin");
+			GpuTimingSource::OnPresent();
+			HangWatchdog::OnPresent();
+			GpuEventTimers::OnPresent();
+		}
+
+		// DLSS-G on Vulkan requires SyncInterval 0.
+		{
+			auto& up = globals::features::upscaling;
+			if (up.loaded) {
+				const bool dlssgActive = up.IsFrameGenerationActive() &&
+				                         up.GetFrameGenMethod() == Upscaling::FrameGenMethod::kDLSSG;
+				// Force the unsynced present only when DLSS-G says vsync is unusable (SL-VSYNC-011),
+				// not for every DLSS-G frame.
+				const bool dlssgNoVsync = dlssgActive && !Streamline::GetSingleton()->IsDLSSGVsyncSupported();
+				SyncInterval = dlssgNoVsync ? 0u : (up.settings.vsync ? 1u : 0u);
+				if (dlssgActive) {
+					auto* sl = Streamline::GetSingleton();
+					sl->QueryDLSSGCapabilities();
+				}
+			}
+		}
+
+		auto* streamline = Streamline::GetSingleton();
+		streamline->SetPCLMarker(Streamline::PclMarker::RenderSubmitEnd);
+		streamline->SetPCLMarker(Streamline::PclMarker::TriggerFlash);
+		if (!Streamline::PresentMarkersOnSubmit())
+			streamline->SetPCLMarker(Streamline::PclMarker::PresentStart);
+
+		FrameAnchors::Run(FrameAnchors::Anchor::Present);
+
+		// The frame's end in the stream, once a frame, after the UI stage's commit (in the present below; after the chain when it did not
+		// present): what DCLF puts in DXVK's stream for the frame (its CPU frame signal), before the present sends the stream on (its
+		// features' Reset, EndFrame, runs after the present); then the render graph's service point (RenderGraphRuntime::ServiceFrameEnd).
+		// After the commit, they follow the UI stage's block in stream order, and their D3D11 work (a flush) is outside the stage's window.
+		auto& presenter = FrameGen::ActivePresenter();
+		bool frameEndQueued = false;
+		const auto queueFrameEnd = [&] {
+			if (std::exchange(frameEndQueued, true))
+				return;
+			if (globals::features::drawcallLimitFix.loaded)
+				globals::features::drawcallLimitFix.BeforePresent();
+			RenderGraphRuntime::Get().ServiceFrameEnd();
+		};
+
+		using PresentFn = std::function<HRESULT(IDXGISwapChain*, UINT, UINT)>;
+		// The frame's end, then a_present. HDR Display's deferred composite runs it at its own present, after HDR output.
+		const auto frameEnd = [&](IDXGISwapChain* sc, UINT si, UINT f, const PresentFn& a_present) -> HRESULT {
+			ZoneScopedN("CS.Present.NativeWait");
+			// The UI stage's commit point: just before the present. The capture point comes first in native mode with the UI stage, so
+			// a screenshot is a pass of the stage (its Capture step, after the overlay).
+			if (FrameAnchors::HeldByStage(FrameAnchors::Anchor::Capture))
+				globals::features::screenshotFeature.ProcessCaptureRequest();
+			(void)FrameAnchors::TapPoint(RenderGraph::Frame::SegmentId::Ui);
+			// The UI stage commits before the present (BeforeGpuWork).
+			FrameAnchors::BeforeGpuWork("the present");
+			queueFrameEnd();
+			// The frame's epochs still on the submission thread reach the queue before the present. A loading screen's thread
+			// presenting without owning rendering drains too: it copies what the owner's epochs draw.
+			// Native mode: the render owner's present is an entry on the submission thread's queue,
+			// after the frame's epochs, so it does not drain (Native's QueuePresent). Guest mode: the epochs are in DXVK's stream
+			// already, and DXVK's CS thread waits there for the submission thread, so the render owner does not drain either.
+			const bool holdsPresent = globals::features::drawcallLimitFix.loaded && globals::features::drawcallLimitFix.LoadHoldsPresents() &&
+			                          !globals::features::upscaling.IsFrameGenerationActive();
+			// Native keeps the queued present with frame generation on: the swap chain's layer presents on the submission thread.
+			const bool queuedPresent = !holdsPresent && RenderGraphRuntime::Get().QueuesPresent();
+			if (!queuedPresent)
+				RenderGraphRuntime::Get().DrainSubmissions("the present", true);
+			GpuEventTimers::BeginEvent("mark before native present");
+			GpuEventTimers::EndEvent();
+			// A load without a loading menu (or a re-entry), held until Drawcall Limit Fix draws its objects: the previous frame
+			// stays on screen. The frame's work is sent on as a present would send it. Not with frame generation, which presents
+			// itself.
+			if (holdsPresent) {
+				presenter.HoldPresent();
+				// Other plugins go on drawing into their own textures.
+				RenderGraph::Engine::Tripwire::ForeignDraws::RunHeldPresent();
+				// Driver memory waits for a present to be freed, and frames go on without one.
+				RenderGraph::Engine::Native::FreeSlice::AfterPresent(!RenderGraph::Engine::Native::RenderThread::InRoutedRender());
+				return S_OK;
+			}
+			// kFRAMEBUFFER is a CS slot: guest copies its current version into DXVK's back buffer (lane P), native's present copies it.
+			presenter.CopyFrame(sc);
+			// Other plugins' overlays (ImGui menus drawn on the engine's context). Guest mode composites them over the copied frame.
+			// Native mode composes them into a texture that CS's ImGui frame draws from the next frame on.
+			if (RenderGraph::Mode::Guest())
+				RenderGraph::Engine::Tripwire::ForeignDraws::Composite(sc);
+			else if (RenderGraph::Engine::Native::Active())
+				RenderGraph::Engine::Tripwire::ForeignDraws::ComposeNative();
+			RenderGraph::Engine::Tripwire::ForeignDraws::ServePresentedShot(sc);
+			// Native mode's present is queued: the submission thread stamps it (FrameTiming). Elsewhere the call is the present, and
+			// its time blocked is the wait for the GPU or the display.
+			const bool stampsHere = !RenderGraph::Engine::Native::Active();
+			// The present blocks for the GPU or the display: the engine's jobs waiting for this update's draw run meanwhile.
+			if (stampsHere) {
+				Snapshot::SealBeforePresent();
+				Simulation::Lane::BeforePresent();
+			}
+			GpuFrameTimer::EndFrame();
+			const auto presentCall = std::chrono::steady_clock::now();
+			const auto presented = a_present(sc, si, f);
+			if (stampsHere) {
+				FrameTiming::OnPresented();
+				FrameTiming::AddWaitMs(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentCall).count());
+			}
+			// Native: queued driver frees. A present the render thread did not make (a menu's, a loading screen's) frees some here.
+			RenderGraph::Engine::Native::FreeSlice::AfterPresent(!RenderGraph::Engine::Native::RenderThread::InRoutedRender());
+			GpuEventTimers::BeginEvent("mark after native present");
+			GpuEventTimers::EndEvent();
+			return presented;
+		};
+
+		HRESULT retval;
+		{
+		ZoneScopedN("CS.Present.Chain");
+		retval = globals::features::hdrDisplay.HandleSwapChainPresent(
 			This,
 			SyncInterval,
 			Flags,
 			[&](IDXGISwapChain* swapChain, UINT syncInterval, UINT presentFlags) {
-				return func(swapChain, syncInterval, presentFlags);
-			});
+				return globals::features::upscaling.PresentWithFrameGeneration(
+					swapChain, syncInterval, presentFlags,
+					[&](IDXGISwapChain* sc, UINT si, UINT f) {
+						// HDR Display's deferred composite ends the frame at its own present.
+						if (globals::features::hdrDisplay.IsPresentSuppressed())
+							return func(sc, si, f);
+						return frameEnd(sc, si, f, [](IDXGISwapChain* a_sc, UINT a_si, UINT a_f) { return func(a_sc, a_si, a_f); });
+					});
+			},
+			frameEnd);
+		}
 
-		globals::state->Reset();
+		// A chain that returned without presenting (occluded, a failed frame generation present).
+		queueFrameEnd();
+		GpuFrameTimer::BeginFrame();
+		if (!Streamline::PresentMarkersOnSubmit())
+			streamline->SetPCLMarker(Streamline::PclMarker::PresentEnd);
+
+		const bool presentSucceeded = SUCCEEDED(retval);
+		// A removed device (DXVK's or native D3D11's Present): the test run ends with device-lost.
+		if (retval == DXGI_ERROR_DEVICE_REMOVED || retval == DXGI_ERROR_DEVICE_RESET || retval == DXGI_ERROR_DEVICE_HUNG) {
+			const auto reason = globals::d3d::device ? static_cast<std::uint32_t>(globals::d3d::device->GetDeviceRemovedReason()) : 0u;
+			Testing::ReportDeviceLost(fmt::format("Present returned 0x{:08X}, removed reason 0x{:08X}", static_cast<std::uint32_t>(retval), reason), 0, {}, {});
+		}
+		{
+			ZoneScopedN("CS.Present.SurfaceState");
+			presenter.AfterPresent(presentSucceeded);
+			streamline->CaptureDLSSGPresentState();
+		}
+
+		// What the graph submitted before the present is on its way to the device: the points a mid-frame producer may wait for.
+		if (presentSucceeded)
+			RenderGraphRuntime::Get().SealPresented();
+		// CS_ORG_ENGINE_CONSTANTS=1: every anchor of the frame has run, so the frame's captured constants can retire.
+		RenderGraph::Engine::Constants::EndFrame();
+		// Graph modes: the dynamic ring's full chunks of the ended frame go back, outside every stage's window, and the buffer census logs.
+		RenderGraph::Engine::Buffers::EndFrame();
+
+		// Collect the overlay's frame metrics here rather than from its draw path, so hiding the
+		// overlay does not stop measurement and then feed the whole hidden interval back as a
+		// single frame. Cheap, and self-limiting to once per game frame.
+		{
+			ZoneScopedN("CS.Present.Metrics");
+			globals::features::performanceOverlay.UpdateMetrics();
+		}
+
+		// Ground-truth present rate. The overlay's numbers only exist while it is being drawn, so
+		// when the question is "why does the frame rate never exceed the refresh rate" there was
+		// nothing measured anywhere. This counts real presents through the hook, which is the
+		// rendered rate; multiply by the frame-generation multiplier for the displayed rate.
+		if (presentSucceeded) {
+			using clock = std::chrono::steady_clock;
+			static clock::time_point s_rateStart = clock::now();
+			static uint32_t s_rateFrames = 0u;
+			static std::uint64_t s_rateSnapshot = Snapshot::CurrentId();
+			++s_rateFrames;
+			const auto now = clock::now();
+			const double elapsed = std::chrono::duration<double>(now - s_rateStart).count();
+			if (elapsed >= 5.0) {
+				auto& up = globals::features::upscaling;
+				const uint32_t mult = streamline->GetFrameGenerationMultiplier();
+				const double rendered = double(s_rateFrames) / elapsed;
+				// Game updates: snapshot ids are one per update, so the id's advance counts the dropped ones too.
+				const std::uint64_t snapshot = Snapshot::CurrentId();
+				const double updates = double(snapshot - std::exchange(s_rateSnapshot, snapshot)) / elapsed;
+				// Report the generation multiplier, do not multiply by it. DLSSGState's
+				// numFramesActuallyPresented is a per-query count that alternates 1/2, so folding it
+				// into a "displayed" figure produced readings that looked like frame generation had
+				// stopped when it had not.
+				logger::info("[Perf] rendered {:.1f} fps | game {:.1f} updates/s | lastGenMultiplier={} | fg={} method={} syncInterval={}",
+					rendered, updates, mult,
+					up.IsFrameGenerationActive() ? "on" : "off",
+					up.GetFrameGenMethod() == Upscaling::FrameGenMethod::kDLSSG ? "DLSS-G" : "FSR-FG",
+					SyncInterval);
+				s_rateStart = now;
+				s_rateFrames = 0u;
+			}
+		}
+
+		// After Present (upstream #2354): frameCount and every feature's Reset (DCLF's EndFrame among them) belong to the frame just presented.
+		{
+			ZoneScopedN("CS.Present.Reset");
+			FrameTiming::RegisterThread(FrameTiming::Thread::Render);
+			GpuEventTimers::PassSkipAfterPresent();
+			globals::state->Reset();
+		}
+		// The test runner's render side: the render frame count, the live-image shots, the exit. Not a feature's: it runs with every
+		// feature off.
+		Testing::OnFrameEnd();
+		StallProbe::OnPresent();
 
 		FrameRecorder::OnPresentEnd();
 
-		NvPerf::OnPresentEnd();
+		GpuCounters::OnPresentEnd();
 
 		TracyD3D11Collect(globals::state->tracyCtx);
 
@@ -751,9 +915,110 @@ struct IDXGISwapChain_Present
 
 decltype(&CreateDXGIFactory) ptrCreateDXGIFactory;
 
+/**
+ * @brief Turns exclusive fullscreen off when the engine's adapter has no monitor.
+ *
+ * In fullscreen the engine asks the adapter's first output for its display modes without checking that there is one, and crashes.
+ * Wrappers such as OptiScaler can leave an adapter without outputs, as can laptops whose screen is wired to the other GPU.
+ */
+static void LeaveFullscreenWithoutOutput(IDXGIFactory* a_factory)
+{
+	auto* renderer = CS_ENGINE_READ(Renderer, CapturePoint, RE::BSGraphics::Renderer::GetSingleton());
+	if (!renderer)
+		return;
+	auto& data = renderer->GetRuntimeData();
+	if (!data.fullScreen)
+		return;
+
+	winrt::com_ptr<IDXGIAdapter> adapter;
+	if (FAILED(a_factory->EnumAdapters(data.uiAdapter, adapter.put())) || !adapter)
+		return;
+	winrt::com_ptr<IDXGIOutput> output;
+	const HRESULT hr = adapter->EnumOutputs(0, output.put());
+	if (SUCCEEDED(hr) && output)
+		return;
+
+	DXGI_ADAPTER_DESC desc{};
+	adapter->GetDesc(&desc);
+	logger::warn("[Display] Adapter {} ({}) reports no monitor (0x{:08X}): starting borderless instead of fullscreen, which would crash. "
+				 "A dxgi.dll in the game folder, such as OptiScaler's, can cause this",
+		data.uiAdapter, Util::WStringToString(desc.Description), static_cast<std::uint32_t>(hr));
+	data.fullScreen = false;
+
+	// The engine has already made its window, with a title bar unless bBorderless is set. Remove it and keep the client size.
+	auto& window = data.renderWindows[0];
+	const auto hwnd = reinterpret_cast<HWND>(window.hWnd);
+	const auto style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+	if (!hwnd || (style & WS_CAPTION) != WS_CAPTION)
+		return;
+	RECT frame{};
+	::AdjustWindowRect(&frame, WS_CAPTION, FALSE);
+	window.windowWidth -= frame.right - frame.left;
+	window.windowHeight -= frame.bottom - frame.top;
+	data.borderlessDisplay = true;
+	::SetWindowLongPtrW(hwnd, GWL_STYLE, (style & ~static_cast<LONG_PTR>(WS_CAPTION)) | WS_POPUP);
+	::SetWindowPos(hwnd, nullptr, window.windowX, window.windowY, window.windowWidth, window.windowHeight,
+		SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/** @brief Logs the CPU, and the GPUs in the order the game numbers them, so a log shows which one its adapter setting names. */
+static void LogAdapters(IDXGIFactory* a_factory)
+{
+	logger::info("[Display] CPU: {}", Util::SystemInfo::CpuName());
+	winrt::com_ptr<IDXGIAdapter> adapter;
+	for (UINT i = 0; SUCCEEDED(a_factory->EnumAdapters(i, adapter.put())) && adapter; ++i) {
+		DXGI_ADAPTER_DESC desc{};
+		adapter->GetDesc(&desc);
+		logger::info("[Display] GPU {}: {} ({} MB)", i, Util::WStringToString(desc.Description), desc.DedicatedVideoMemory >> 20);
+		adapter = nullptr;
+	}
+}
+
+/**
+ * @brief CS_TEST_ADAPTER=<part of its name>: the game makes its device on that GPU. A PC with two can then test both: the game
+ * itself takes the first one whatever its INI says.
+ */
+static void TakeTestAdapter(IDXGIFactory* a_factory)
+{
+	const auto wanted = Switches::Value("CS_TEST_ADAPTER");
+	auto* renderer = wanted.empty() ? nullptr : CS_ENGINE_READ(Renderer, CapturePoint, RE::BSGraphics::Renderer::GetSingleton());
+	if (!renderer)
+		return;
+	winrt::com_ptr<IDXGIAdapter> adapter;
+	for (UINT i = 0; SUCCEEDED(a_factory->EnumAdapters(i, adapter.put())) && adapter; ++i) {
+		DXGI_ADAPTER_DESC desc{};
+		adapter->GetDesc(&desc);
+		adapter = nullptr;
+		if (!Util::WStringToString(desc.Description).contains(wanted))
+			continue;
+		renderer->GetRuntimeData().uiAdapter = i;
+		logger::info("[Display] CS_TEST_ADAPTER: the game gets GPU {}", i);
+		return;
+	}
+	logger::error("[Display] CS_TEST_ADAPTER: no GPU's name contains '{}'", wanted);
+}
+
+/** @brief The game's only call is in its device creation, which reads the adapter and the fullscreen setting after it. */
 HRESULT WINAPI hk_CreateDXGIFactory(REFIID, void** ppFactory)
 {
-	return ptrCreateDXGIFactory(__uuidof(IDXGIFactory4), ppFactory);
+	const HRESULT hr = ptrCreateDXGIFactory(__uuidof(IDXGIFactory4), ppFactory);
+	if (SUCCEEDED(hr) && ppFactory && *ppFactory) {
+		auto* factory = static_cast<IDXGIFactory4*>(*ppFactory);
+		LogAdapters(factory);
+		TakeTestAdapter(factory);
+		LeaveFullscreenWithoutOutput(factory);
+	}
+	return hr;
+}
+
+void Hooks::RequireDevice(HRESULT a_result, const wchar_t* a_adapter)
+{
+	if (SUCCEEDED(a_result))
+		return;
+	RenderGraph::Fatal("the game's device creation",
+		fmt::format("D3D11CreateDeviceAndSwapChain failed on {} (0x{:08X})", Util::WStringToString(a_adapter), static_cast<std::uint32_t>(a_result)),
+		{ .what = I18n::GetSingleton()->Format("ui.fatal.device", { { "gpu", Util::WStringToString(a_adapter) } }, "Skyrim could not start drawing on this graphics card: {gpu}"),
+			.advice = T("ui.fatal.device_advice", "Update the graphics driver. If the PC has more than one graphics card, try turning the others off in Device Manager.") });
 }
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChain;
@@ -772,9 +1037,13 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 	D3D_FEATURE_LEVEL* pFeatureLevel,
 	ID3D11DeviceContext** ppImmediateContext)
 {
+	RenderGraph::Engine::Native::NoteDeviceCreationCaller(_ReturnAddress());
 	DXGI_ADAPTER_DESC adapterDesc;
 	pAdapter->GetDesc(&adapterDesc);
 	globals::state->SetAdapterDescription(adapterDesc.Description);
+
+	logger::info("[Display] The game creates its device on {}", Util::WStringToString(adapterDesc.Description));
+	logger::info("D3D11CreateDeviceAndSwapChain intercepted (forcing D3D_FEATURE_LEVEL_11_1)");
 
 	const D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_1;
 
@@ -791,6 +1060,10 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 		logger::info("[HDR] Upgraded swap chain: R10G10B10A2_UNORM + FLIP_DISCARD");
 	}
 
+	// There is no D3D11 device: BasicRHI's device and ORG's swap chain, with tripwire handles for the engine.
+	if (RenderGraph::Engine::Native::Requested())
+		return RenderGraph::Engine::Native::CreateDeviceAndSwapChain(pAdapter, &modifiedDesc, ppSwapChain, ppDevice, pFeatureLevel, ppImmediateContext);
+
 	auto ret = ptrD3D11CreateDeviceAndSwapChain(pAdapter,
 		DriverType,
 		Software,
@@ -803,19 +1076,34 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 		ppDevice,
 		pFeatureLevel,
 		ppImmediateContext);
+	Hooks::RequireDevice(ret, adapterDesc.Description);
 
 	return ret;
 }
 
 void Hooks::BSGraphics_SetDirtyStates::thunk(bool isCompute)
 {
-	// Tree Instancing holds a captured tree pass's commit back; the pass commits when it is replayed
-	if (!isCompute && globals::features::treeInstancing.IsHoldingStateCommit())
-		return;
 	func(isCompute);
 	globals::state->Draw(isCompute);
 	if (!isCompute)
 		VanillaBinding::BindDrawResources();
+}
+
+void Hooks::BSBatchRenderer_RenderPassImmediately1::thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags)
+{
+	// Software-pipeline the batch walk: BSBatchRenderer iterates pass->passGroupNext chains
+	// whose nodes live scattered across the engine's contiguous 4.7 MB render-pass arena
+	// (65535 x 72 B slots; the pool's lock-free LIFO freelist scrambles with alloc/free
+	// churn), so nearly every iteration begins with a cold-line load of the next node.
+	// Live IP-sampling of the render thread showed these loads as its single hottest
+	// cluster (RenderPassImmediately+0x1f/+0x64/+0x8d). Prefetching the next pass one
+	// iteration ahead lets its lines arrive while the current pass renders. A pass is
+	// 72 bytes at a 72-byte stride, so a node can straddle two cache lines.
+	if (auto* next = pass->passGroupNext) {
+		_mm_prefetch(reinterpret_cast<const char*>(next), _MM_HINT_T0);
+		_mm_prefetch(reinterpret_cast<const char*>(next) + 64, _MM_HINT_T0);
+	}
+	func(pass, technique, alphaTest, renderFlags);
 }
 
 struct ID3D11Device_CreateVertexShader
@@ -846,23 +1134,13 @@ struct ID3D11Device_CreatePixelShader
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
-struct ID3D11Device_CreateSamplerState
-{
-	static HRESULT STDMETHODCALLTYPE thunk(ID3D11Device* This, D3D11_SAMPLER_DESC* pSamplerDesc, ID3D11SamplerState** ppSamplerState)
-	{
-		// Limit Anisotropy to 8x for performance
-		D3D11_SAMPLER_DESC descCopy = *pSamplerDesc;  // make a copy, pSamplerDesc is supposed to be immutable
-		descCopy.MaxAnisotropy = std::min(descCopy.MaxAnisotropy, 8u);
-		return func(This, &descCopy, ppSamplerState);
-	}
-	static inline REL::Relocation<decltype(thunk)> func;
-};
-
 /** @brief Nulls the output buffer on failure like the native runtime; RenderDoc leaves it untouched and the game uses it unchecked (e.g. zero-triangle skin partitions). */
 struct ID3D11Device_CreateBuffer
 {
 	static HRESULT STDMETHODCALLTYPE thunk(ID3D11Device* This, const D3D11_BUFFER_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Buffer** ppBuffer)
 	{
+		// The handle judges the plugin that called, not this detour (ForeignDraws).
+		const RenderGraph::Engine::Tripwire::ForeignDraws::OuterCaller outer(_ReturnAddress());
 		const HRESULT hr = func(This, pDesc, pInitialData, ppBuffer);
 		if (FAILED(hr) && ppBuffer)
 			*ppBuffer = nullptr;
@@ -878,18 +1156,31 @@ struct BSShaderRenderTargets_Create
 	 *
 	 * Invokes the original function, then reinitializes global state and performs necessary setup for rendering targets.
 	 */
-	static inline Util::GameSetting iNumFocusShadow{ "Number of Focus Shadows (INI)",
-		"Controls the number of focus shadows.",
-		static_cast<uintptr_t>(0), 4, 0, 4 };
-
 	static void thunk()
 	{
-		Util::SetGameSettingValue<std::int32_t>("iNumFocusShadow:Display", iNumFocusShadow, 0);
+		NativeHooks::Fired<BSShaderRenderTargets_Create>();
+		// DeclareSet checking native resize sizes: the engine's set alone, recording sizes only.
+		if (RenderGraph::Engine::Targets::Probing())
+			return func();
+		static int calls = 0;
+		// Graph modes: after the first set CS owns the targets. A later set only records shapes, and the set's declarations follow.
+		const bool laterSet = RenderGraph::Engine::Targets::OwnsSets();
+		if (++calls > 1 && !laterSet)
+			logger::warn("[Hooks] the engine is creating its render targets again (call {}); CS's resources are not made for that", calls);
 		if (globals::features::hdrDisplay.loaded)
 			globals::features::hdrDisplay.PreCreateRenderTargets();
-		func();
+		{
+			// Everything the game creates here is its render targets (VRAM attribution); each is then labeled by name.
+			Vram::OwnerScope vramScope("Game/RenderTarget");
+			RenderGraph::Engine::Targets::BeginSet();
+			func();
+			RenderGraph::Engine::Targets::EndSet();
+		}
+		// State::Setup and ReInit run once a session in graph modes. Features follow their declarations.
+		if (laterSet)
+			return;
 		globals::ReInit();
-		globals::features::reverseZ.SetupDepthTargets();
+		Vram::TagGameRenderTargets(true);
 		globals::state->Setup();
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
@@ -929,13 +1220,61 @@ static bool HasMouseWheelEvent(const RE::InputEvent* a_event)
 	return false;
 }
 
+/**
+ * @brief The engine's buffered DirectInput read (SE 67376, AE 68678): Acquire, Poll, then GetDeviceData into the device's record
+ * buffer, with the record count in and out. When GetDeviceData fails, DirectInput leaves the count as it came in: a device that
+ * lost its acquisition after Acquire returned (the window losing the foreground between the two, DIERR_NOTACQUIRED or
+ * DIERR_INPUTLOST) hands back the full buffer size. The device polls (the keyboard's is AE 68782) then read that many records from
+ * a buffer holding old or never-written bytes, and index their key arrays with the garbage scan codes. A failed read reads nothing.
+ */
+struct DirectInput_ReadBuffered
+{
+	static std::int32_t thunk(void* a_input, void* a_device, std::uint32_t* a_count, void* a_records)
+	{
+		const std::int32_t result = func(a_input, a_device, a_count, a_records);
+		if (result < 0 && a_count)
+			*a_count = 0;
+		return result;
+	}
+	static inline REL::Relocation<decltype(thunk)> func;
+};
+
 struct BSInputDeviceManager_PollInputDevices
 {
 	static void thunk(RE::BSTEventSource<RE::InputEvent*>* a_dispatcher, RE::InputEvent* const* a_events)
 	{
-		// Reflex sleep/cap runs here by design: this executes before rendering work for the frame.
-		// UpdateReflex() enforces "once per frame" internally in case this hook is hit multiple times.
-		globals::features::upscaling.streamline.UpdateReflex();
+		{
+			auto& upscaling = globals::features::upscaling;
+			const bool wantReflex = upscaling.GetEffectiveReflex();
+			// One limiter: the cap the engine's lock or SSE Display Tweaks would apply after the record is Reflex's too, in
+			// rendered frames. DLSS-G's limit is on the presented cadence (GetRenderedFrameRateLimit), so it is multiplied there.
+			double externalFpsLimit = ExternalLimits::RenderedFrameRateLimit();
+			if (externalFpsLimit > 0.0 && upscaling.IsFrameGenerationActive() && upscaling.GetFrameGenMethod() == Upscaling::FrameGenMethod::kDLSSG)
+				externalFpsLimit *= static_cast<double>(std::max(1u, Streamline::GetSingleton()->GetFrameGenerationMultiplier()));
+			const double renderedFpsLimit = ExternalLimits::Tighter(upscaling.GetRenderedFrameRateLimit(), externalFpsLimit);
+			// Hand the cap to Reflex even when Reflex's low-latency mode is off. The frame limiter is
+			// independent of the mode -- sl_reflex.h: "This setting is independent of
+			// ReflexOptions::mode; it can even be used with mode == ReflexMode::eOff" -- and the driver
+			// paces it far better than DXVK's limiter can. DXVK applies its cap from
+			// Presenter::signalFrame, i.e. on the submission thread after the present has already
+			// gone out, whereas Reflex sleeps in the render loop before simulation. That difference is
+			// visible as frame-time spikes on the FSR-FG path, which is the only path that was left on
+			// DXVK's limiter, and which does not show them under DLSS-G's Reflex cap at the same rate.
+			const uint32_t reflexLimitUs = renderedFpsLimit > 0.0 ?
+				static_cast<uint32_t>(std::lround(1000000.0 / renderedFpsLimit)) : 0u;
+			Streamline::GetSingleton()->UpdateReflex(wantReflex, wantReflex && upscaling.settings.reflexBoost, reflexLimitUs);
+			// Reflex owns the cap outright. DXVK's limiter is gone -- it applied the cap from
+			// Presenter::signalFrame, on the submission thread after the present had already gone
+			// out, which is too late to pace anything, and having a second limiter that could
+			// engage at all was a source of frame-time spikes rather than a safety net.
+			Streamline::GetSingleton()->SetPCLMarker(Streamline::PclMarker::SimulationStart);
+		}
+
+		FrameTiming::RegisterThread(FrameTiming::Thread::Main);
+
+		// The stall probe's latency chain: the devices were just read. A test's "look" mouse counts join the poll here.
+		StallProbe::OnInputPoll();
+		const auto look = Testing::TakeLookCounts();
 
 		bool blockedDevice = true;
 
@@ -956,24 +1295,39 @@ struct BSInputDeviceManager_PollInputDevices
 			}
 		}
 
+		// The UI's game-side writes (vanity camera, keyboard reset after a focus change), here on the game thread.
+		menu->UpdateGameSide();
+
 		if (a_events && menu->IsRebindingToggleKey()) {
 			for (auto it = *a_events; it; it = it->next) {
 				if (it->GetDevice() == RE::INPUT_DEVICES::INPUT_DEVICE::kKeyboard) {
 					constexpr RE::InputEvent* const dummy[] = { nullptr };
 					func(a_dispatcher, dummy);
+					CameraLatency::LateLook::OnPollLookOwner(true);
 					return;
 				}
 			}
 		}
 
-		// The menu is open, eat all keypresses; during active flying preview, let input reach the game for movement/camera
-		if (blockedDevice && menu->ShouldSwallowInput() && !menu->IsPreviewFlying()) {
+		// The menu is open, eat all keypresses; during active flying preview, let input reach the game for movement/camera.
+		// The UI state is what the last ImGui frame published, so the ImGui frame may run on another thread.
+		if (blockedDevice && menu->SwallowsGameInput() && !menu->PreviewFliesPublished()) {
 			constexpr RE::InputEvent* const dummy[] = { nullptr };
 			func(a_dispatcher, dummy);
+			CameraLatency::LateLook::OnPollLookOwner(true);
 			return;
 		}
 
+		RE::InputEvent* stickHead = nullptr;
+		a_events = Testing::WithStick(a_events, stickHead);
 		func(a_dispatcher, a_events);
+		CameraLatency::LateLook::OnPollLookOwner(false);
+		CameraLatency::LateLook::OnPollDispatched(a_events);
+		Testing::ApplyLook(look);
+		Testing::DispatchHeldKeys(reinterpret_cast<Testing::InputDispatch>(func.address()), a_dispatcher);
+		if (StallProbe::On())
+			if (const auto* controls = RE::PlayerControls::GetSingleton())
+				StallProbe::OnLookHop(StallProbe::LookHop::Poll, controls->data.lookInputVec.x);
 		globals::features::screenshotFeature.SuppressVanillaMultiScreenshot();
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
@@ -981,12 +1335,29 @@ struct BSInputDeviceManager_PollInputDevices
 
 namespace Hooks
 {
+	/**
+	 * @brief Device creation (SE 75589, AE 77396), detoured at its entry. Guest mode wraps the device and context as soon as they exist.
+	 *
+	 * ImGui plugins such as Open Animation Replacer hook the call to this function in Renderer::Init and read the device and
+	 * context right after it. A detour at the entry runs inside their hook, so they get the handles and their draws reach the
+	 * overlay. Wrapping later, at InitD3D, would leave them DXVK's own context, and their draws would land under the frame copy.
+	 */
+	struct BSGraphics_Renderer_CreateDeviceAndSwapChain
+	{
+		static void thunk()
+		{
+			func();
+			RenderGraph::Engine::Tripwire::InstallGuestDevice();
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	template <int N>
 	struct BSBatchRenderer_RenderPassImmediately
 	{
 		static void thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags)
 		{
-			if (globals::shaderCache->IsEnabled() && Feature::ShouldSkipRenderPassForFeatures(pass))
+			if (Feature::ShouldSkipRenderPassForFeatures(pass))
 				return;
 			func(pass, technique, alphaTest, renderFlags);
 		}
@@ -1021,6 +1392,8 @@ namespace Hooks
 		stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately<1>>(REL::RelocationID(100877, 107673).address() + REL::Relocate(0x1E5, 0x1EE));
 		stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately<2>>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
 		stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately<3>>(REL::RelocationID(100871, 107667).address() + REL::Relocate(0xEE, 0xED));
+		NativeHooks::ReplacedBy<BSBatchRenderer_RenderPassImmediately<1>, BSBatchRenderer_RenderPassImmediately<2>, BSBatchRenderer_RenderPassImmediately<3>,
+			BSBatchRenderer_RenderPassImmediately<4>>("the scene renderer's passes; the particle lights are Light Limit Fix's own port");
 		if (REL::Module::IsAE()) {
 			if (const auto persistentPassCall = FindPersistentPassListDrawCall(); persistentPassCall && SKSE::GetTrampoline().free_size() >= 14)
 				stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately<4>>(persistentPassCall);
@@ -1033,23 +1406,43 @@ namespace Hooks
 	{
 		static void thunk()
 		{
+			RenderGraph::Engine::Native::BeforeInitD3D(_ReturnAddress(), reinterpret_cast<const void*>(func.address()));
+
 			// Detour the pre-call Present so plugins hooking it during this call run before our HDR composite.
-			const auto swapChain = RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().renderWindows->swapChain;
+			const auto swapChain = CS_ENGINE_READ(Renderer, CapturePoint, RE::BSGraphics::Renderer::GetSingleton())->GetRuntimeData().renderWindows->swapChain;
 			const auto originalPresent = (*reinterpret_cast<std::uintptr_t**>(swapChain))[8];
 
 			logger::info("Calling original Init3D");
 
 			func();
 
+			// Native mode: the engine's fields hold the native handles (a startup error names any that does not).
+			RenderGraph::Engine::Native::AfterInitD3D();
+			RenderGraph::Engine::Tripwire::InstallGuestDevice();
+
 			logger::info("Accessing render device information");
 			globals::ReInit();
 
+			if (auto* device = globals::d3d::device) {
+				void* firstVFunc = (*reinterpret_cast<void***>(device))[0];
+				HMODULE implModule = nullptr;
+				wchar_t implPath[MAX_PATH]{};
+				if (::GetModuleHandleExW(
+						GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+						static_cast<LPCWSTR>(firstVFunc), &implModule) &&
+					::GetModuleFileNameW(implModule, implPath, MAX_PATH) != 0) {
+					logger::info("D3D11 device implemented by {}", stl::utf16_to_utf8(implPath).value_or("<unknown>"s));
+				}
+			}
+
 			logger::info("Detouring virtual function tables");
-			stl::detour_vfunc<13, IDXGISwapChain_ResizeBuffers>(globals::d3d::swapChain);
 			// InstallSwapChainPresentHooks installs SwapChainPresentBottom (suppression) and OMSetBlendState first.
 			// IDXGISwapChain_Present is installed last so it sits above SwapChainPresentBottom and fires first of the two.
+			RenderGraph::Engine::Native::PluginPresents::BeforeHook(originalPresent);
 			HDRDisplay::InstallSwapChainPresentHooks(globals::d3d::swapChain, originalPresent);
 			stl::detour_vfunc<8, IDXGISwapChain_Present>(globals::d3d::swapChain, originalPresent);
+			RenderGraph::Engine::Native::PluginPresents::Install(globals::d3d::swapChain, originalPresent, &IDXGISwapChain_Present::thunk, &HDRDisplay::PresentBelowHooks);
+			RenderGraph::Engine::Tripwire::InstallGuestSwapChain(globals::d3d::swapChain);
 
 			auto shaderCache = globals::shaderCache;
 			if (shaderCache->IsDump()) {
@@ -1057,14 +1450,36 @@ namespace Hooks
 				stl::detour_vfunc<15, ID3D11Device_CreatePixelShader>(globals::d3d::device);
 			}
 
-			stl::detour_vfunc<23, ID3D11Device_CreateSamplerState>(globals::d3d::device);
+			RenderGraph::Engine::Pipeline::InstallDeviceHooks(globals::d3d::device);
 
 			if (RenderDoc::IsLoaded())
 				stl::detour_vfunc<3, ID3D11Device_CreateBuffer>(globals::d3d::device);
+			RenderGraph::Engine::Buffers::InstallDeviceHooks(globals::d3d::device);
 
 			globals::InstallD3DHooks(globals::d3d::context);
 
+			Vram::OwnerScope vramScope("CS/Menu");
 			globals::menu->Init();
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	/**
+	 * @brief The last call of Renderer::Init (SE 75445+0x310, AE 77226+0x9C3): BSGraphics::State's setup, after the occlusion and
+	 * disjoint query pools. Installed only with CS_ORG_TRIPWIRE_GUEST=1.
+	 *
+	 * The engine's start, in order: the device, the render targets (BSShaderRenderTargets::Create, then State::Setup), the blend
+	 * table (the InitD3D hook above, which installs the guest device and context), the depth-stencil, rasterizer and sampler
+	 * tables, then the query pools here. This is the first point where the guest and every object the handles wrap exist, so the
+	 * state, query and startup target handles all go in here, once, before the first frame.
+	 */
+	struct BSGraphics_Renderer_Init_StateSetup
+	{
+		static void thunk(void* a_state)
+		{
+			func(a_state);
+			RenderGraph::Engine::Pipeline::InstallEngineHandlesOnce();
+			RenderGraph::Engine::Targets::InstallHandles();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1073,14 +1488,94 @@ namespace Hooks
 	{
 		static LRESULT thunk(HWND a_hwnd, UINT a_msg, WPARAM a_wParam, LPARAM a_lParam)
 		{
+			if (const auto answer = Input::CursorGate::HandleMessage(a_hwnd, a_msg, a_wParam, a_lParam))
+				return *answer;
+			if (HardwareCursor::HandleMessage(a_hwnd, a_msg, a_wParam, a_lParam))
+				return TRUE;
 			auto menu = globals::menu;
+			// A monitor that turns off or is removed makes Windows shrink the window to what is left of the desktop, and the engine
+			// answers by creating its render targets again. CS's resources are not made for that: State::Setup runs a second time
+			// (about 1 GB more each time), and with Drawcall Limit Fix the game crashes recording its shadow views. Nothing the
+			// player asked for changed, so the window keeps its size. Moving and minimizing still work.
+			// Dragging the window frame resizes it on purpose, and keeps the size lock off. In graph modes CS owns the engine's
+			// targets (Engine/Targets/EngineTargetSet.h): a new set only records shapes, so no size is locked there at all.
+			const bool dragging = Upscaling::s_windowModifying.load(std::memory_order_relaxed);
+			static bool s_dragLogged = false;
+			if (!dragging)
+				s_dragLogged = false;
+			if (a_msg == WM_WINDOWPOSCHANGING && menu->initialized && !dragging && !RenderGraph::Engine::GraphMode() && !IsIconic(a_hwnd)) {
+				auto* position = reinterpret_cast<WINDOWPOS*>(a_lParam);
+				RECT rect{};
+				if (!(position->flags & SWP_NOSIZE) && position->x > -32000 && GetWindowRect(a_hwnd, &rect) &&
+					(position->cx != rect.right - rect.left || position->cy != rect.bottom - rect.top)) {
+					if (!dragging || !std::exchange(s_dragLogged, true))
+						logger::info("[Hooks] window kept at {}x{}, not resized to {}x{}{}", rect.right - rect.left, rect.bottom - rect.top, position->cx,
+							position->cy, dragging ? " (a frame drag in a graph mode; later sizes of this drag are not logged)" : "");
+					position->flags |= SWP_NOSIZE | SWP_NOMOVE;
+				}
+			}
+			// The display timeout does not count a controller as input: the screen stays on while the game has focus.
+			if (a_msg == WM_ACTIVATEAPP) {
+				(void)SetThreadExecutionState(a_wParam ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED : ES_CONTINUOUS);
+				static const auto displayNotification = [&] {
+					static constexpr GUID kConsoleDisplayState{ 0x6fe69556, 0x704a, 0x47a0, { 0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47 } };
+					return RegisterPowerSettingNotification(a_hwnd, &kConsoleDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
+				}();
+				(void)displayNotification;
+			}
+			if (a_msg == WM_POWERBROADCAST && a_wParam == PBT_POWERSETTINGCHANGE) {
+				const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(a_lParam);
+				// 0: off, 1: on, 2: dimmed.
+				if (setting->DataLength >= sizeof(DWORD))
+					Upscaling::NotifyDisplayState(*reinterpret_cast<const DWORD*>(setting->Data) != 0);
+			}
 			if ((a_msg == WM_KILLFOCUS || a_msg == WM_SETFOCUS) && menu->initialized) {
 				menu->focusChanged = true;
+			}
+			// Only update atomics from the window thread; SL/FFX calls stay on the render thread.
+			switch (a_msg) {
+			case WM_ACTIVATEAPP:
+				Upscaling::NotifyWindowFocus(a_wParam != FALSE);
+				Vram::BlockTrim::NotifyFocus(a_wParam != FALSE);
+				break;
+			case WM_ACTIVATE:
+				Upscaling::NotifyWindowFocus(LOWORD(a_wParam) != WA_INACTIVE);
+				Vram::BlockTrim::NotifyFocus(LOWORD(a_wParam) != WA_INACTIVE);
+				break;
+			case WM_SETFOCUS:
+				Upscaling::NotifyWindowFocus(true);
+				Vram::BlockTrim::NotifyFocus(true);
+				break;
+			case WM_KILLFOCUS:
+				Upscaling::NotifyWindowFocus(false);
+				break;
+			case WM_ENTERSIZEMOVE:
+				Upscaling::NotifyWindowModifying(true);
+				break;
+			case WM_EXITSIZEMOVE:
+				Upscaling::NotifyWindowModifying(false);
+				break;
+			default:
+				break;
 			}
 			if (a_msg == WM_CLOSE) {
 				globals::OnGameWindowClose();
 			}
 			return func(a_hwnd, a_msg, a_wParam, a_lParam);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	/**
+	 * @brief The engine's WindowProc asking the renderer for a new client size (WM_SIZE, WM_WINDOWPOSCHANGED, WM_DPICHANGED; SE 35635
+	 * +0xA1, AE 36649 +0xA5). Native only: the engine's resize never runs. The game thread takes the window's client size and
+	 * writes what game code reads of it; the render side resizes CS's resources from the snapshot's event (RenderThread).
+	 */
+	struct WindowProc_RequestWindowResize
+	{
+		static void thunk(RE::BSGraphics::Renderer* a_renderer, std::uint32_t, std::uint32_t)
+		{
+			RenderGraph::Engine::Native::RenderThread::NoteWindowResize(a_renderer);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1097,16 +1592,19 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// The loading model uses the engine's jitter and temporal resolve before the menu text is drawn.
+	// Upload per-frame shared data, then disable scene TAA for the duration of the menu interface render.
 	struct MenuManagerDrawInterfaceStart
 	{
 		static void thunk(int64_t a1)
 		{
 			// Loading screens can render the UI without a world or shadow pass.
 			globals::state->DispatchSceneTransitions();
+			// Native: CS's UI point turns it off around the UI's replay (Scaleform::ReplaySnapshotUi).
+			if (RenderGraph::Engine::Scaleform::OwnsUiPoint())
+				return func(a1);
 			const bool temporal = Util::GetTemporal();
-			globals::state->UpdateSharedData(false, false);
-			Util::SetTemporal(temporal && globals::state->isLoadingMenuOpen);
+			globals::state->UpdateSharedData(false);
+			Util::SetTemporal(false);
 			func(a1);
 			Util::SetTemporal(temporal);
 		}
@@ -1117,6 +1615,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_Main>();
 			// Modify in place and restore so chained hooks keep a stable pointer.
 			const auto saved = *a_properties;
 			globals::state->ModifyRenderTarget(a_target, *a_properties);
@@ -1133,6 +1632,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_Snow>();
 			const auto saved = *a_properties;
 			a_properties->format.set(RE::BSGraphics::Format::kR16G16B16A16_FLOAT);
 			func(This, a_target, a_properties);
@@ -1145,6 +1645,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_SnowSwap>();
 			const auto saved = *a_properties;
 			a_properties->format.set(RE::BSGraphics::Format::kR16G16B16A16_FLOAT);
 			func(This, a_target, a_properties);
@@ -1162,6 +1663,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_Normals>();
 			const auto saved = *a_properties;
 			globals::state->ModifyRenderTarget(a_target, *a_properties);
 			func(This, a_target, a_properties);
@@ -1174,6 +1676,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_NormalsSwap>();
 			const auto saved = *a_properties;
 			globals::state->ModifyRenderTarget(a_target, *a_properties);
 			func(This, a_target, a_properties);
@@ -1186,6 +1689,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_MotionVectors>();
 			const auto saved = *a_properties;
 			globals::state->ModifyRenderTarget(a_target, *a_properties);
 			func(This, a_target, a_properties);
@@ -1198,6 +1702,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_RefractionNormals>();
 			const auto saved = *a_properties;
 			a_properties->copyable = true;
 			func(This, a_target, a_properties);
@@ -1206,10 +1711,24 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	// kSHADOW_MASK: Community Shaders' render target modifications (ModifyRenderTarget: UAV bind).
+	struct CreateRenderTarget_ShadowMask
+	{
+		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
+		{
+			NativeHooks::Fired<CreateRenderTarget_ShadowMask>();
+			const auto saved = *a_properties;
+			globals::state->ModifyRenderTarget(a_target, *a_properties);
+			func(This, a_target, a_properties);
+			*a_properties = saved;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 	struct CreateRenderTarget_UnderwaterMask
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, RE::RENDER_TARGETS::RENDER_TARGET a_target, RE::BSGraphics::RenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateRenderTarget_UnderwaterMask>();
 			const auto saved = *a_properties;
 			a_properties->copyable = true;
 			func(This, a_target, a_properties);
@@ -1226,27 +1745,25 @@ namespace Hooks
 			auto shaderCache = globals::shaderCache;
 
 			if (!state->settingCustomShader) {
-				if (shaderCache->IsEnabled()) {
-					auto currentShader = state->currentShader;
-					auto type = currentShader->shaderType.get();
-					if (state->ShaderEnabled(type)) {
-						RE::BSGraphics::VertexShader* vertexShader = shaderCache->GetVertexShader(*currentShader, state->modifiedVertexDescriptor);
-						if (vertexShader) {
-							globals::d3d::context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader), NULL, NULL);
-							state->customVertexShader = vertexShader;
-							*globals::game::currentVertexShader = a_vertexShader;
-							globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_VERTEX_DESC);
-							return;
-						}
+				auto currentShader = state->currentShader;
+				auto type = currentShader->shaderType.get();
+				if (state->ShaderEnabled(type)) {
+					RE::BSGraphics::VertexShader* vertexShader = shaderCache->GetVertexShader(*currentShader, state->modifiedVertexDescriptor);
+					if (vertexShader) {
+						RenderGraph::Engine::Flush::BindVertexShader(reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader));
+						state->customVertexShader = vertexShader;
+						*globals::game::currentVertexShader = a_vertexShader;
+						CS_ENGINE_READ(Shaders, CapturePoint, globals::game::stateUpdateFlags)->set(RE::BSGraphics::DIRTY_VERTEX_DESC);
+						return;
 					}
 				}
 			}
 
-			globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_VERTEX_DESC);
+			CS_ENGINE_READ(Shaders, CapturePoint, globals::game::stateUpdateFlags)->set(RE::BSGraphics::DIRTY_VERTEX_DESC);
 
 			state->customVertexShader = nullptr;
 			*globals::game::currentVertexShader = a_vertexShader;
-			globals::d3d::context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(a_vertexShader->shader), NULL, NULL);
+			RenderGraph::Engine::Flush::BindVertexShader(reinterpret_cast<ID3D11VertexShader*>(a_vertexShader->shader));
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1259,17 +1776,15 @@ namespace Hooks
 			auto shaderCache = globals::shaderCache;
 
 			if (!state->settingCustomShader) {
-				if (shaderCache->IsEnabled()) {
-					auto currentShader = state->currentShader;
-					auto type = currentShader->shaderType.get();
-					if (state->ShaderEnabled(type)) {
-						RE::BSGraphics::PixelShader* pixelShader = shaderCache->GetPixelShader(*currentShader, state->modifiedPixelDescriptor);
-						if (pixelShader) {
-							globals::d3d::context->PSSetShader(reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader), NULL, NULL);
-							state->customPixelShader = pixelShader;
-							*globals::game::currentPixelShader = a_pixelShader;
-							return;
-						}
+				auto currentShader = state->currentShader;
+				auto type = currentShader->shaderType.get();
+				if (state->ShaderEnabled(type)) {
+					RE::BSGraphics::PixelShader* pixelShader = shaderCache->GetPixelShader(*currentShader, state->modifiedPixelDescriptor);
+					if (pixelShader) {
+						RenderGraph::Engine::Flush::BindPixelShader(reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader));
+						state->customPixelShader = pixelShader;
+						*globals::game::currentPixelShader = a_pixelShader;
+						return;
 					}
 				}
 			}
@@ -1278,7 +1793,7 @@ namespace Hooks
 			state->customPixelShader = nullptr;
 
 			if (a_pixelShader)
-				globals::d3d::context->PSSetShader(reinterpret_cast<ID3D11PixelShader*>(a_pixelShader->shader), NULL, NULL);
+				RenderGraph::Engine::Flush::BindPixelShader(reinterpret_cast<ID3D11PixelShader*>(a_pixelShader->shader));
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1287,6 +1802,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, uint32_t a_target, RE::BSGraphics::DepthStencilTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateDepthStencil_PrecipitationMask>();
 			a_properties->use16BitsDepth = true;
 			a_properties->stencil = false;
 			func(This, a_target, a_properties);
@@ -1298,6 +1814,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, uint32_t a_target, RE::BSGraphics::CubeMapRenderTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateCubemapRenderTarget_Reflections>();
 			a_properties->height = 256;
 			a_properties->width = 256;
 			func(This, a_target, a_properties);
@@ -1309,6 +1826,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, uint32_t a_target, RE::BSGraphics::DepthStencilTargetProperties* a_properties)
 		{
+			NativeHooks::Fired<CreateDepthStencil_Reflections>();
 			a_properties->height = 256;
 			a_properties->width = 256;
 			func(This, a_target, a_properties);
@@ -1321,9 +1839,10 @@ namespace Hooks
 	{
 		static RE::NiPoint3* thunk(RE::PlayerCharacter* a_player, RE::NiPoint3* a_target, int unk1, float unk2)
 		{
+			NativeHooks::Fired<TESWaterReflections_Update_Actor_GetLOSPosition>();
 			auto ret = func(a_player, a_target, unk1, unk2);
 
-			auto camera = RE::PlayerCamera::GetSingleton();
+			auto camera = CS_ENGINE_READ(Camera, CapturePoint, RE::PlayerCamera::GetSingleton());
 			ret->x = camera->cameraRoot->world.translate.x;
 			ret->y = camera->cameraRoot->world.translate.y;
 			ret->z = camera->cameraRoot->world.translate.z;
@@ -1333,100 +1852,18 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-#ifdef TRACY_ENABLE
 	struct Main_Update
 	{
 		static void thunk(RE::Main* a_this, float a2)
 		{
 			func(a_this, a2);
+#ifdef TRACY_ENABLE
 			FrameMark;
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
 #endif
-
-	struct BSAccumProcess_RegisterObject
-	{
-		static uint64_t thunk(RE::BSGraphics::BSShaderAccumulator* accum, RE::NiAVObject* object, uint64_t flags)
-		{
-			const auto result = Register(accum, object, flags);
-			SunCascades::Record(object);
-			return result;
-		}
-
-		static uint64_t Register(RE::BSGraphics::BSShaderAccumulator* accum, RE::NiAVObject* object, uint64_t flags)
-		{
-			const auto& interiorSun = globals::features::interiorSun;
-			if (interiorSun.CullsToWindowShafts() && HiZOcclusion::GetPassKind(static_cast<uint32_t>(accum->GetRuntimeData().renderMode)) == HiZOcclusion::kSunShadowPass && interiorSun.IsOutsideWindowShafts(accum->camera, object))
-				return 0;
-
-			auto& hiz = globals::features::hiZOcclusion;
-			if (hiz.loaded && hiz.settings.enableHiZCulling) {
-				const auto renderMode = static_cast<uint32_t>(accum->GetRuntimeData().renderMode);
-				const uint8_t pass = renderMode < 30 ? HiZOcclusion::GetPassKind(renderMode) : 0;
-				const bool collectStats = hiz.IsCollectingStats();
-				if (!collectStats && (pass == 0 || !hiz.CullsRenderMode(renderMode))) {
-					return func(accum, object, flags);
-				}
-
-				auto* geo = netimmerse_cast<RE::BSGeometry*>(object);
-
-				if (!geo || geo->worldBound.radius <= 0.0f) {
-					return func(accum, object, flags);
-				}
-
-				auto* refr = object->GetUserData();
-				if (!refr) {
-					return func(accum, object, flags);
-				}
-
-				if (collectStats)
-					hiz.stats.accumRegisterCalls.fetch_add(1, std::memory_order_relaxed);
-
-				if (renderMode >= 30) {
-					return func(accum, object, flags);
-				}
-
-				if (collectStats)
-					hiz.stats.renderModeCalls[renderMode].fetch_add(1, std::memory_order_relaxed);
-
-				// Opening detection reads the whole sun map, so a caster hidden from the camera still has to close its hole
-				const bool allowCulling = pass != 0 && hiz.CullsRenderMode(renderMode) &&
-				                          !(pass == HiZOcclusion::kSunShadowPass && interiorSun.DrawsIntoSunCascades()) &&
-				                          (pass != HiZOcclusion::kCameraPass || HiZOcclusion::IsMainViewRegistration(renderMode, accum)) &&
-				                          !globals::features::skylighting.inOcclusion &&
-				                          !(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) &&
-				                          !hiz.IsPlayerAttachedGeometry(geo, refr) &&
-				                          !globals::features::lightLimitFix.IsParticleLightEmitter(geo);
-
-				if (allowCulling) {
-					// Initialize the thread-local registration if this thread is calling the hook for the first time
-					[[maybe_unused]] static thread_local bool threadRegistered = [&hiz]() {
-						std::lock_guard<std::mutex> lock(hiz.threadVectorsMutex);
-						hiz.allThreadVectors.push_back(&HiZOcclusion::localPendingGeometry);
-						return true;
-					}();
-
-					// Append to local list with zero thread synchronization
-					HiZOcclusion::localPendingGeometry.push_back({ geo, pass });
-
-					if (pass == HiZOcclusion::kSunShadowPass)
-						hiz.CaptureSunShadowDirection(accum->camera);
-
-					if ((pass == HiZOcclusion::kCameraPass ? hiz.IsGeometryOccluded(geo) : hiz.IsShadowCasterOccluded(geo)) && hiz.IsStillHidden(geo, pass)) {
-						if (collectStats)
-							hiz.stats.earlyCulledCount.fetch_add(1, std::memory_order_relaxed);
-						if (pass == HiZOcclusion::kSunShadowPass) {
-							HiZOcclusion::MarkShadowReceiver(accum, geo);
-						}
-						return 0;
-					}
-					if (pass == HiZOcclusion::kCameraPass && hiz.IsTightBoxHidden(geo))
-						return 0;
-				}
-			}
-
-			return func(accum, object, flags);
+			// The main loop ends after this update. A quit from the menu or the console sends no WM_CLOSE, and the process can end without
+			// its exit handlers.
+			if (a_this->GetRuntimeData().quitGame)
+				Diagnostics::Sections::Recovery::Closing();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1467,56 +1904,15 @@ namespace Hooks
 			{
 				auto state = globals::state;
 				auto shaderCache = globals::shaderCache;
-				auto& vl = globals::features::volumetricLighting;
-				bool isVLGenerate = false;
-				bool isVLRaymarch = false;
 
-				if (shaderCache->IsEnabled() && state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
+				if (state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
 					RE::BSImagespaceShader* isShader = CurrentlyDispatchedShader;
-					uint32_t techniqueId = CurrentComputeShaderTechniqueId;
-					if (vl.loaded || (CurrentlyDispatchedShader == nullptr && globals::features::reverseZ.IsActive())) {
-						if (CurrentlyDispatchedShader == nullptr) {
-							techniqueId = 0;
-							if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingGenerateCS"sv) {
-								isShader = vl.GetOrCreateGenerateCS(CurrentlyDispatchedComputeShader);
-								isVLGenerate = true;
-								vl.SetGenerateResources(true);
-							} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingRaymarchCS"sv) {
-								if (vl.loaded)
-									isShader = vl.GetOrCreateRaymarchCS(CurrentlyDispatchedComputeShader);
-								isVLRaymarch = true;
-							}
-						} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingBlurHCS"sv) {
-							techniqueId = 0;
-							isShader = vl.GetOrCreateBlurHCS(CurrentlyDispatchedComputeShader);
-							vl.SetDimensionsCB();
-							vl.SetGroupCountsHCS(threadGroupCountX, threadGroupCountY);
-						} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingBlurVCS"sv) {
-							techniqueId = 0;
-							isShader = vl.GetOrCreateBlurVCS(CurrentlyDispatchedComputeShader);
-							vl.SetDimensionsCB();
-							vl.SetGroupCountsVCS(threadGroupCountX, threadGroupCountY);
-						}
-					}
 					if (isShader != nullptr) {
-						auto* computeShader = shaderCache->GetComputeShader(*isShader, techniqueId);
-						if (computeShader)
+						if (auto* computeShader = shaderCache->GetComputeShader(*isShader, CurrentComputeShaderTechniqueId))
 							shader = computeShader;
-						if (isVLGenerate)
-							vl.OnGenerateDispatch(computeShader ? isShader : nullptr, threadGroupCountZ);
 					}
 				}
-				// The game's own generate shader can't read reversed depth, so there is no volume until ours has compiled
-				const bool noVolume = !vl.IsVolumeReplaced() && globals::features::reverseZ.IsActive();
-				if (isVLGenerate && noVolume) {
-					vl.SetGenerateResources(false);
-					return;
-				}
-				if (isVLRaymarch && (vl.IsVolumeAccumulated() || noVolume))
-					return;
 				func(renderer, shader, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
-				if (isVLGenerate)
-					vl.SetGenerateResources(false);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -1540,18 +1936,6 @@ namespace Hooks
 		PatchMemory(Address, Data.begin(), Data.size());
 	}
 
-	struct BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights
-	{
-		static void thunk(RE::BSGraphics::PixelShader* PixelShader, RE::BSRenderPass* Pass, DirectX::XMMATRIX& Transform, uint32_t LightCount, uint32_t ShadowLightCount, float WorldScale, uint32_t)
-		{
-			if (globals::features::lightLimitFix.loaded)
-				globals::features::lightLimitFix.BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(Pass);
-			else
-				func(PixelShader, Pass, Transform, LightCount, ShadowLightCount, WorldScale, 0);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
 	struct BSImageSpace_Init_IBLF
 	{
 		static void thunk(char* a1,
@@ -1562,6 +1946,7 @@ namespace Hooks
 			void* a6,
 			void* a7)
 		{
+			NativeHooks::Fired<BSImageSpace_Init_IBLF>();
 			auto* enableIBLF = reinterpret_cast<bool*>(REL::RelocationID(513510, 391362).address());
 			*enableIBLF = false;
 
@@ -1577,35 +1962,66 @@ namespace Hooks
 	 */
 	void Install()
 	{
+		D3DX9MathUpgrade::Install();
+
 		logger::info("Hooking BSImageSpace::Init::IBLF");
 		stl::detour_thunk<BSImageSpace_Init_IBLF>(REL::RelocationID(100480, 107198));
+		NativeHooks::Reached<BSImageSpace_Init_IBLF>();
 
 		// This input hook also drives per-frame Reflex update (see BSInputDeviceManager_PollInputDevices::thunk).
 		logger::info("Hooking BSInputDeviceManager::PollInputDevices");
 		stl::write_thunk_call<BSInputDeviceManager_PollInputDevices>(REL::RelocationID(67315, 68617).address() + REL::Relocate(0x7B, 0x7B));
+		StallProbe::InstallLookHops();
+		stl::detour_thunk<DirectInput_ReadBuffered>(REL::RelocationID(67376, 68678));
 
 		logger::info("Hooking BSShader::LoadShaders");
 		stl::detour_thunk<BSShader_LoadShaders>(REL::RelocationID(101339, 108326));
+		NativeHooks::Reached<BSShader_LoadShaders>();
 
 		logger::info("Hooking BSShader::BeginTechnique");
 		stl::detour_thunk<BSShader_BeginTechnique>(REL::RelocationID(101341, 108328));
 
 		stl::write_thunk_call<BSShader__BeginTechnique_SetVertexShader>(REL::RelocationID(101341, 108328).address() + REL::Relocate(0xC3, 0xD5));
 		stl::write_thunk_call<BSShader__BeginTechnique_SetPixelShader>(REL::RelocationID(101341, 108328).address() + REL::Relocate(0xD7, 0xEB));
+		NativeHooks::ReplacedBy<BSShader_BeginTechnique, BSShader__BeginTechnique_SetVertexShader, BSShader__BeginTechnique_SetPixelShader>(
+			"the scene renderer and the native draw ports, which make their pipelines from the descriptors");
 
 		logger::info("Hooking BSGraphics::SetDirtyStates");
 		stl::detour_thunk<BSGraphics_SetDirtyStates>(REL::RelocationID(75580, 77386));
+		NativeHooks::ReplacedBy<BSGraphics_SetDirtyStates>("the native pipelines, which hold the state");
+
+		logger::info("Hooking BSBatchRenderer::RenderPassImmediately (next-pass prefetch)");
+		stl::detour_thunk<BSBatchRenderer_RenderPassImmediately1>(REL::RelocationID(100854, 107644));
+		NativeHooks::NotNeeded<BSBatchRenderer_RenderPassImmediately1>("it only prefetches the engine's next render pass");
+
+		Vram::Debug::InstallGameHooks();
+		TextureStreaming::Census::InstallGameHooks();
+		TextureStreaming::InstallGameHooks();
+		// The engine-on-graph subsystems' game hooks.
+		RenderGraph::Engine::InstallGameHooks();
 
 		InstallRenderPassHooks();
 
 		logger::info("Hooking BSGraphics::Renderer::InitD3D");
 		stl::write_thunk_call<BSGraphics_Renderer_Init_InitD3D>(REL::RelocationID(75595, 77226).address() + REL::Relocate(0x50, 0x2BC));
+		if (RenderGraph::Mode::Guest()) {
+			logger::info("Hooking BSGraphics::Renderer::CreateDeviceAndSwapChain (guest handles before plugins read the device)");
+			stl::detour_thunk<BSGraphics_Renderer_CreateDeviceAndSwapChain>(REL::RelocationID(75589, 77396));
+			logger::info("Hooking the end of BSGraphics::Renderer::Init (engine handles after the guest device)");
+			stl::write_thunk_call<BSGraphics_Renderer_Init_StateSetup>(REL::RelocationID(75445, 77226).address() + REL::Relocate(0x310, 0x9C3));
+		}
 
 		logger::info("Hooking WndProcHandler");
 		stl::write_thunk_call<RegisterClassA_Hook, 6>(REL::VariantID(75591, 77226, 0xDC4B90).address() + REL::VariantOffset(0x8E, 0x15C, 0x99).offset());
+		// The call is at +0xA5 on AE 1.6.1170 and 1.7.104 (where the function it calls has a new Address Library id, 524254).
+		if (!REL::Module::IsVR() && RenderGraph::Engine::Native::Requested() && Util::Runtime::Gate("native window resize request", Util::Runtime::kAll)) {
+			logger::info("Hooking WindowProc's window resize request (native: a snapshot event)");
+			stl::write_thunk_call<WindowProc_RequestWindowResize>(REL::RelocationID(35635, 36649).address() + REL::Relocate(0xA1, 0xA5));
+		}
 
 		logger::info("Hooking BSShaderRenderTargets::Create");
 		stl::detour_thunk<BSShaderRenderTargets_Create>(REL::RelocationID(100458, 107175));
+		NativeHooks::Reached<BSShaderRenderTargets_Create>();
 
 		logger::info("Hooking BSShaderRenderTargets::Create::CreateRenderTarget(s)");
 		stl::write_thunk_call<CreateRenderTarget_Main>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0x3F0, 0x3F3));
@@ -1616,19 +2032,41 @@ namespace Hooks
 		stl::write_thunk_call<CreateRenderTarget_MotionVectors>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0x4F0, 0x4EF));
 
 		stl::write_thunk_call<CreateRenderTarget_RefractionNormals>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0x503, 0x502));
+		{
+			// The call creating kSHADOW_MASK: `lea edx, [rdi + 0x12]`, `lea rcx, [the manager]`, then the call (verified on AE; SE's offset assumed one past, as the
+			// refraction normals' call is). Skipped, logged, when the bytes are not that.
+			const std::uintptr_t call = REL::RelocationID(100458, 107175).address() + REL::Relocate(0x555, 0x554);
+			const auto* bytes = reinterpret_cast<const std::uint8_t*>(call);
+			if (bytes[-10] == 0x8D && bytes[-9] == 0x57 && bytes[-8] == 0x12 && bytes[0] == 0xE8)
+				stl::write_thunk_call<CreateRenderTarget_ShadowMask>(call);
+			else
+				logger::warn("BSShaderRenderTargets::Create: the kSHADOW_MASK call is not where expected; the shadow mask stays without UAV access");
+		}
 		stl::write_thunk_call<CreateRenderTarget_UnderwaterMask>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0xB19, 0xB19));
 
 		stl::write_thunk_call<CreateDepthStencil_PrecipitationMask>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0x1245, 0x123B));
 		stl::write_thunk_call<CreateCubemapRenderTarget_Reflections>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0xA25, 0xA25));
 		stl::write_thunk_call<CreateDepthStencil_Reflections>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0xA59, 0xA59));
+		NativeHooks::Reached<CreateRenderTarget_Main, CreateRenderTarget_Snow, CreateRenderTarget_SnowSwap, CreateRenderTarget_Normals, CreateRenderTarget_NormalsSwap,
+			CreateRenderTarget_MotionVectors, CreateRenderTarget_RefractionNormals, CreateRenderTarget_ShadowMask, CreateRenderTarget_UnderwaterMask,
+			CreateDepthStencil_PrecipitationMask, CreateCubemapRenderTarget_Reflections, CreateDepthStencil_Reflections>();
 
-#ifdef TRACY_ENABLE
 		stl::write_thunk_call<Main_Update>(REL::RelocationID(35551, 36544).address() + REL::Relocate(0x11F, 0x160));
-#endif
+
+		// The frame snapshot's publication point (and the cadence test mode): Main::Update's call of Main::DrawFrame.
+		Snapshot::InstallHooks();
+		// Other plugins' draws on the engine's context, in guest mode: the main thread's list ends at the update's end.
+		RenderGraph::Engine::Tripwire::ForeignDraws::Install();
+		// The queue the UI's engine and game writes go through, then the game view the menus read (scene settings use it without
+		// the CS Editor too).
+		GameThread::Install();
+		EditorWindow::InstallGameTick();
 
 		logger::info("Hooking BSImagespaceShader");
 		stl::detour_thunk<CSShadersSupport::BSImagespaceShader_DispatchComputeShader>(REL::RelocationID(100952, 107734));
 		stl::write_vfunc<0x1, WaterBlendHistory::BSImagespaceShader_Render>(RE::VTABLE_BSImagespaceShaderISWaterBlend[3]);
+		NativeHooks::ReplacedBy<CSShadersSupport::BSImagespaceShader_DispatchComputeShader>("the ImageSpace ports (EnginePorts/ImageSpace)");
+		NativeHooks::ReplacedBy<WaterBlendHistory::BSImagespaceShader_Render>("the water blend (NativePost::RunWaterBlend)");
 
 		LegacyGraphicsCompatibility::Install();
 
@@ -1637,18 +2075,23 @@ namespace Hooks
 
 		logger::info("Hooking Renderer::DispatchCSShader");
 		stl::detour_thunk<CSShadersSupport::Renderer_DispatchCSShader>(REL::RelocationID(75532, 77329));
+		NativeHooks::ReplacedBy<CSShadersSupport::BSComputeShader_Dispatch, CSShadersSupport::Renderer_DispatchCSShader>("the ImageSpace ports (EnginePorts/ImageSpace)");
 
 		logger::info("Hooking TESWaterReflections::Update_Actor::GetLOSPosition for Sky Reflection Fix");
 		stl::write_thunk_call<TESWaterReflections_Update_Actor_GetLOSPosition>(REL::RelocationID(31373, 32160).address() + REL::Relocate(0x1AD, 0x1CA));
+		NativeHooks::Reached<TESWaterReflections_Update_Actor_GetLOSPosition>("water whose reflections update");
 
 		logger::info("Hooking weather extensions");
 		stl::detour_thunk<WeatherExtensions::Precipitation_Restore>(REL::RelocationID(25640, 26181));
 		stl::detour_thunk<WeatherExtensions::Sky_UpdateColors>(REL::RelocationID(25686, 26233));
 		stl::detour_thunk<WeatherExtensions::Sky_UpdateWeather>(REL::RelocationID(25684, 26231));
 		stl::detour_thunk<WeatherExtensions::Sky_SetDirectionalAmbientColors>(REL::RelocationID(98989, 105643));
+		NativeHooks::Reached<WeatherExtensions::Precipitation_Restore>("a weather with rain or snow");
+		NativeHooks::Reached<WeatherExtensions::Sky_UpdateColors, WeatherExtensions::Sky_UpdateWeather, WeatherExtensions::Sky_SetDirectionalAmbientColors>("a cell with a sky");
 
 		logger::info("Hooking MenuManager::DrawInterfaceStart for menu TAA");
 		stl::detour_thunk<MenuManagerDrawInterfaceStart>(REL::RelocationID(79947, 82084));
+		NativeHooks::ReplacedBy<MenuManagerDrawInterfaceStart>("the interface point (Scaleform::ReplaySnapshotUi)");
 
 		logger::info("Installing SetupGeometry hooks");
 		stl::write_vfunc<0x6, LightingExtensions::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
@@ -1657,12 +2100,21 @@ namespace Hooks
 		stl::write_thunk_call<GrassExtensions::BSGrassShaderProperty_ctor>(REL::RelocationID(15214, 15383).address() + Util::VersionedRelocation::Select(0x45B, 0x4F5, 0x4FD));
 		stl::write_vfunc<0x6, GrassExtensions::BSGrassShader_SetupGeometry>(RE::VTABLE_BSGrassShader[0]);
 		stl::write_vfunc<0x6, PostProcessingExtensions::BSParticleShader_SetupGeometry>(RE::VTABLE_BSParticleShader[0]);
-		stl::write_vfunc<0x7, PostProcessingExtensions::BSParticleShader_RestoreGeometry>(RE::VTABLE_BSParticleShader[0]);
+		NativeHooks::ReplacedBy<LightingExtensions::BSLightingShader_SetupGeometry, EffectExtensions::BSEffectShader_SetupGeometry>(
+			"the object records and descriptors (Scene/Coordinator/AccumulatePhase.cpp)");
+		NativeHooks::ReplacedBy<SkyExtensions::BSSkyShader_SetupGeometry>("the sky draws (Features/Sky/SkyNative.cpp)");
+		NativeHooks::ReplacedBy<GrassExtensions::BSGrassShader_SetupGeometry>("the grass draws (Features/Grass)");
+		NativeHooks::ReplacedBy<PostProcessingExtensions::BSParticleShader_SetupGeometry>(
+			"the particle and precipitation draws (Features/Particles, Features/Precipitation)");
+		NativeHooks::Reached<GrassExtensions::BSGrassShaderProperty_ctor>("a cell with grass");
 
 		logger::info("Installing post-processing hooks");
-		stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674).address() + REL::Relocate(0x1EA, 0x178));
-		if (REL::Module::IsSE())
-			stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674).address() + REL::Relocate(0x230, 0x178));
+		// CS's own post chain calls RenderGraph::Engine::TonemapCallSite itself.
+		if (!RenderGraph::Engine::GraphMode()) {
+			stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674).address() + REL::Relocate(0x1EA, 0x178));
+			if (REL::Module::IsSE())
+				stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674).address() + REL::Relocate(0x230, 0x178));
+		}
 
 		// Patch render space in BSLightingShader::SetupGeometry to always use world space
 		// The variable updateEyePosition is set to 1 when not skinned. By patching to be 0 it will always use world space
@@ -1685,33 +2137,33 @@ namespace Hooks
 				REL::safe_write(setupGeometryUpdateRenderSpace + 0x378, patch3, sizeof(patch3));
 			}
 		}
-
-		stl::write_thunk_call<BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights>(REL::RelocationID(100565, 107300).address() + Util::VersionedRelocation::Select(0x523, 0xB0E, 0xB30));
-
-		// Hook engine primary object registration for HIZ Occlusion
-		if (!REL::Module::IsVR()) {
-			const auto registerObjectCall = REL::RelocationID(74809, 76558).address() + REL::Relocate(0x73, 0xD3);
-			if (Util::VersionedRelocation::IsCallTo(registerObjectCall, REL::RelocationID(99923, 106567).address())) {
-				logger::info("Hooking BSAccumProcess::RegisterObject for HiZ Occlusion");
-				stl::write_thunk_call<BSAccumProcess_RegisterObject>(registerObjectCall);
-				globals::features::hiZOcclusion.cullingHookInstalled = true;
-			} else {
-				logger::warn("HiZ Occlusion: unexpected code at BSAccumProcess::RegisterObject call site, early culling disabled");
-			}
-			SunCascades::Install(globals::features::hiZOcclusion.cullingHookInstalled);
-		} else {
-			logger::info("HiZ Occlusion: culling is not supported on Skyrim VR, skipping it");
-		}
 	}
 
 	void InstallEarlyHooks()
 	{
+		// Before the game makes its window, which takes the focus and confines the cursor as it opens.
+		Input::CursorGate::Install();
+
+		// Aftermath installs itself into the driver at device creation, so it has to be armed
+		// before the device is made. Arming it later collects nothing, silently.
+		Aftermath::Enable();
+
+		RenderGraph::Engine::Native::CheckStartup();
+		// AMD's counter library must exist before the device's queues (only when a capture is asked for at startup).
+		GpuCounters::BeforeDeviceCreation();
 		if (!globals::features::upscaling.loaded) {
 			logger::info("Hooking D3D11CreateDeviceAndSwapChain");
-			*(uintptr_t*)&ptrD3D11CreateDeviceAndSwapChain = SKSE::PatchIAT(hk_D3D11CreateDeviceAndSwapChain, "d3d11.dll", "D3D11CreateDeviceAndSwapChain");
+			const auto iatOriginal = SKSE::PatchIAT(hk_D3D11CreateDeviceAndSwapChain, "d3d11.dll", "D3D11CreateDeviceAndSwapChain");
+			*(uintptr_t*)&ptrD3D11CreateDeviceAndSwapChain = iatOriginal;
+			// The IAT patch alone does not survive RenderDoc; see RedirectImportCallSites.
+			Util::RedirectImportCallSites(::GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDeviceAndSwapChain",
+				reinterpret_cast<void*>(&hk_D3D11CreateDeviceAndSwapChain));
 		}
 
 		logger::info("Hooking CreateDXGIFactory");
-		*(uintptr_t*)&ptrCreateDXGIFactory = SKSE::PatchIAT(hk_CreateDXGIFactory, "dxgi.dll", "CreateDXGIFactory");
+		const auto dxgiOriginal = SKSE::PatchIAT(hk_CreateDXGIFactory, "dxgi.dll", "CreateDXGIFactory");
+		*(uintptr_t*)&ptrCreateDXGIFactory = dxgiOriginal;
+		Util::RedirectImportCallSites(::GetModuleHandleW(nullptr), "dxgi.dll", "CreateDXGIFactory",
+			reinterpret_cast<void*>(&hk_CreateDXGIFactory));
 	}
 }

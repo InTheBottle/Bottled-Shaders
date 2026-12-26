@@ -1,7 +1,6 @@
 #include "ProceduralLightning.h"
 
 #include "Deferred.h"
-#include "Features/Effects11/D3D11StateBackup.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
 #include "Globals.h"
@@ -323,7 +322,7 @@ bool ProceduralLightning::SpawnStrike(const RE::Sky* a_sky, bool a_preview)
 	strike.Preview = a_preview;
 	strike.Age = a_preview ? 0.0f : -Uniform(0.0f, kBoltStagger);
 	strike.Color = GetBoltColor(a_sky);
-	strike.Glow = { start.x, start.y, start.z - height * kGlowDrop, height * kGlowRadiusScale };
+	strike.Glow = float4{ start.x, start.y, start.z - height * kGlowDrop, height * kGlowRadiusScale };
 
 	const uint32_t restrikes = std::uniform_int_distribution<uint32_t>(0, settings.MaxRestrikes)(rng);
 	float time = kLeaderTime * settings.Duration;
@@ -435,7 +434,7 @@ void ProceduralLightning::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto state = globals::state;
-	if (!state || !state->inWorld || !globals::shaderCache->IsEnabled())
+	if (!state || !state->inWorld)
 		return;
 	if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
 		return;
@@ -500,9 +499,6 @@ void ProceduralLightning::Draw()
 		useTemporalMask = maskDesc.Width == textureDesc.Width && maskDesc.Height == textureDesc.Height;
 	}
 
-	Effects11Util::D3D11FullStateBackup backup;
-	backup.Save(context);
-
 	auto profiler = globals::profiler;
 	profiler->BeginPass("ProceduralLightning");
 
@@ -520,7 +516,7 @@ void ProceduralLightning::Draw()
 		segmentsDirty = false;
 	}
 
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const float2 resolution = Util::RenderSize();
 
 	FrameData frameData{};
 	std::copy(frameStrikes.begin(), frameStrikes.end(), frameData.Strikes);
@@ -529,7 +525,7 @@ void ProceduralLightning::Draw()
 			if (auto& fog = sceneNode->GetRuntimeData().fogProperty) {
 				const float range = fog->farDistance - fog->nearDistance;
 				if (range > 1.0f && std::isfinite(range))
-					frameData.FogParams = { fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
+					frameData.FogParams = float4{ fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
 			}
 		}
 	}
@@ -574,7 +570,6 @@ void ProceduralLightning::Draw()
 	context->DrawInstanced(4, static_cast<UINT>(segments.size()) + kMaxStrikes, 0, 0);
 
 	profiler->EndPass();
-	backup.Restore(context);
 
 	temporalMaskDirty = temporalMaskDirty || useTemporalMask;
 	debug.renderedFrames++;
@@ -583,7 +578,7 @@ void ProceduralLightning::Draw()
 void ProceduralLightning::DrawFlash(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, const float2& a_resolution)
 {
 	auto& skylighting = globals::features::skylighting;
-	if (settings.GroundLight <= 0.0f || !flashConstants || !skylighting.loaded || !skylighting.texProbeArray)
+	if (settings.GroundLight <= 0.0f || !flashConstants || !skylighting.loaded)
 		return;
 
 	FlashData flashData{};
@@ -593,7 +588,7 @@ void ProceduralLightning::DrawFlash(ID3D11DeviceContext* a_context, ID3D11Shader
 		const float scale = flashAmount[i] * settings.GroundLight * kGroundFlashScale;
 		const auto& color = strikes[i].Color;
 		flashData.Source[flashData.Count] = strikes[i].Glow;
-		flashData.Color[flashData.Count] = { std::pow(color.x, 2.2f) * scale, std::pow(color.y, 2.2f) * scale, std::pow(color.z, 2.2f) * scale, 0.0f };
+		flashData.Color[flashData.Count] = float4{ std::pow(color.x, 2.2f) * scale, std::pow(color.y, 2.2f) * scale, std::pow(color.z, 2.2f) * scale, 0.0f };
 		flashData.Count++;
 	}
 	if (flashData.Count == 0)
@@ -622,7 +617,7 @@ void ProceduralLightning::DrawFlash(ID3D11DeviceContext* a_context, ID3D11Shader
 	ID3D11Buffer* flashBuffer = flashConstants->CB();
 	ID3D11Buffer* perFrame = *globals::game::perFrame.get();
 	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	ID3D11ShaderResourceView* resources[4] = { a_depth, albedo, normals, skylighting.texProbeArray->srv.get() };
+	ID3D11ShaderResourceView* resources[4] = { a_depth, albedo, normals, nullptr };
 
 	a_context->VSSetShader(vertexShader, nullptr, 0);
 	a_context->PSSetConstantBuffers(0, 1, &flashBuffer);

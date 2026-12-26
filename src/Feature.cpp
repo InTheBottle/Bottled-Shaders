@@ -5,79 +5,88 @@
 #include "FeatureVersions.h"
 #include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
-#include "Features/CameraFX.h"
-#include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
 #include "Features/DeveloperTools.h"
+#include "Features/GraphicsAPI.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
-#include "Features/EyeShading.h"
-#include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
-#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
-#include "Features/HeatHaze.h"
-#include "Features/HiZOcclusion.h"
+#include "Features/CameraLatencyFix.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
-#include "Features/LightBleedFix.h"
+#include "Features/DrawcallLimitFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/NightEye.h"
-#include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
-#include "Features/NeuralRendering.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
-#include "Features/ProceduralLightning.h"
-#include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
-#include "Features/RadianceCascades.h"
-#include "Features/RadianceReflections.h"
 #include "Features/RealRain.h"
-#include "Features/Rainbows.h"
-#include "Features/ReverseZ.h"
+#include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
-#include "Features/SnowCover.h"
-#include "Features/SnowDeformation.h"
-#include "Features/SoftBody.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
-#include "Features/TreeWind.h"
 #include "Features/TerrainVariation.h"
-#include "Features/TreeInstancing.h"
+#include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
-#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
-#include "Features/WaterCustomization.h"
+#include "Features/TextureStreaming.h"
+#include "Features/VRAMBudget.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
 #include "Features/WindFeature.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Utils/Format.h"
+#include "Vram/Attribution.h"
 
 #include "State.h"
 #include "TruePBR.h"
 
+#include <algorithm>
 #include <unordered_map>
+#include "Features/CameraFX.h"
+#include "Features/CapsuleShadows.h"
+#include "Features/EyeShading.h"
+#include "Features/FurShells.h"
+#include "Features/HairBacklighting.h"
+#include "Features/HeatHaze.h"
+#include "Features/HiZOcclusion.h"
+#include "Features/LightBleedFix.h"
+#include "Features/NeuralRendering.h"
+#include "Features/NightEye.h"
+#include "Features/ParticleSim.h"
+#include "Features/ProceduralLightning.h"
+#include "Features/ProceduralNightSky.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
+#include "Features/Rainbows.h"
+#include "Features/ReverseZ.h"
+#include "Features/SnowCover.h"
+#include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
+#include "Features/TreeInstancing.h"
+#include "Features/VanillaFresnel.h"
+#include "Features/WaterCustomization.h"
 
 void Feature::Load(json& o_json)
 {
@@ -123,6 +132,13 @@ void Feature::Load(json& o_json)
 				bool oldFeature = featureVersion.compare(minimalFeatureVersion) == std::strong_ordering::less;
 				bool majorVersionMismatch = featureVersion.major() < minimalFeatureVersion.major();
 
+				if (!oldFeature && !majorVersionMismatch && !HasRenderGraphPort()) {
+					loaded = false;
+					version = value;
+					failedLoadedMessage = T("feature.no_render_graph_port", "Not available in the Vulkan renderer yet. Your settings are kept.");
+					logger::info("{} {} stands down: it has no render graph port", ini_filename, value);
+					return;
+				}
 				if (!oldFeature && !majorVersionMismatch) {
 					loaded = true;
 					logger::info("{} {} successfully loaded", ini_filename, value);
@@ -233,12 +249,14 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::extendedMaterials,
 		&globals::features::wetnessEffects,
 		&globals::features::lightLimitFix,
+		&globals::features::drawcallLimitFix,
 		&globals::features::dynamicCubemaps,
 		&globals::features::cloudShadows,
 		&globals::features::waterEffects,
 		&globals::features::performanceOverlay,
 		&globals::features::subsurfaceScattering,
 		&globals::features::terrainShadows,
+		&globals::features::screenSpaceGI,
 		&globals::features::radianceCascades,
 		&globals::features::radianceReflections,
 		&globals::features::skylighting,
@@ -260,6 +278,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::upscaling,
 		&globals::features::developerTools,
 		&globals::features::hiZOcclusion,
+		&globals::features::graphicsAPI,
 		&globals::features::csEditor,
 		&globals::features::sceneManager,
 		&globals::features::screenshotFeature,
@@ -269,12 +288,16 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::unifiedWater,
 		&globals::features::extendedHorizon,
 		&globals::features::lightBleedFix,
+		&globals::features::cameraLatencyFix,
 		&globals::features::treeWind,
+		&globals::features::vramBudget,
+		&globals::features::textureStreaming,
 		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,
 		&globals::features::physicalSky,
 		&globals::features::postProcessing,
+		&globals::features::proceduralAurora,
 		&globals::features::skin,
 		&globals::features::snowCover,
 		&globals::features::particleSim,
@@ -416,6 +439,36 @@ std::string Feature::GetReleaseStageTag(ReleaseStage stage)
 	default:
 		return {};
 	}
+}
+
+const std::vector<const char*>& Feature::GetVramOwners()
+{
+	static const std::vector<const char*> owners = [] {
+		std::vector<const char*> list;
+		for (auto* feature : GetFeatureList())
+			list.push_back(Vram::FeatureOwner(feature->GetShortName()));
+		return list;
+	}();
+	return owners;
+}
+
+const char* Feature::GetVramOwner()
+{
+	// A listed feature's owner from the table made once; others are cached outside the class (a member would change every
+	// feature's layout and padding).
+	const auto& features = GetFeatureList();
+	if (const auto it = std::ranges::find(features, this); it != features.end())
+		return GetVramOwners()[static_cast<std::size_t>(it - features.begin())];
+	static std::shared_mutex mutex;
+	static std::unordered_map<const Feature*, const char*> owners;
+	{
+		std::shared_lock lock(mutex);
+		if (const auto it = owners.find(this); it != owners.end())
+			return it->second;
+	}
+	const char* owner = Vram::FeatureOwner(GetShortName());
+	std::unique_lock lock(mutex);
+	return owners.emplace(this, owner).first->second;
 }
 
 void Feature::DrawUnloadedUI()
