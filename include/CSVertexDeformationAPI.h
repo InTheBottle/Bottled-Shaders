@@ -116,8 +116,8 @@ typedef struct CSVertexDeformationFrame {
 typedef struct CSVertexDeformationStatus {
 	uint32_t struct_size;
 	uint32_t renderer_ready;
-	/* A ready Skyrim device supports GPU input. Buffer and submission-thread checks still apply. Zero in
-	 * a renderer without a D3D11 device, where publishing GPU input returns NOT_READY. */
+	/* A ready Skyrim device supports GPU input. Buffer and submission-thread checks still apply. Without
+	 * it, publishing GPU input returns NOT_READY. */
 	uint32_t gpu_available;
 	uint32_t reserved;
 	uint64_t published_serial;
