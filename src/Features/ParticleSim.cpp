@@ -3879,7 +3879,7 @@ ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a
 		data.FrameFlags |= kFrameFlagWetness;
 
 	auto& snowCover = globals::features::snowCover;
-	if (settings.UseSnowCover && snowCover.loaded && snowCover.wsettings.EnableSnowCover && snowCover.views[6])
+	if (settings.UseSnowCover && snowCover.loaded && snowCover.IsSnowReady())
 		data.FrameFlags |= kFrameFlagSnowCover;
 
 	if (Util::IsInterior())
@@ -4363,7 +4363,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 			sceneDepth,
 			REX::W32::AsReal(albedo.SRV),
 			REX::W32::AsReal(normalRoughness.SRV),
-			snowCover.loaded ? snowCover.views[6].get() : nullptr,
+			nullptr,
 			eventBuffer->srv.get(),
 			nullptr,
 			surface.blanket,

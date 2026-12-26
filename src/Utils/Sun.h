@@ -1,10 +1,12 @@
 #pragma once
 
+#include "Snapshot/EngineReads.h"
+
 namespace Util::Sun
 {
 	inline float GetVisibility()
 	{
-		const auto sky = globals::game::sky;
+		const auto sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
 		const auto sun = sky ? sky->sun : nullptr;
 		if (!sun || !sun->root || !sun->sunBaseNode || !sun->sunBase)
 			return 0.0f;
@@ -21,7 +23,7 @@ namespace Util::Sun
 
 	inline float GetMainTargetRadianceLimit()
 	{
-		const auto renderer = globals::game::renderer;
+		const auto renderer = CS_ENGINE_READ(Renderer, RecordTime, globals::game::renderer);
 		const auto rtv = renderer ? REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].RTV) : nullptr;
 		if (!rtv)
 			return 1.0f;

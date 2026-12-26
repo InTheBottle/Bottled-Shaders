@@ -41,6 +41,7 @@
 #	undef CS_HAIR
 #	undef GLINT
 #	undef LLFDEBUG
+#	undef SNOW_COVER
 #	if !defined(LIGHTING_ORG_LINEAR)
 #		undef ENABLE_LL
 #	endif
@@ -4380,11 +4381,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float waterHeight = waterData.w;
 
 #		if defined(SNOW_COVER)
-	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
+	bool snowActive = SnowCover::IsActive();
 	float snowFactor = 0;
 	[branch] if (snowActive
 #			if !defined(TREE_ANIM)
-	             && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
+	             && BottledObject::TakesSnow()
 #			endif
 	)
 	{
@@ -4458,11 +4459,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 		// Needle normal maps alias into speckle under partial cover, so snow follows the branch until the seasonal snow line saturates it
 		snowNormal = normalize(lerp(treeShapeNormal, treeCoverNormal, saturate(snowEnvironment)) + float3(0, 0, SnowCover::FoliageNormalBias));
-		if (SharedData::snowCoverSettings.AffectTreeTint && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoFoliageTint)) {
+		if (SharedData::snowCoverSettings.AffectTreeTint && BottledObject::TakesFoliageTint()) {
 			SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 		}
 #			elif defined(DO_ALPHA_TEST)
-		const bool snowLODTree = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowLODTree) != 0;
+		const bool snowLODTree = BottledObject::Has(BottledObject::LodTree);
 		float3 treeSnowNormal = snowNormal;
 		if (snowLODTree) {
 			treeSnowNormal = normalize(snowNormal + float3(0, 0, SnowCover::FoliageNormalBias));
@@ -4482,7 +4483,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 		float rooftopLift = 0;
 #			if !defined(LANDSCAPE) && !defined(LOD) && !defined(TREE_ANIM) && !defined(LODLANDSCAPE) && !defined(LODLANDNOISE)
-		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowRooftop) {
+		if (BottledObject::Has(BottledObject::Rooftop)) {
 			rooftopLift = SnowCover::GetRooftopLift(input.ModelPosition.z, snowSkyVisibility);
 		}
 #			endif

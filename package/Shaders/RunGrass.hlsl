@@ -1417,7 +1417,7 @@ PS_OUTPUT GRASS_PIXEL_MAIN(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif  // SCREEN_SPACE_SHADOWS
 
 #				if defined(SNOW_COVER)
-	[branch] if (SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive))
+	[branch] if (SnowCover::IsActive())
 	{
 #					if defined(SKYLIGHTING)
 		float snowSkyVisibility = SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1));
@@ -1821,7 +1821,7 @@ PS_OUTPUT GRASS_PIXEL_MAIN(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 albedo = baseColor.xyz * vertexColor;
 
 #				if defined(SNOW_COVER)
-	[branch] if (SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive))
+	[branch] if (SnowCover::IsActive())
 	{
 #					if defined(SKYLIGHTING)
 		float snowSkyVisibility = skylightingDiffuse;

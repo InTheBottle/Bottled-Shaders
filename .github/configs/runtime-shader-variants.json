@@ -1397,14 +1397,6 @@
                 ]
             }
         ],
-        "IceCover/IceCoverProbeCS.hlsl": [
-            {
-                "entry": "main",
-                "defines": [
-                    "SNOW_COVER"
-                ]
-            }
-        ],
         "SnowDeformation/SnowDeformationUpdateCS.hlsl": [
             {
                 "entry": "main",

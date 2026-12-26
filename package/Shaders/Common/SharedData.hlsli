@@ -597,7 +597,8 @@ namespace SharedData
 
 		uint EnableExpensiveFoliage;
 		float SnowHeightOffset;
-		uint2 pad;
+		uint AffectHavok;
+		uint AffectFloraTint;
 
 		float RooftopSnow;
 		float RooftopHeight;

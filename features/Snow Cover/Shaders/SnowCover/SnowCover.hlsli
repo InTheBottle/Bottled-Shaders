@@ -2,6 +2,8 @@
 #define SNOW_COVER_HLSLI
 
 #define COLOR_HSV
+#include "Common/BottledObjects.hlsli"
+#include "Common/BottledRegisters.hlsli"
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -40,13 +42,13 @@ namespace SnowCover
 	static const float MinSeasonalSaturation = 0.25;
 	static const float RooftopHeightFadeStart = 0.5;
 
-	Texture2D<float4> SnowAlbedo : register(t38);
-	Texture2D<float3> SnowNormal : register(t39);
-	Texture2D<float4> SnowRmaos : register(t40);
-	Texture2D<float4> IceAlbedo : register(t41);
-	Texture2D<float3> IceNormal : register(t42);
-	Texture2D<float4> IceRmaos : register(t43);
-	Texture2D<float> SnowMap : register(t44);
+	Texture2D<float4> SnowAlbedo : register(SNOW_ALBEDO_REGISTER);
+	Texture2D<float3> SnowNormal : register(SNOW_NORMAL_REGISTER);
+	Texture2D<float4> SnowRmaos : register(SNOW_RMAOS_REGISTER);
+	Texture2D<float4> IceAlbedo : register(SNOW_ALT_ALBEDO_REGISTER);
+	Texture2D<float3> IceNormal : register(SNOW_ALT_NORMAL_REGISTER);
+	Texture2D<float4> IceRmaos : register(SNOW_ALT_RMAOS_REGISTER);
+	Texture2D<float> SnowMap : register(SNOW_MAP_REGISTER);
 
 	bool IsActive()
 	{
@@ -304,7 +306,7 @@ namespace SnowCover
 		float env_mult = saturate(max((environment + lift / SharedData::snowCoverSettings.BlendSmoothness + disp * DisplacementInfluence), weatherMult)) - waterDist;
 		float distMult = 1;
 #		if !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LODLANDNOISE) && !defined(WORLD_MAP)
-		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowLODTree) {
+		if (BottledObject::Has(BottledObject::LodTree)) {
 			distMult = GetObjectFade(viewDist);
 		}
 #		endif
@@ -333,7 +335,7 @@ namespace SnowCover
 	static const uint NoLandscape = 0;
 	static const uint PBRLandscape = 2;
 	static const uint MixedLandscape = 3;
-	StructuredBuffer<uint> LandscapeMaterials : register(t104);
+	StructuredBuffer<uint> LandscapeMaterials : register(SNOW_LANDSCAPE_REGISTER);
 
 	bool UsesPBRLandscape(float2 worldPosition, bool nativePBR)
 	{

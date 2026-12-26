@@ -1,9 +1,22 @@
 #pragma once
 
-#include "Buffer.h"
 #include "Feature.h"
-#include "Utils/AsyncShaderSet.h"
+#include "RenderGraph/Frame/Declare.h"
 #include "Utils/Game.h"
+
+#include <mutex>
+#include <shared_mutex>
+#include <thread>
+
+namespace IceBake
+{
+	struct Tile;
+}
+
+namespace RenderGraph
+{
+	class TextureUploads;
+}
 
 // C4324: the 16-byte-aligned PerFrame member requires padding in IceCover.
 #pragma warning(push)
@@ -18,25 +31,22 @@ private:
 	static constexpr uint32_t MAX_FIRES = 64;
 	static constexpr int32_t BREAK_MAP_SIZE = 512;
 	static constexpr float BREAK_TEXEL_SIZE = 16.0f;
-	static constexpr uint32_t BREAK_MAP_SLOT = 75;
-	static constexpr uint32_t DETAIL_SIZE = 1024;
-	static constexpr uint32_t DETAIL_SLOT = 48;
+	// the break map is uploaded in tiles of this size, one bit each
+	static constexpr int32_t BREAK_TILE_SIZE = 64;
 	static constexpr uint32_t LAND_CELL_VERTICES = 32;
 	// a cell's share of the land map, its far edge is the next cell's first row
 	static constexpr uint32_t LAND_BLOCK_TEXELS = 128;
-	static constexpr uint32_t LAND_VERTEX_SLOT = 49;
 	static constexpr uint32_t MAX_LAND_BLOCKS = 256;
 	// four quads of 17 by 17 heights above a base, the base last (TESObjectLAND::LoadedLandData)
 	static constexpr uint32_t LAND_CELL_HEIGHTS = 4 * 289 + 1;
-	static constexpr uint32_t LAND_KERNELS = 4;
 	static constexpr uint32_t MAX_FOOTINGS = 64;
-	static constexpr uint32_t MAX_PROBES = MAX_FOOTINGS;
-	static constexpr uint32_t PROBE_LATENCY = 3;
-	static constexpr uint32_t BAKE_KERNELS = 10;
-	static constexpr uint32_t BAKE_UAVS = 5;
 
 public:
-	static constexpr uint32_t LAND_SLOT = 47;
+	/** @brief The textures' published ids. */
+	static constexpr std::string_view PLACED_WATER_ID = "IceCover::PlacedWater";
+	static constexpr std::string_view LAND_VERTICES_ID = "IceCover::LandVertices";
+	static constexpr std::string_view BREAK_MAP_ID = "IceCover::BreakMap";
+	static constexpr std::string_view DETAIL_ID = "IceCover::Detail";
 
 	struct Settings
 	{
@@ -75,81 +85,29 @@ public:
 	};
 	static_assert(sizeof(PerFrame) == 48 + MAX_LAND_BLOCKS / 8 + 16 * MAX_LAKES + 12 * MAX_LAKES);
 
-	struct alignas(16) BreakParams
-	{
-		int32_t Origin[2]{};
-		int32_t PreviousOrigin[2]{};
-
-		float Hours = 0.0f;
-		float RefreezeHours = 1.0f;
-		uint StampCount = 0;
-		uint Clear = 0;
-
-		float4 Stamps[MAX_STAMPS]{};
-	};
-	static_assert(sizeof(BreakParams) == 32 + 16 * MAX_STAMPS);
-
-	struct alignas(16) BakeParams
-	{
-		uint Step = 0;
-		uint Material = 0;
-		uint pad[2]{};
-	};
-	static_assert(sizeof(BakeParams) == 16);
-
-	struct alignas(16) LandParams
-	{
-		uint CellCount = 0;
-		uint Width = 0;
-		uint TriangleCount = 0;
-		uint VertexCount = 0;
-
-		uint VertexStride = 0;
-		float Scale = 1.0f;
-		float BoxHeight = 0.0f;
-		uint pad = 0;
-
-		// the water mesh's world transform, rows of its rotation
-		float4 Rotate[3]{};
-		float4 Translate{};
-		float4 BoxBounds{};
-
-		// x the slot, yz the cell, w the slots of the cells before it in x and in y
-		uint32_t Cells[MAX_LAND_BLOCKS][4]{};
-	};
-	static_assert(sizeof(LandParams) == 112 + 16 * MAX_LAND_BLOCKS);
-
-	struct alignas(16) ProbeParams
-	{
-		uint PointCount = 0;
-		uint pad[3]{};
-
-		float4 Points[MAX_PROBES]{};
-	};
-	static_assert(sizeof(ProbeParams) == 16 + 16 * MAX_PROBES);
-
 	Settings settings;
 
-	/** @brief Frozen lakes and break map origin for the water shader, or zeros when nothing is frozen. */
-	PerFrame GetCommonBufferData();
+	/** @brief The captured frame's frozen lakes and map origins, or zeros. Render side. */
+	PerFrame GetCommonBufferData() const;
+	/** @brief Advances the ice and returns what the shaders read of it. Game thread. */
+	const PerFrame& UpdateFrame();
 	/** @brief Height of the frozen surface at (x, y) for water at about z, or nothing where there is no solid ice. */
 	std::optional<float> GetIceHeight(float a_x, float a_y, float a_z) const;
 
 	/** @brief Queues a fire hit; it breaks the ice when it lands on a frozen lake, or where its flight crossed one. */
 	void QueueFire(const RE::NiPoint3& a_position, const RE::NiPoint3& a_velocity, float a_radius);
 
-	/** @brief Placed water around the player, for snow fading under rivers and ponds. */
-	ID3D11ShaderResourceView* GetLandView();
-
+	/** @brief Makes and publishes the textures and declares the client that uploads into them. */
 	void SetupResources();
-	/** @brief Updates the break map and binds the ice textures for the water pass. */
-	void Prepass();
 	void PostPostLoad();
-	/** @brief Loads the ice art at the main menu, so no frame in game waits on it. */
+	/** @brief Bakes the ice art on a worker at the main menu, so no frame in game waits on it. */
 	void DataLoaded();
 	/** @brief Holes are not saved, so a load starts with whole ice. */
 	void GameLoaded();
-	void ClearShaderCache();
+	/** @brief Nothing freezes any more: takes no more fires and lifts the floors. Game thread. */
+	void Stop();
+	/** @brief Lets go of the world's water shapes and floors. Main thread. */
+	void LeaveWorld();
 
 	void DrawSettings();
 	void LoadSettings(const json& a_json);
@@ -186,7 +144,7 @@ private:
 	// a placed water object and the flat boxes its multibounds gave, its triangles trace the water the snow fades under
 	struct WaterMesh
 	{
-		RE::NiPointer<RE::BSTriShape> shape;
+		RE::NiPointer<RE::BSTriShape> shape;  // holder: IceCover.Water
 		size_t firstBox = 0;
 		size_t boxCount = 0;
 	};
@@ -194,25 +152,18 @@ private:
 	// a placed water object as the land map traced it, with the transform its cells were built with
 	struct LandMesh
 	{
-		RE::NiPointer<RE::BSTriShape> shape;
+		RE::NiPointer<RE::BSTriShape> shape;  // holder: IceCover.Water
 		float4 bounds;
 		RE::NiTransform world;
-		// gpu copies of the engine's vertex and index buffers, made the first time it is traced
-		std::unique_ptr<Buffer> vertices;
-		std::unique_ptr<Buffer> indices;
-		uint32_t vertexCount = 0;
-		uint32_t triangleCount = 0;
-		uint32_t vertexStride = 0;
-		// the boxes its multibounds gave, traced where the engine holds no buffers for it
+		// its triangles' corners in its own space, read the first time it is traced
+		std::vector<RE::NiPoint3> corners;
+		bool read = false;
+		// the boxes its multibounds gave, traced where the engine holds no vertices for it
 		std::vector<WaterBox> boxes;
 	};
 
 	// a cell's heights as the engine stores them, copied when its land loads
-	struct LandUpload
-	{
-		uint32_t slot = 0;
-		std::array<float, LAND_CELL_HEIGHTS> heights{};
-	};
+	using CellHeights = std::array<float, LAND_CELL_HEIGHTS>;
 
 	// where an actor was probed and what the ice there showed
 	struct Footing
@@ -234,20 +185,13 @@ private:
 		float radius = 0.0f;
 	};
 
-	struct ProbeFrame
-	{
-		std::vector<Footing> footings;
-		bool pending = false;
-	};
-
 	// a box of ice under an actor standing on whole ice, the shape outlives the body that uses it
 	struct Floor
 	{
-		RE::NiPointer<RE::bhkShape> shape;
-		RE::NiPointer<RE::bhkRigidBody> body;
+		RE::NiPointer<RE::bhkShape> shape;     // holder: IceCover.Floors
+		RE::NiPointer<RE::bhkRigidBody> body;  // holder: IceCover.Floors
 	};
 
-	void UpdateFrame();
 	void PruneCells(const RE::Calendar& a_calendar);
 	void GatherLakes(RE::TESWaterSystem& a_waterSystem, const RE::NiPoint3& a_eye, bool a_freeze);
 	void AddLake(const WaterBox& a_box, const RE::NiPoint3& a_eye, bool a_river, float a_snow, float a_summer);
@@ -261,12 +205,10 @@ private:
 	void MarkCell(int32_t a_x, int32_t a_y);
 	void MarkCellsAround(int32_t a_x, int32_t a_y);
 	void MarkCellsUnder(const float4& a_bounds);
-	void QueueCells();
-	std::array<uint32_t, 4> MakeLandBuild(uint32_t a_x, uint32_t a_y) const;
-	void UploadLand();
-	bool CopyMesh(LandMesh& a_mesh);
-	void TraceMesh(LandMesh& a_mesh, LandParams& a_params, const std::vector<std::array<uint32_t, 4>>& a_builds);
-	ID3D11ShaderResourceView* GetLandVertexView() const;
+	void BuildCells();
+	void BuildCell(int32_t a_x, int32_t a_y);
+	float RingHeight(int32_t a_cellX, int32_t a_cellY, int32_t a_column, int32_t a_row) const;
+	static void ReadMesh(LandMesh& a_mesh);
 	void GatherActors(const RE::NiPoint3& a_eye);
 	void AddActor(RE::Actor* a_actor, const RE::NiPoint3& a_eye);
 	void DrainFires();
@@ -276,31 +218,25 @@ private:
 	void AddStamp(float a_x, float a_y, float a_radius, float a_strength);
 	void Crack(const RE::NiPoint3& a_position);
 	void UpdateBreakMap();
-	void DispatchProbes();
-	void RunProbes(ID3D11ComputeShader* a_shader, ID3D11Buffer* a_staging);
-	void ReadProbes();
+	void ScrollBreakMap();
+	void ApplyStamps();
+	void QueueBreakTiles();
+	float2 DecodeBreak(int32_t a_x, int32_t a_y) const;
+	float SampleBreak(float a_x, float a_y) const;
+	bool IsOpenShelf(float a_x, float a_y, float a_seed, const Lake& a_lake) const;
+	bool IsSolid(const Lake& a_lake, float a_x, float a_y) const;
+	void HoldFootings();
 	void ClearFootings();
 	void QueueFloors();
 	void UpdateFloors();
 	void RemoveFloor(RE::FormID a_actor);
-	void BindTextures();
-	bool LoadTextures();
-	void UpdateShaders();
-	void StartBake();
-	void Bake();
-	ID3D11ComputeShader* GetBreakCS();
-	ID3D11ComputeShader* GetProbeCS();
+	void BakeDetail();
 
 	PerFrame perFrame{};
-	Util::FrameChecker frame;
 	float lastHour = -1.0f;
 	// outside the peak winter months ice away from the snowy regions is too thin to stand on
 	bool peakWinter = false;
 	bool clearBreakMap = true;
-	bool texturesLoaded = false;
-	bool baked = false;
-	bool bakeFailed = false;
-	uint32_t materialSet = 0;
 	RE::TESWorldSpace* lastWorldSpace = nullptr;
 	int32_t previousOrigin[2]{};
 	std::vector<Lake> lakes;
@@ -310,12 +246,12 @@ private:
 	uint32_t lastLakeCrack = 0;
 	std::vector<Fire> fires;
 	std::mutex fireLock;
-	std::unique_ptr<Texture2D> breakMap;
-	std::unique_ptr<Texture2D> detailMap;
-	// the placed water every 32 units, stored wrapped around the world so it never moves with the grid
-	std::unique_ptr<Texture2D> landMap;
-	// every land vertex with its height in x and slope in yz, wrapped the same way
-	std::unique_ptr<Texture2D> landVertexMap;
+	// the minute a spot broke in the high 24 bits, hit strength in the low 8, 0 is whole ice, wrapped around the world
+	std::vector<uint32_t> breakMap;
+	uint64_t dirtyBreakTiles = 0;
+	// each stamped texel's strongest hole and crack this frame
+	std::vector<float2> breakHits;
+	std::vector<uint32_t> hitTexels;
 	std::vector<WaterBox> waterBoxes;
 	std::vector<WaterMesh> waterMeshes;
 	std::vector<LandMesh> landMeshes;
@@ -326,35 +262,18 @@ private:
 	std::vector<const void*> landCells;
 	std::vector<uint8_t> dirtyCells;
 	bool cellsDirty = false;
-	// heights that came in and blocks to build, both on the gpu at the next prepass
-	std::vector<LandUpload> landUploads;
-	std::vector<std::array<uint32_t, 4>> landBuilds;
-	// every loaded cell's heights, one slot to a map block
-	std::unique_ptr<Buffer> landHeights;
-	std::unique_ptr<ConstantBuffer> landParams;
-	std::array<winrt::com_ptr<ID3D11ComputeShader>, LAND_KERNELS> landKernels;
-	std::unique_ptr<ConstantBuffer> breakParams;
-	// compiled on the shader cache's pool, nothing waits on them in a frame
-	Util::AsyncShaderSet shaders;
-	bool shadersQueued = false;
-	std::array<winrt::com_ptr<ID3D11ComputeShader>, BAKE_KERNELS> bakeKernels;
-	// the bake runs one dispatch a frame, its scratch lives until the last one
-	uint32_t bakePass = 0;
-	std::array<std::unique_ptr<Texture2D>, 3> bakeScratch;
-	std::unique_ptr<Buffer> bakeSums;
-	std::unique_ptr<ConstantBuffer> bakeParams;
-	std::array<ID3D11UnorderedAccessView*, BAKE_UAVS> bakeUavs{};
-	winrt::com_ptr<ID3D11ComputeShader> breakCS;
-	std::array<RE::NiPointer<RE::NiSourceTexture>, 4> textures;
+	// every loaded cell's heights, one entry to a map block
+	std::vector<CellHeights> cellHeights;
+	// the widest grid the textures hold
+	uint32_t maxGridWidth = 0;
+	std::shared_ptr<RenderGraph::TextureUploads> uploads;
+	std::vector<std::unique_ptr<GraphResources::Texture2D>> graphTextures;
+	RenderGraph::Frame::DeclaredClient client;
+	std::jthread bakeThread;
+	// set once the tile's upload is queued
+	std::atomic<std::shared_ptr<const IceBake::Tile>> tile;
 	std::vector<Footing> footings;
-	std::vector<float4> probePoints;
-	std::unique_ptr<ConstantBuffer> probeParams;
-	std::unique_ptr<Buffer> probeBuffer;
-	std::array<winrt::com_ptr<ID3D11Buffer>, PROBE_LATENCY> probeStaging;
-	std::array<ProbeFrame, PROBE_LATENCY> probeFrames;
-	uint32_t probeWrite = 0;
-	winrt::com_ptr<ID3D11ComputeShader> probeCS;
-	// the newest read back, the floors follow it on the main thread
+	// who stands on whole ice, the floors follow them on the main thread
 	std::unordered_map<RE::FormID, Footing> held;
 	std::shared_mutex heldLock;
 	// main thread only

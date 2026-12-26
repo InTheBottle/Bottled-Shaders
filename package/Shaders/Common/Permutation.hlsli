@@ -94,12 +94,8 @@ namespace Permutation
 		static const uint WaterFlowmapAtlas = (1 << 15);
 		static const uint HairNormalFlow = (1 << 16);
 
-		static const uint NoSnow = (1 << 17);
-		static const uint NoFoliageTint = (1 << 18);
-		static const uint SnowRooftop = (1 << 19);
-		static const uint IsStarField = (1 << 19);  // Shares bit 19 with SnowRooftop (Sky.hlsl only).
-		static const uint SnowLODTree = (1 << 20);
-		static const uint IsGalaxyLayer = (1 << 20);  // Shares bit 20 with SnowLODTree (Sky.hlsl only).
+		static const uint IsStarField = (1 << 19);
+		static const uint IsGalaxyLayer = (1 << 20);
 		static const uint NightEyeEyeshine = (1 << 21);
 		static const uint NightEyeMask = (1 << 22);
 		static const uint NightEyeActor = (1 << 23);
@@ -112,7 +108,6 @@ namespace Permutation
 		// is read only in Lighting.hlsl, PlacedFire only in Effect.hlsl.
 		static const uint NeuralObjectGroupLow = (1u << 28);
 		static const uint NeuralObjectGroupHigh = (1u << 27);
-		static const uint SnowInactive = (1u << 29);
 		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
 		static const uint IsHair = (1u << 30);
 		// Geometry of a humanoid (ActorTypeNPC) actor; see NeuralRenderingCategories::Equipment.

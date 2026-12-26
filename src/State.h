@@ -493,12 +493,8 @@ public:
 		WaterFlowmapAtlas = 1 << 15,  ///< Water draw whose ObjectUV and CellTexCoordOffset hold Unified Water flowmap atlas values
 		HairNormalFlow = 1 << 16,     ///< Hair normal map holds the normal xy in RG and the flow xy in BA (HairSpecular)
 
-		NoSnow = 1 << 17,
-		NoFoliageTint = 1 << 18,
-		SnowRooftop = 1 << 19,
-		IsStarField = 1 << 19,  ///< Shares bit 19 with SnowRooftop (Sky draws only)
-		SnowLODTree = 1 << 20,
-		IsGalaxyLayer = 1 << 20,  ///< Shares bit 20 with SnowLODTree (Sky draws only)
+		IsStarField = 1 << 19,
+		IsGalaxyLayer = 1 << 20,
 		NightEyeEyeshine = 1 << 21,
 		NightEyeMask = 1 << 22,
 		NightEyeActor = 1 << 23,
@@ -512,7 +508,6 @@ public:
 		// each hook clears the bit before setting it.
 		NeuralObjectGroupLow = 1u << 28,
 		NeuralObjectGroupHigh = 1u << 27,
-		SnowInactive = 1 << 29,
 		// Hair or facial-hair head part, set by NeuralRendering::SetupGeometryCategory.
 		IsHair = 1u << 30,
 		// Humanoid (ActorTypeNPC) geometry, set by NeuralRendering::SetupGeometryCategory.

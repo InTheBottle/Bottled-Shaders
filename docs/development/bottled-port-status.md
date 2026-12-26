@@ -11,7 +11,6 @@ feature's row here, when its port lands.
 
 | Feature | What it relied on | The port is |
 |---|---|---|
-| Snow Cover, Ice Cover | Textures bound for `Lighting.hlsl`, `BSLightingShader::SetupGeometry` | Frame textures and Lighting key bits. `Integrations/TerrainShadows/` and `Integrations/TerrainVariation/` show both |
 | Snow Deformation | `SetupGeometry` on Lighting and Utility, a depth pass after `Main::RenderDepth` | Compute passes for the trail map, a frame texture, and the same displacement in the depth and colour builds |
 | Radiance Cascades | Compute in `Prepass`, a voxel grid drawn with D3D11 | Compute passes; the voxel grid needs a view set ([view-sets.md](./view-sets.md)) or the ray scene ([ray-scene.md](./ray-scene.md)) |
 | Radiance Reflections | Compute after Radiance Cascades | Compute passes, after Radiance Cascades |

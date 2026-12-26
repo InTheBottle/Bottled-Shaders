@@ -33,6 +33,7 @@
 #include "Features/DrawcallLimitFix/Integrations/PhysicalSky/PhysicalSky.h"
 #include "Features/DrawcallLimitFix/Integrations/ScreenSpaceShadows/ScreenSpaceShadows.h"
 #include "Features/DrawcallLimitFix/Integrations/Skylighting/Skylighting.h"
+#include "Features/DrawcallLimitFix/Integrations/SnowCover/SnowCover.h"
 #include "Features/DrawcallLimitFix/Integrations/SubsurfaceScattering/SubsurfaceScattering.h"
 #include "Features/DrawcallLimitFix/Integrations/TerrainBlending/TerrainBlending.h"
 #include "Features/DrawcallLimitFix/Integrations/TerrainHelper/TerrainHelper.h"
@@ -163,6 +164,17 @@ namespace DCLF::Features
 			Water::Indirect::kGlobalCubeRegister,
 			Integrations::HairSpecular::kTangentShiftRegister,
 			Integrations::WetnessEffects::kPrecipitationOcclusionRegister,
+			Integrations::SnowCover::kMaterialRegisters[0],
+			Integrations::SnowCover::kMaterialRegisters[1],
+			Integrations::SnowCover::kMaterialRegisters[2],
+			Integrations::SnowCover::kMaterialRegisters[3],
+			Integrations::SnowCover::kMaterialRegisters[4],
+			Integrations::SnowCover::kMaterialRegisters[5],
+			Integrations::SnowCover::kMapRegister,
+			Integrations::SnowCover::kPlacedWaterRegister,
+			Integrations::SnowCover::kLandVerticesRegister,
+			Integrations::SnowCover::kBreakMapRegister,
+			Integrations::SnowCover::kDetailRegister,
 		};
 
 		constexpr bool FrameTextureRegistersValid()
@@ -184,6 +196,7 @@ namespace DCLF::Features
 		// Every frame data register (Api::FrameData). None may be Core's, a frame binding's, a frame texture's, a graph buffer's or another's.
 		constexpr std::uint32_t kFrameDataRegisters[] = {
 			Shadows::Sun::kShadowLightRegister,
+			Integrations::SnowCover::kLandscapeRegister,
 		};
 
 		// Every graph buffer register range (Api::FrameGraphBuffers). None may be Core's, a frame binding's, a frame texture's or another's.
@@ -356,6 +369,11 @@ namespace DCLF::Features
 			Integrations::ExtendedMaterials::kFeatureNoGroundBlend,
 			Integrations::SubsurfaceScattering::kFeatureFixedBound,
 			Integrations::EyeShading::kFeatureEye,
+			Integrations::SnowCover::kNoSnow,
+			Integrations::SnowCover::kMovable,
+			Integrations::SnowCover::kHarvestable,
+			Integrations::SnowCover::kRooftop,
+			Integrations::SnowCover::kLodTree,
 		};
 
 		// Every property bits registration's bits of the Lighting property record. None another's.
@@ -497,15 +515,15 @@ namespace DCLF::Features
 		}
 	}
 
-	static_assert(FrameBindingRegistersValid(), "a feature's frame-binding register is Core's, another feature's, or past t127");
+	static_assert(FrameBindingRegistersValid(), "a feature's frame-binding register is Core's, another feature's, or past t191");
 	static_assert(std::size(kFrameBindingRegisters) <= Extensions::kFrameBindingSlots, "more frame bindings than ResourceAddresses embeds: grow kFrameBindingSlots");
-	static_assert(FrameTextureRegistersValid(), "a frame texture's register is below t16, past t127, Core's, a frame binding's or another frame texture's");
+	static_assert(FrameTextureRegistersValid(), "a frame texture's register is below t16, past t191, Core's, a frame binding's or another frame texture's");
 	static_assert(std::size(kFrameTextureRegisters) <= Extensions::kFrameTextureSlots, "more frame textures than a colour commit samples: grow kFrameTextureSlots");
-	static_assert(GraphBufferRegistersValid(), "a graph buffer's register is below t16, past t127, Core's, a frame binding's, a frame texture's or another graph buffer's");
+	static_assert(GraphBufferRegistersValid(), "a graph buffer's register is below t16, past t191, Core's, a frame binding's, a frame texture's or another graph buffer's");
 	static_assert(FrameDataRegistersValid(),
-		"a frame data register is below t16, past t127, Core's, a frame binding's, a frame texture's, a graph buffer's or another's");
+		"a frame data register is below t16, past t191, Core's, a frame binding's, a frame texture's, a graph buffer's or another's");
 	static_assert(FeatureTextureRegistersValid(),
-		"a material contributor's feature texture registers are not ascending, below t16, past t127, Core's, a frame binding's, a frame "
+		"a material contributor's feature texture registers are not ascending, below t16, past t191, Core's, a frame binding's, a frame "
 		"texture's, a graph buffer's, a frame data register or another contributor's, or more than MaterialRecord's feature slots");
 	static_assert(FeatureTextureSlotsDecoded(), "the feature texture registers, ascending, are not DCLFMaterialTextureIndex's slots (t80 on)");
 	static_assert(FrameConstantRowsValid(), "a frame constant row is outside Core's feature rows of PS b13 or another row's");

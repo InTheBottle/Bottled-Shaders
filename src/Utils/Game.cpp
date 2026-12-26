@@ -579,7 +579,7 @@ namespace Util
 
 	std::string_view GetCurrentWorldspaceEditorID()
 	{
-		auto* tes = globals::game::tes;
+		auto* tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
 		if (!tes || tes->interiorCell) {
 			return {};
 		}
@@ -594,7 +594,7 @@ namespace Util
 		return name;
 	}
 
-	bool IsObjectLODTree(const char* name, const RE::BSShaderProperty* property)
+	bool IsObjectLODTree(const char* name, bool twoSided)
 	{
 		if (!name) {
 			return false;
@@ -604,7 +604,7 @@ namespace Util
 		if (geometryName.size() >= treePassThrough.size() && IEquals(geometryName.substr(0, treePassThrough.size()), treePassThrough)) {
 			return true;
 		}
-		if (!property || !property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided)) {
+		if (!twoSided) {
 			return false;
 		}
 		// dyndolod object lod names, optionally with a -LargeRef suffix
@@ -707,7 +707,7 @@ namespace Util
 
 	std::optional<ExteriorGrid> GetExteriorGrid()
 	{
-		const auto* tes = globals::game::tes;
+		const auto* tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
 		if (!tes || tes->interiorCell || !tes->GetRuntimeData2().worldSpace)
 			return std::nullopt;
 		const auto* cells = tes->gridCells;
@@ -720,7 +720,7 @@ namespace Util
 	const RE::TESObjectLAND* GetLoadedLand(const ExteriorGrid& a_grid, uint32_t x, uint32_t y)
 	{
 		const RE::NiPoint3 center{ (a_grid.originX + static_cast<int32_t>(x) + 0.5f) * ExteriorCellSize, (a_grid.originY + static_cast<int32_t>(y) + 0.5f) * ExteriorCellSize, 0.0f };
-		const auto* cell = globals::game::tes->GetCell(center);
+		const auto* cell = CS_ENGINE_READ(TES, Other, globals::game::tes->GetCell(center));
 		if (!cell || !cell->IsAttached()) {
 			return nullptr;
 		}

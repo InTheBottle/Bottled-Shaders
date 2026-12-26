@@ -277,7 +277,7 @@ namespace Util
 	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback);
 
 	std::string_view GetCurrentWorldspaceEditorID();
-	bool IsObjectLODTree(const char* name, const RE::BSShaderProperty* property);
+	bool IsObjectLODTree(const char* name, bool twoSided);
 	bool IsHarvestableFlora(RE::TESObjectREFR* a_ref);
 	float GetFractionalGameMonth(const RE::Calendar& calendar);
 	float GetPrecipitationIntensity(const RE::TESWeather* weather);

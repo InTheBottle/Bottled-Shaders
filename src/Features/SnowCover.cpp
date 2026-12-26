@@ -1,14 +1,22 @@
 #include "SnowCover.h"
 
 #include "Globals.h"
+#include "RenderGraph/FileTexture.h"
+#include "RenderGraph/GraphResources.h"
+#include "RenderGraph/PublishedResources.h"
 #include "SnowCoverMath.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
 #include "TruePBR.h"
-#include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
+#include "Utils/GameThread.h"
+#include "Utils/GameWrites.h"
 #include "Utils/MathUtils.h"
 #include "Utils/Serialize.h"
 #include "Utils/UI.h"
+
+#include <DirectXTex.h>
 
 #define I18N_KEY_PREFIX "feature.snow_cover."
 
@@ -25,15 +33,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 namespace
 {
-	constexpr uint32_t LandscapeMaterialSlot = 104;
-	constexpr uint32_t MaxLandscapeUploadAttempts = 3;
 	constexpr float MaxFrameSeconds = 0.1f;
 	constexpr float MinAngleRange = 0.001f;
 	constexpr float MaxHeightOffset = 20000.0f;
 	constexpr float SnowBoundsPadding = 512.0f;
 	constexpr float MapFilterPadding = 2.0f / 255.0f;
-	constexpr float DisplacementInfluence = 5.0f;
-	constexpr float FoliageTransitionWidth = 5000.0f;
 	constexpr float SurvivalSnowOn = 0.5f;
 	constexpr float SurvivalSnowOff = 0.4f;
 	constexpr std::string_view SurvivalPlugin = "ccqdrsse001-survivalmode.esl";
@@ -42,7 +46,10 @@ namespace
 	constexpr RE::FormID SurvivalCoolArea = 0x83D;
 	constexpr RE::FormID SurvivalFreezingArea = 0x83E;
 	constexpr std::string_view UserFiresFile = "Luma_SnowCoverUser.json";
-	constexpr uint32_t SnowPassMask = static_cast<uint32_t>(State::ExtraShaderDescriptors::NoSnow) | static_cast<uint32_t>(State::ExtraShaderDescriptors::NoFoliageTint) | static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowRooftop) | static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowLODTree) | static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowInactive);
+	constexpr std::array TextureSuffixes{ ".dds", "_n.dds", "_rmaos.dds" };
+	constexpr std::string_view NeutralMapId = "SnowCover::NeutralMap";
+	// one frame texture lists every map, SceneRenderer::Api::kFrameTextureGraphIds
+	constexpr size_t MaxMaps = 8;
 
 	std::filesystem::path GetConfigPath(std::string_view name)
 	{
@@ -52,18 +59,66 @@ namespace
 		return (Util::PathHelpers::GetShadersPath() / "SnowCover") / (std::string(name) + ".json");
 	}
 
-	winrt::com_ptr<ID3D11ShaderResourceView> LoadSnowTexture(const std::filesystem::path& a_path, const std::filesystem::path& a_dataPath, std::string_view a_name)
+	std::string GetPathKey(std::string_view a_path)
 	{
-		winrt::com_ptr<ID3D11ShaderResourceView> view;
-		ImVec2 size;
-		const auto resourcePath = a_path.lexically_relative(a_dataPath).make_preferred().string();
-		if (!Util::LoadDDSTextureFromFile(globals::d3d::device, resourcePath.c_str(), view.put(), size)) {
-			logger::warn("Snow Cover: could not load {}", a_path.generic_string());
-			return view;
+		auto key = Util::ToLower(std::string(a_path));
+		std::ranges::replace(key, '/', '\\');
+		return key;
+	}
+
+	struct MapSource
+	{
+		std::string key;
+		std::filesystem::path path;
+	};
+
+	// the maps the installed worldspace configs name, the first entry stands for no map
+	const std::vector<MapSource>& GetMapSources()
+	{
+		static const auto sources = [] {
+			std::vector<MapSource> found(1);
+			std::vector<std::filesystem::path> files;
+			std::error_code ec;
+			for (std::filesystem::directory_iterator it(Util::PathHelpers::GetShadersPath() / "SnowCover", ec), end; !ec && it != end; it.increment(ec)) {
+				if (Util::IEquals(Util::PathHelpers::ToUtf8(it->path().extension()), ".json")) {
+					files.push_back(it->path());
+				}
+			}
+			std::ranges::sort(files);
+			for (const auto& file : files) {
+				const auto config = Util::FileHelpers::ReadJsonFile<json>(file, "Snow Cover");
+				if (!config || !config->is_object() || !config->contains("MapTexture") || !(*config)["MapTexture"].is_string()) {
+					continue;
+				}
+				const auto map = (*config)["MapTexture"].get<std::string>();
+				auto key = GetPathKey(map);
+				if (key.empty() || std::ranges::contains(found, key, &MapSource::key)) {
+					continue;
+				}
+				if (found.size() == MaxMaps) {
+					logger::warn("[Snow Cover] More than {} altitude maps, {} is not loaded", MaxMaps - 1, map);
+					continue;
+				}
+				found.push_back({ std::move(key), Util::JoinRelativePath(Util::PathHelpers::GetDataPath(), map).concat(".dds") });
+			}
+			return found;
+		}();
+		return sources;
+	}
+
+	// main thread, only paths under textures are the game's to load
+	RE::NiPointer<RE::NiSourceTexture> LoadGameTexture(const std::string& a_path)
+	{
+		if (!a_path.starts_with("textures\\") || !RE::BSResourceNiBinaryStream(a_path).good()) {
+			return nullptr;
 		}
-		const auto resourceName = std::format("SnowCover::{}", a_name);
-		Util::SetResourceName(view.get(), "%s", resourceName.c_str());
-		return view;
+		RE::NiPointer<RE::NiTexture> texture;
+		RE::BSShaderManager::GetTexture(a_path.c_str(), true, texture, false);
+		if (!texture || texture->GetRTTI() != globals::rtti::NiSourceTextureRTTI.get()) {
+			return nullptr;
+		}
+		auto* source = static_cast<RE::NiSourceTexture*>(texture.get());
+		return source->rendererTexture && source->rendererTexture->resourceView ? RE::NiPointer(source) : nullptr;
 	}
 
 	std::filesystem::path GetFiresPath()
@@ -106,16 +161,6 @@ namespace
 
 struct SnowCover::Hooks
 {
-	struct BSLightingShader_SetupGeometry
-	{
-		static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-		{
-			globals::features::snowCover.UpdatePassFlags(Pass);
-			func(This, Pass, RenderFlags);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
 	struct TESObjectREFR_SetLoaded3D
 	{
 		static std::uint64_t thunk(RE::TESObjectREFR* a_ref, RE::NiAVObject* a_3D)
@@ -131,9 +176,8 @@ struct SnowCover::Hooks
 
 	static void Install()
 	{
-		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::detour_thunk<TESObjectREFR_SetLoaded3D>(REL::RelocationID(19304, 19731));
-		logger::info("[SnowCover] Installed hooks - BSLightingShader_SetupGeometry, TESObjectREFR_SetLoaded3D");
+		logger::info("[SnowCover] Installed hooks - TESObjectREFR_SetLoaded3D");
 	}
 };
 
@@ -141,31 +185,57 @@ void SnowCover::PostPostLoad()
 {
 	Hooks::Install();
 	ice.PostPostLoad();
+	Snapshot::RegisterCapture(&SnowCover::Capture);
 }
 
-SnowCover::PerFrame SnowCover::GetCommonBufferData(bool inWorld)
+bool SnowCover::Block::operator==(const Block& a_other) const
 {
-	if (!loaded || !active.load(std::memory_order_relaxed) || (!inWorld && !globals::state->activeReflections) || globals::state->isLoadingMenuOpen) {
+	return active == a_other.active && map == a_other.map && landscapeMaterials == a_other.landscapeMaterials && textures == a_other.textures &&
+	       std::memcmp(&ice, &a_other.ice, sizeof(ice)) == 0 && std::memcmp(&perFrame, &a_other.perFrame, sizeof(PerFrame)) == 0;
+}
+
+void SnowCover::Capture(Snapshot::Builder& a_builder)
+{
+	auto& self = globals::features::snowCover;
+	if (!self.loaded) {
+		return;
+	}
+	const std::scoped_lock lock(self.stateLock);
+	self.ApplyMasterSwitch();
+	self.selectedFire = GetSelectedFire();
+	Block block{};
+	block.active = self.active.load(std::memory_order_relaxed);
+	if (block.active) {
+		self.UpdateFrame();
+		block.perFrame = self.perFrame;
+		block.ice = self.ice.UpdateFrame();
+		block.textures = self.textures;
+		block.textureViews = self.textureViews;
+		block.map = self.mapIndex;
+		block.landscapeMaterials = self.landscapeMaterials;
+	}
+	a_builder.Set(std::move(block));
+}
+
+SnowCover::PerFrame SnowCover::GetCommonBufferData(bool inWorld) const
+{
+	const auto* state = globals::state;
+	const auto* block = loaded ? Snapshot::CurrentBlock<Block>() : nullptr;
+	if (!block || !block->active || (!inWorld && !state->activeReflections) || state->isLoadingMenuOpen) {
 		return {};
 	}
-	if (frame.IsNewFrame()) {
-		UpdateFrame();
-	}
-	return perFrame;
+	return block->perFrame;
 }
 
 void SnowCover::UpdateFrame()
 {
-	if (!active.load(std::memory_order_relaxed)) {
-		return;
-	}
 	ZoneScopedN("SnowCover::UpdateFrame");
 	Reload();
 	bool snowing = false;
 	bool raining = false;
 	snowingDensity = 0.0f;
 	if (wsettings.EnableSnowCover && texturesLoaded && !Util::IsInterior()) {
-		if (auto* sky = globals::game::sky) {
+		if (auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky)) {
 			if (auto* weather = sky->currentWeather) {
 				snowing = weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow);
 				raining = !snowing && weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy);
@@ -173,7 +243,7 @@ void SnowCover::UpdateFrame()
 			}
 		}
 	}
-	if (auto* calendar = globals::game::calendar) {
+	if (auto* calendar = CS_ENGINE_READ(Calendar, CapturePoint, globals::game::calendar)) {
 		const float hours = calendar->GetHoursPassed();
 		const float elapsed = lastGameHours >= 0.0f ? std::max(0.0f, hours - lastGameHours) : 0.0f;
 		lastGameHours = hours;
@@ -266,59 +336,84 @@ void SnowCover::UpdateLandscapeGrid()
 		}
 	}
 
-	try {
-		const auto count = static_cast<uint32_t>(materials.size());
-		if (!landscapeMaterials || landscapeMaterialCount != count) {
-			auto buffer = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint32_t>(count), count, "SnowCover::LandscapeMaterials");
-			buffer->CreateSRV();
-			landscapeMaterials = std::move(buffer);
-			landscapeMaterialCount = count;
-		}
-		landscapeMaterials->Update(materials.data(), materials.size() * sizeof(uint32_t));
-		grid.mode = LandscapeMaterialMode::Mixed;
-		landscapeUploadFailures = 0;
-	} catch (const std::exception& e) {
-		logger::warn("Snow Cover: failed to upload landscape materials: {}", e.what());
-		if (++landscapeUploadFailures < MaxLandscapeUploadAttempts) {
-			landscapeGridDirty.store(true, std::memory_order_relaxed);
-		}
+	if (materials.size() > MAX_LANDSCAPE_CELLS) {
+		const auto pbrCells = std::ranges::count(materials, 1u);
+		grid.mode = static_cast<size_t>(pbrCells) * 2 >= materials.size() ? LandscapeMaterialMode::PBR : LandscapeMaterialMode::Legacy;
+		return;
 	}
+	landscapeMaterials = std::make_shared<const std::vector<uint32_t>>(std::move(materials));
+	grid.mode = LandscapeMaterialMode::Mixed;
+}
+
+const std::vector<std::string>& SnowCover::MapIds()
+{
+	static const auto ids = [] {
+		std::vector<std::string> names{ std::string(NeutralMapId) };
+		for (size_t i = 1; i < GetMapSources().size(); ++i) {
+			names.push_back(std::format("SnowCover::Map{}", i));
+		}
+		return names;
+	}();
+	return ids;
 }
 
 void SnowCover::SetupResources()
 {
 	ice.SetupResources();
-	resourcesReady = true;
-	if (!active.load(std::memory_order_relaxed)) {
-		return;
+	const auto folder = Util::PathHelpers::GetShadersPath() / "SnowCover";
+	for (size_t i = 0; i < defaultTextures.size(); ++i) {
+		defaultTextures[i] = RenderGraph::PublishFileTexture((folder / "default" / "main").concat(TextureSuffixes[i]), DEFAULT_TEXTURE_IDS[i]);
 	}
-	lastWorldspace.clear();
-	LoadGeometryLists();
-	LoadFireModels();
-	UpdateFrame();
+	const auto& sources = GetMapSources();
+	mapTextures.clear();
+	for (size_t i = 0; i < sources.size(); ++i) {
+		DirectX::ScratchImage image;
+		if (i == 0 || FAILED(DirectX::LoadFromDDSFile(sources[i].path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, image))) {
+			if (i != 0) {
+				logger::warn("[Snow Cover] Could not load {}", Util::PathHelpers::ToUtf8(sources[i].path));
+			}
+			DX::ThrowIfFailed(image.Initialize2D(DXGI_FORMAT_R32_FLOAT, 1, 1, 1, 1));
+			*reinterpret_cast<float*>(image.GetPixels()) = 0.5f;
+		}
+		if (auto texture = RenderGraph::MakeImageTexture(image, MapIds()[i])) {
+			PublishedResources::Publish(*texture);
+			mapTextures.push_back(std::move(texture));
+		}
+	}
 }
 
-void SnowCover::Reset()
+void SnowCover::ApplyMasterSwitch()
 {
 	const bool requested = settings.Enable != 0;
+	if (reloadRequested) {
+		reloadRequested = false;
+		lastWorldspace.clear();
+		LoadGeometryLists();
+	}
 	if (active.load(std::memory_order_relaxed) == requested) {
 		return;
 	}
 	active.store(requested, std::memory_order_relaxed);
+	lastWorldspace.clear();
 	ResetRuntimeState();
 	if (requested) {
-		LoadGeometryLists();
 		LoadFireModels();
-		if (!lastWorldspace.empty() && Util::GetCurrentWorldspaceEditorID() == lastWorldspace) {
-			TryLoadTextures();
-		}
+	} else {
+		ice.Stop();
 	}
 }
 
 void SnowCover::GameReset()
 {
+	const std::scoped_lock lock(stateLock);
 	lastWorldspace.clear();
 	ResetRuntimeState();
+}
+
+void SnowCover::LeaveWorld()
+{
+	std::scoped_lock lock(stateLock);
+	ice.LeaveWorld();
 }
 
 void SnowCover::ResetRuntimeState()
@@ -326,41 +421,36 @@ void SnowCover::ResetRuntimeState()
 	lastGameHours = -1.0f;
 	timeSnowing = 0.0f;
 	perFrame = {};
-	frame = {};
 	trackedFires.clear();
 	fireBaseCache.clear();
-	buildingBaseCache.clear();
 	fireSources.clear();
 	fireTracking.store(false, std::memory_order_relaxed);
 	survivalSnowy = false;
 	survivalSnowAmount = 0.0f;
-	if (survivalGlobal) {
-		survivalGlobal->value = 0.0f;
-	}
+	SetSurvivalGlobal(false);
 	ReleaseTextures();
 	fireMeltSnap = true;
 }
 
 void SnowCover::LoadGeometryLists()
 {
-	whitelist.clear();
-	blacklist.clear();
-	geometryNames.clear();
+	auto lists = std::make_shared<GeometryLists>();
 	std::vector<std::string> lines;
 	std::ifstream whitelistFile((Util::PathHelpers::GetShadersPath() / "SnowCover") / "whitelist.txt");
 	Util::ReadConfigLines(whitelistFile, lines);
 	const size_t whiteCount = lines.size();
 	std::ifstream blacklistFile((Util::PathHelpers::GetShadersPath() / "SnowCover") / "blacklist.txt");
 	Util::ReadConfigLines(blacklistFile, lines);
-	geometryNames.reserve(lines.size());
+	lists->names.reserve(lines.size());
 	for (size_t i = 0; i < lines.size(); ++i) {
-		const auto& name = geometryNames.emplace_back(lines[i]);
+		const auto& name = lists->names.emplace_back(lines[i]);
 		if (i < whiteCount) {
-			whitelist.insert(name.data());
+			lists->whitelist.insert(name.data());
 		} else {
-			blacklist.insert(name.data());
+			lists->blacklist.insert(name.data());
 		}
 	}
+	geometryLists.store(std::move(lists));
 }
 
 std::string SnowCover::GetFireModelKey(std::string_view a_model)
@@ -616,38 +706,37 @@ void SnowCover::LoadWorldConfig(const json& config)
 	ValidateSettings();
 }
 
-bool SnowCover::LoadTextures()
+void SnowCover::LoadTextures()
 {
-	const auto basePath = Util::PathHelpers::GetShadersPath() / "SnowCover";
-	const auto dataPath = Util::PathHelpers::GetDataPath();
-	constexpr std::array suffixes{ ".dds", "_n.dds", "_rmaos.dds" };
-	constexpr std::array names{ "SnowAlbedo", "SnowNormal", "SnowRmaos", "IceAlbedo", "IceNormal", "IceRmaos" };
-	for (size_t i = 0; i < suffixes.size(); ++i) {
-		if (!mainTexture.empty()) {
-			views[i] = LoadSnowTexture(Util::JoinRelativePath(dataPath, mainTexture).concat(suffixes[i]), dataPath, names[i]);
+	const auto load = [&](const std::filesystem::path& a_base, size_t a_first) {
+		const auto base = GetPathKey(a_base.generic_string());
+		for (size_t i = 0; i < TextureSuffixes.size(); ++i) {
+			const auto path = base + TextureSuffixes[i];
+			const auto texture = base.empty() ? nullptr : LoadGameTexture(path);
+			if (texture) {
+				textures[a_first + i] = Snapshot::EngineRef(texture.get());
+				textureViews[a_first + i] = texture->rendererTexture->resourceView;
+			} else if (!base.empty()) {
+				logger::warn("[Snow Cover] Could not load {}", path);
+			}
 		}
-		if (!views[i]) {
-			views[i] = LoadSnowTexture(basePath / "default" / (std::string("main") + suffixes[i]), dataPath, names[i]);
-		}
-		if (!alternateTexture.empty()) {
-			views[i + suffixes.size()] = LoadSnowTexture(Util::JoinRelativePath(dataPath, alternateTexture).concat(suffixes[i]), dataPath, names[i + suffixes.size()]);
-		}
-		if (!views[i + suffixes.size()]) {
-			views[i + suffixes.size()] = views[i];
-		}
-	}
-	if (!mapTexture.empty()) {
-		const auto path = Util::JoinRelativePath(dataPath, mapTexture).concat(".dds");
-		views.back() = LoadSnowTexture(path, dataPath, "SnowMap");
-		if (views.back()) {
-			Util::LoadR8HeightMapFromDDS(path, snowMap);
+	};
+	load(mainTexture, 0);
+	load(alternateTexture, TextureSuffixes.size());
+	for (size_t i = 0; i < TextureSuffixes.size(); ++i) {
+		const size_t alternate = i + TextureSuffixes.size();
+		if (!textureViews[alternate]) {
+			textures[alternate] = textures[i];
+			textureViews[alternate] = textureViews[i];
 		}
 	}
-	if (!views.back()) {
-		constexpr float neutralHeight = 0.5f;
-		views.back() = Util::CreateConstantFloatTexture(globals::d3d::device, neutralHeight, "SnowCover::SnowMap");
+	const auto& sources = GetMapSources();
+	const auto map = std::ranges::find(sources, GetPathKey(mapTexture.generic_string()), &MapSource::key);
+	mapIndex = map != sources.end() ? static_cast<uint32_t>(map - sources.begin()) : 0;
+	if (mapIndex != 0) {
+		Util::LoadR8HeightMapFromDDS(map->path, snowMap);
 	}
-	return std::ranges::all_of(views, [](const auto& view) { return view != nullptr; });
+	texturesLoaded = true;
 }
 
 void SnowCover::ReleaseTextures()
@@ -655,33 +744,11 @@ void SnowCover::ReleaseTextures()
 	texturesLoaded = false;
 	landscapeGridDirty.store(true, std::memory_order_relaxed);
 	perFrame.landscapeGrid = {};
-	ID3D11ShaderResourceView* empty[std::tuple_size_v<decltype(views)>]{};
-	if (globals::d3d::context) {
-		globals::d3d::context->PSSetShaderResources(FIRST_SRV_SLOT, static_cast<uint32_t>(views.size()), empty);
-		if (landscapeMaterials) {
-			globals::d3d::context->PSSetShaderResources(LandscapeMaterialSlot, 1, empty);
-		}
-	}
 	landscapeMaterials.reset();
-	landscapeMaterialCount = 0;
-	for (auto& view : views) {
-		view = nullptr;
-	}
+	textures = {};
+	textureViews = {};
+	mapIndex = 0;
 	snowMap = {};
-}
-
-bool SnowCover::TryLoadTextures()
-{
-	try {
-		texturesLoaded = LoadTextures();
-	} catch (const std::exception& e) {
-		logger::error("Snow Cover: {}: {}", lastWorldspace, e.what());
-	}
-	if (!texturesLoaded) {
-		ReleaseTextures();
-		status = T(TKEY("texture_failed"), "Required snow textures could not be loaded. See the log for details.");
-	}
-	return texturesLoaded;
 }
 
 void SnowCover::Reload()
@@ -695,7 +762,6 @@ void SnowCover::Reload()
 	ReleaseTextures();
 	trackedFires.clear();
 	fireBaseCache.clear();
-	buildingBaseCache.clear();
 	fireSources.clear();
 	fireTracking.store(false, std::memory_order_relaxed);
 	fireMeltSnap = true;
@@ -711,10 +777,8 @@ void SnowCover::Reload()
 			return;
 		}
 		LoadWorldConfig(json::parse(file));
-		if (!TryLoadTextures()) {
-			return;
-		}
-		status = T(TKEY("loaded"), "Worldspace config loaded.");
+		LoadTextures();
+		status = mapIndex != 0 || mapTexture.empty() ? T(TKEY("loaded"), "Worldspace config loaded.") : T(TKEY("map_restart"), "Worldspace config loaded. The new altitude map loads after a restart.");
 	} catch (const std::exception& e) {
 		wsettings.EnableSnowCover = false;
 		status = T(TKEY("config_failed"), "Could not load the snow config. See the log for details.");
@@ -767,29 +831,9 @@ void SnowCover::ValidateSettings()
 	}
 }
 
-void SnowCover::Prepass()
-{
-	BindSnow();
-	ice.Prepass();
-}
-
-void SnowCover::BindSnow()
-{
-	if (loaded && active.load(std::memory_order_relaxed) && wsettings.EnableSnowCover && texturesLoaded) {
-		ID3D11ShaderResourceView* srvs[std::tuple_size_v<decltype(views)>]{};
-		for (size_t i = 0; i < views.size(); ++i) {
-			srvs[i] = views[i].get();
-		}
-		globals::d3d::context->PSSetShaderResources(FIRST_SRV_SLOT, (uint)views.size(), srvs);
-		if (perFrame.landscapeGrid.mode == LandscapeMaterialMode::Mixed) {
-			auto* materials = landscapeMaterials->SRV();
-			globals::d3d::context->PSSetShaderResources(LandscapeMaterialSlot, 1, &materials);
-		}
-	}
-}
-
 void SnowCover::LoadSettings(json& o_json)
 {
+	const std::scoped_lock lock(stateLock);
 	settings = o_json;
 	const FireMeltSettings defaults{};
 	fireMeltSettings.Enabled = o_json.value("FireMeltEnabled", defaults.Enabled);
@@ -798,13 +842,11 @@ void SnowCover::LoadSettings(json& o_json)
 	survivalEnabled = o_json.value("SurvivalEnabled", true);
 	ice.LoadSettings(o_json.value("Ice", json::object()));
 	ValidateSettings();
-	if (!resourcesReady) {
-		active.store(settings.Enable != 0, std::memory_order_relaxed);
-	}
 }
 
 void SnowCover::SaveSettings(json& o_json)
 {
+	const std::scoped_lock lock(stateLock);
 	o_json = settings;
 	o_json["FireMeltEnabled"] = fireMeltSettings.Enabled;
 	o_json["FireMeltRadiusScale"] = fireMeltSettings.RadiusScale;
@@ -815,15 +857,13 @@ void SnowCover::SaveSettings(json& o_json)
 
 void SnowCover::RestoreDefaultSettings()
 {
+	const std::scoped_lock lock(stateLock);
 	settings = {};
 	fireMeltSettings = {};
 	survivalEnabled = true;
 	SummerHeightOffset = DEFAULT_SUMMER_SNOW_ALTITUDE;
 	WinterHeightOffset = DEFAULT_WINTER_SNOW_ALTITUDE;
 	ice.RestoreDefaultSettings();
-	if (!resourcesReady) {
-		active.store(false, std::memory_order_relaxed);
-	}
 }
 
 void SnowCover::QueueFireSource(RE::TESObjectREFR* a_ref)
@@ -837,7 +877,7 @@ void SnowCover::QueueFireSource(RE::TESObjectREFR* a_ref)
 
 void SnowCover::SeedFireSources()
 {
-	if (auto* tes = globals::game::tes) {
+	if (auto* tes = CS_ENGINE_READ(TES, CapturePoint, globals::game::tes)) {
 		tes->ForEachReference(std::bind_front(&SnowCover::SeedFireSource, this));
 	}
 }
@@ -905,7 +945,7 @@ void SnowCover::UpdateFireSources()
 		fire.seen = false;
 	}
 	fireClusters.clear();
-	auto* player = globals::game::player;
+	auto* player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player);
 	if (!player) {
 		return;
 	}
@@ -953,7 +993,7 @@ void SnowCover::UpdateFireSources()
 
 void SnowCover::UpdateFireMelt()
 {
-	if (!perFrame.wsettings.EnableSnowCover || !fireMeltSettings.Enabled || fireMeltSettings.Strength <= 0.0f || globals::state->isLoadingMenuOpen) {
+	if (!perFrame.wsettings.EnableSnowCover || !fireMeltSettings.Enabled || fireMeltSettings.Strength <= 0.0f) {
 		fireTracking.store(false, std::memory_order_relaxed);
 		fireSources.clear();
 		trackedFires.clear();
@@ -988,7 +1028,7 @@ void SnowCover::UploadFireMelt()
 	fireMelt.Count = 0;
 	fireMelt.Strength = fireMeltSettings.Strength;
 	fireMelt.RadiusScale = fireMeltSettings.RadiusScale;
-	auto* player = globals::game::player;
+	auto* player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player);
 	if (trackedFires.empty() || !player) {
 		return;
 	}
@@ -1015,79 +1055,18 @@ void SnowCover::UploadFireMelt()
 	}
 }
 
-void SnowCover::UpdatePassFlags(const RE::BSRenderPass* pass)
+bool SnowCover::IsBuilding(const RE::TESObjectREFR& a_reference)
 {
-	auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
-	descriptor &= ~SnowPassMask;
-	if (!active.load(std::memory_order_relaxed) || !wsettings.EnableSnowCover || !texturesLoaded || !pass || !pass->geometry) {
-		return;
-	}
-	uint32_t flags = 0;
-	auto* reference = pass->geometry->GetUserData();
-	const char* name = pass->geometry->name.data();
-	const bool actor = reference && reference->IsActor();
-	const bool movable = reference && reference->CanBeMoved();
-	const bool animated = pass->geometry->HasAnimation() || (reference && reference->GetBaseObject() && reference->GetBaseObject()->IsBoundAnimObject());
-	if (actor || blacklist.contains(name) || ((animated || movable) && !whitelist.contains(name) && !(settings.AffectHavok && movable))) {
-		flags |= static_cast<uint32_t>(State::ExtraShaderDescriptors::NoSnow);
-	}
-	if (!settings.AffectFloraTint && Util::IsHarvestableFlora(reference)) {
-		flags |= static_cast<uint32_t>(State::ExtraShaderDescriptors::NoFoliageTint);
-	}
-	if (settings.RooftopSnow > 0.0f && IsBuilding(reference)) {
-		flags |= static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowRooftop);
-	}
-	if (!reference && Util::IsObjectLODTree(name, pass->shaderProperty)) {
-		flags |= static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowLODTree);
-	}
-	if (IsSnowFree(pass, flags)) {
-		flags |= static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowInactive);
-	}
-	descriptor |= flags;
-}
-
-bool SnowCover::IsBuilding(RE::TESObjectREFR* reference)
-{
-	auto* base = reference ? reference->GetBaseObject() : nullptr;
+	auto* base = const_cast<RE::TESObjectREFR&>(a_reference).GetBaseObject();
 	if (!base || (base->GetFormType() != RE::FormType::Static && base->GetFormType() != RE::FormType::MovableStatic)) {
 		return false;
 	}
-	if (const auto found = buildingBaseCache.find(base->GetFormID()); found != buildingBaseCache.end()) {
-		return found->second;
+	static thread_local std::unordered_map<RE::FormID, bool> cache;
+	const auto [found, added] = cache.try_emplace(base->GetFormID(), false);
+	if (added) {
+		found->second = Util::IsArchitecturalModel(base->As<RE::TESModel>());
 	}
-	const bool building = Util::IsArchitecturalModel(base->As<RE::TESModel>());
-	buildingBaseCache.emplace(base->GetFormID(), building);
-	return building;
-}
-
-bool SnowCover::IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const
-{
-	using Material = RE::BSShaderMaterial::Feature;
-	const auto* property = pass->shaderProperty;
-	const auto* material = property ? property->material : nullptr;
-	if (!material || perFrame.TimeSnowing > 0.0f) {
-		return false;
-	}
-	const auto feature = material->GetFeature();
-	if (feature == Material::kMultiTexLand || feature == Material::kMultiTexLandLODBlend || feature == Material::kLODLand || feature == Material::kLODLandNoise) {
-		return false;
-	}
-	const bool tree = feature == Material::kTreeAnim || (flags & static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowLODTree)) != 0;
-	if (!tree && (flags & static_cast<uint32_t>(State::ExtraShaderDescriptors::NoSnow)) != 0) {
-		return true;
-	}
-	float displacement = 0.5f;
-	if (property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexLighting) && IsMaterialOfType<BSLightingShaderMaterialPBR>(material)) {
-		displacement = 0.5f * std::max(0.0f, static_cast<const BSLightingShaderMaterialPBR*>(material)->GetDisplacementScale());
-	}
-	const auto& bound = pass->geometry->worldBound;
-	const float radius = std::max(bound.radius, 0.0f);
-	const float rooftop = (flags & static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowRooftop)) != 0 ? settings.RooftopSnow : 0.0f;
-	const auto environment = GetSnowEnvironment(bound.center.x - radius, bound.center.y - radius, bound.center.x + radius, bound.center.y + radius, bound.center.z + radius + rooftop);
-	if (!environment || !(*environment + DisplacementInfluence * displacement < 0.0f)) {
-		return false;
-	}
-	return !tree || !wsettings.AffectTreeTint || *environment < wsettings.FoliageHeightOffset / FoliageTransitionWidth;
+	return found->second;
 }
 
 std::optional<float> SnowCover::GetSnowEnvironment(float a_minX, float a_minY, float a_maxX, float a_maxY, float a_top) const
@@ -1099,25 +1078,9 @@ std::optional<float> SnowCover::GetSnowEnvironment(float a_minX, float a_minY, f
 	return (a_top + SnowBoundsPadding - settings.SnowHeightOffset + (*mapMaximum + MapFilterPadding - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / wsettings.BlendSmoothness;
 }
 
-void SnowCover::UpdateGrassPassFlags(const float* a_lo, const float* a_hi, float a_padding)
-{
-	auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
-	descriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowInactive);
-	if (!active.load(std::memory_order_relaxed) || !wsettings.EnableSnowCover || !texturesLoaded || perFrame.TimeSnowing > 0.0f || a_lo[0] > a_hi[0]) {
-		return;
-	}
-	const auto environment = GetSnowEnvironment(a_lo[0] - a_padding, a_lo[1] - a_padding, a_hi[0] + a_padding, a_hi[1] + a_padding, a_hi[2] + a_padding);
-	if (!environment || !(*environment < 0.0f)) {
-		return;
-	}
-	if (wsettings.AffectGrassTint && !(*environment < wsettings.FoliageHeightOffset / FoliageTransitionWidth)) {
-		return;
-	}
-	descriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowInactive);
-}
-
 void SnowCover::DataLoaded()
 {
+	LoadGeometryLists();
 	ice.DataLoaded();
 	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
 		events->AddEventSink<RE::TESCellFullyLoadedEvent>(this);
@@ -1125,7 +1088,7 @@ void SnowCover::DataLoaded()
 	if (survivalGlobal) {
 		return;
 	}
-	auto* handler = RE::TESDataHandler::GetSingleton();
+	auto* handler = CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton());
 	if (!handler) {
 		return;
 	}
@@ -1236,7 +1199,7 @@ std::optional<float> SnowCover::IceSnowMaximum(float a_minX, float a_minY, float
 void SnowCover::UpdateSurvival()
 {
 	float amount = 0.0f;
-	const auto* player = globals::game::player;
+	const auto* player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player);
 	if (survivalEnabled && survivalGlobal && player && !Util::IsInterior()) {
 		amount = SnowAmountAt(player->GetPosition());
 	}
@@ -1246,7 +1209,15 @@ void SnowCover::UpdateSurvival()
 	} else if (amount >= SurvivalSnowOn) {
 		survivalSnowy = true;
 	}
-	if (survivalGlobal) {
-		survivalGlobal->value = survivalSnowy ? 1.0f : 0.0f;
+	SetSurvivalGlobal(survivalSnowy);
+}
+
+void SnowCover::SetSurvivalGlobal(bool a_snowy)
+{
+	const float value = a_snowy ? 1.0f : 0.0f;
+	if (!survivalGlobal || survivalValue == value) {
+		return;
 	}
+	survivalValue = value;
+	GameThread::Write(GameWrite::kSnowSurvivalCold, [global = survivalGlobal, value] { global->value = value; });
 }

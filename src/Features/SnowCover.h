@@ -3,9 +3,15 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "IceCover.h"
+#include "Snapshot/FrameSnapshot.h"
 #include "State.h"
 #include "Utils/Game.h"
 #include "Utils/HeightMap.h"
+
+namespace GraphResources
+{
+	class Texture2D;
+}
 
 // C4324: the 16-byte-aligned PerFrame member requires padding in SnowCover.
 #pragma warning(push)
@@ -41,7 +47,7 @@ private:
 	static constexpr float DEFAULT_WINTER_SNOW_ALTITUDE = -19500.0f;
 	static constexpr uint DEFAULT_PEAK_SUMMER_MONTH = 6;
 	static constexpr uint DEFAULT_PEAK_WINTER_MONTH = 0;
-	static constexpr uint32_t FIRST_SRV_SLOT = 38;
+	static constexpr uint32_t MATERIAL_TEXTURES = 6;
 	static constexpr uint32_t MAX_FIRE_MELT_SOURCES = 8;
 	static constexpr uint32_t MAX_TRACKED_FIRES = 64;
 	static constexpr float FIRE_MELT_MAX_DISTANCE = 16384.0f;
@@ -57,7 +63,6 @@ private:
 public:
 	std::string GetName() override { return "Snow Cover"; }
 	std::string GetShortName() override { return "SnowCover"; }
-	bool HasRenderGraphPort() const override { return false; }
 	std::string_view GetCategory() const override { return FeatureCategories::kSky; }
 	std::string_view GetShaderDefineName() override { return "SNOW_COVER"; }
 
@@ -229,6 +234,14 @@ public:
 	std::vector<FireCluster> fireClusters;
 	std::vector<std::pair<float, uint32_t>> fireOrder;
 	std::unordered_map<std::string, float> fireModels;
+	// the model of the console's selected reference and the size it would get, for the fire list
+	struct SelectedFire
+	{
+		std::string key;
+		float radius = 0.0f;
+	};
+	std::optional<SelectedFire> selectedFire;
+	static std::optional<SelectedFire> GetSelectedFire();
 	std::unordered_set<std::string> userFireModels;
 	std::unordered_map<RE::FormID, const float*> fireBaseCache;
 	bool fireMeltSnap = true;
@@ -243,11 +256,45 @@ public:
 	void LoadFireModels();
 	void SaveUserFire(const std::string& a_model, std::optional<float> a_radius);
 	void DrawFireModels();
-	void UpdateGrassPassFlags(const float* a_lo, const float* a_hi, float a_padding);
 
-	PerFrame GetCommonBufferData(bool inWorld);
+	/** @brief What the render side reads of a game update. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::SnowCover;
 
-	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 7> views;
+		bool active = false;
+		PerFrame perFrame{};
+		IceCover::PerFrame ice{};
+		// Main albedo, normal and rmaos, then the alternative material's. A null view reads the shipped default.
+		std::array<Snapshot::EngineRef, MATERIAL_TEXTURES> textures{};
+		std::array<void*, MATERIAL_TEXTURES> textureViews{};
+		uint32_t map = 0;  // index into MapIds()
+		std::shared_ptr<const std::vector<uint32_t>> landscapeMaterials;
+		bool operator==(const Block& a_other) const;
+	};
+	static constexpr uint32_t MAX_LANDSCAPE_CELLS = 1024;
+	static constexpr std::array<std::string_view, 3> DEFAULT_TEXTURE_IDS{ "SnowCover::DefaultAlbedo", "SnowCover::DefaultNormal", "SnowCover::DefaultRmaos" };
+
+	/** @brief Game thread. Advances the snow and sets the block. */
+	static void Capture(Snapshot::Builder& a_builder);
+	/** @brief Render side. */
+	PerFrame GetCommonBufferData(bool inWorld) const;
+	/** @brief Published ids of the altitude maps the shipped worldspace configs name, the neutral map first. */
+	static const std::vector<std::string>& MapIds();
+
+	/** @brief Geometry names that always or never take snow. */
+	struct GeometryLists
+	{
+		std::vector<RE::BSFixedString> names;
+		std::unordered_set<const char*> whitelist;
+		std::unordered_set<const char*> blacklist;
+	};
+	/** @brief Any thread. */
+	std::shared_ptr<const GeometryLists> GetGeometryLists() const { return geometryLists.load(); }
+	/** @brief Whether the reference's base is a static with an architecture or dungeon model. */
+	static bool IsBuilding(const RE::TESObjectREFR& a_reference);
+	/** @brief Whether this worldspace has an altitude map and its snow is on. Game thread. */
+	bool IsSnowReady() const { return loaded && perFrame.wsettings.EnableSnowCover; }
 
 	std::string status;
 	std::string lastWorldspace;
@@ -268,25 +315,18 @@ public:
 	float WinterHeightOffset = DEFAULT_WINTER_SNOW_ALTITUDE;
 
 	float lastGameHours = -1.0f;
-	Util::FrameChecker frame;
 	float timeSnowing = 0.0f;
 	float snowingDensity = 0.0f;
-	std::vector<RE::BSFixedString> geometryNames;
-	std::unordered_set<const char*> whitelist;
-	std::unordered_set<const char*> blacklist;
 
+	/** @brief Publishes the default material and the altitude maps. */
 	void SetupResources() override;
-	/** @brief Applies the master switch without recompiling shaders. */
-	void Reset() override;
-	void Prepass() override;
-	/** @brief Binds snow textures for cubemap materials. */
-	void ReflectionsPrepass() override { BindSnow(); }
 	/** @brief Adds an optional snow condition to Survival Mode's region spell. */
 	void DataLoaded() override;
 	void PostPostLoad() override;
 	void GameReset() override;
 	void GameLoaded() override { ice.GameLoaded(); }
-	void ClearShaderCache() override { ice.ClearShaderCache(); }
+	/** @brief The world's end, main thread. */
+	void LeaveWorld();
 
 	void DrawSettings() override;
 	bool HasDebugSection() const override { return true; }
@@ -306,19 +346,24 @@ public:
 
 private:
 	struct Hooks;
+	// the capture on the game thread and the menu on the render thread both change the state below
+	mutable std::recursive_mutex stateLock;
 	std::atomic<bool> active{ false };
-	bool resourcesReady = false;
+	bool reloadRequested = false;
 	bool texturesLoaded = false;
+	void ApplyMasterSwitch();
 	void ResetRuntimeState();
-	void BindSnow();
 	void UpdateFrame();
 	void UpdateLandscapeGrid();
-	void UpdatePassFlags(const RE::BSRenderPass* pass);
 	RE::BSEventNotifyControl ProcessEvent(const RE::TESCellFullyLoadedEvent*, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*) override;
 	std::atomic<bool> landscapeGridDirty{ true };
-	std::unique_ptr<StructuredBuffer> landscapeMaterials;
-	uint32_t landscapeMaterialCount = 0;
-	uint32_t landscapeUploadFailures = 0;
+	std::shared_ptr<const std::vector<uint32_t>> landscapeMaterials;
+	std::atomic<std::shared_ptr<const GeometryLists>> geometryLists;
+	std::array<std::unique_ptr<GraphResources::Texture2D>, 3> defaultTextures;
+	std::vector<std::unique_ptr<GraphResources::Texture2D>> mapTextures;
+	std::array<Snapshot::EngineRef, MATERIAL_TEXTURES> textures{};
+	std::array<void*, MATERIAL_TEXTURES> textureViews{};
+	uint32_t mapIndex = 0;
 	std::vector<RE::FormID> fireQueue;
 	std::vector<RE::FormID> fireDrain;
 	RE::BSSpinLock fireQueueLock;
@@ -331,20 +376,18 @@ private:
 	std::optional<float> GetSnowEnvironment(float a_minX, float a_minY, float a_maxX, float a_maxY, float a_top) const;
 	void LoadGeometryLists();
 	void LoadWorldConfig(const json& config);
-	bool LoadTextures();
-	bool TryLoadTextures();
+	void LoadTextures();
 	void ValidateSettings();
 	void DrawWorldSettings();
 	void DrawMaterialSettings();
-	bool IsBuilding(RE::TESObjectREFR* ref);
-	bool IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const;
 	void UpdateSurvival();
 	void ReleaseTextures();
 	Util::HeightMap snowMap;
-	std::unordered_map<RE::FormID, bool> buildingBaseCache;
 	bool survivalSnowy = false;
 	float survivalSnowAmount = 0.0f;
+	void SetSurvivalGlobal(bool a_snowy);
 	RE::TESGlobal* survivalGlobal = nullptr;
+	float survivalValue = 0.0f;
 };
 
 #pragma warning(pop)

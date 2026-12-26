@@ -998,7 +998,7 @@ bool SnowDeformation::IsActiveContext() const
 bool SnowDeformation::IsSnowCoverActive() const
 {
 	const auto& snowCover = globals::features::snowCover;
-	return settings.UseSnowCover && snowCover.loaded && snowCover.wsettings.EnableSnowCover && snowCover.views[6];
+	return settings.UseSnowCover && snowCover.loaded && snowCover.IsSnowReady();
 }
 
 void SnowDeformation::ClearLevel(Level& a_level)
@@ -2050,16 +2050,16 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		ID3D11Buffer* liveBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 		ID3D11Buffer* sharedBuffers[2] = { snapshotValid ? sharedSnapshot.get() : liveBuffers[0], snapshotValid ? featureSnapshot.get() : liveBuffers[1] };
 		ID3D11SamplerState* samplers[2] = { linearSampler.get(), fieldSampler.get() };
-		ID3D11ShaderResourceView* snowMap = a_gateSnowCover ? globals::features::snowCover.views[6].get() : nullptr;
+		ID3D11ShaderResourceView* snowMap = nullptr;
 		ID3D11ShaderResourceView* probes = nullptr;
 		// placed rivers and ponds the cell water misses, snow fades under them
-		ID3D11ShaderResourceView* landView = a_gateSnowCover ? globals::features::snowCover.ice.GetLandView() : nullptr;
+		ID3D11ShaderResourceView* landView = nullptr;
 
 		globals::profiler->BeginPass(fine ? "SnowDeformation::Update" : "SnowDeformation::UpdateCoarse");
 		context->CSSetConstantBuffers(0, 1, constants);
 		context->CSSetConstantBuffers(5, 2, sharedBuffers);
 		context->CSSetSamplers(0, 2, samplers);
-		context->CSSetShaderResources(IceCover::LAND_SLOT, 1, &landView);
+		context->CSSetShaderResources(47, 1, &landView);
 
 		if (entryCount > 0) {
 			EnsureFieldTextures();
@@ -2105,7 +2105,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		ID3D11UnorderedAccessView* nullUAV = nullptr;
 		ID3D11Buffer* nullBuffer = nullptr;
 		context->CSSetShaderResources(0, 8, nullResources);
-		context->CSSetShaderResources(IceCover::LAND_SLOT, 1, nullResources);
+		context->CSSetShaderResources(47, 1, nullResources);
 		context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
 		context->CSSetConstantBuffers(0, 1, &nullBuffer);
 		context->CSSetConstantBuffers(5, 2, liveBuffers);

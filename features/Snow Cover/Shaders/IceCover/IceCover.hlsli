@@ -1,7 +1,9 @@
+#include "Common/BottledRegisters.hlsli"
+
 namespace IceCover
 {
-	// placed water every 32 units, wrapped around the world one cell to a block (IceCover::UploadLand)
-	Texture2D<float> PlacedWater : register(t47);
+	// placed water every 32 units, wrapped around the world one cell to a block (IceCover::BuildCell)
+	Texture2D<float> PlacedWater : register(ICE_PLACED_WATER_REGISTER);
 
 	static const float LandSpacing = 128.0;
 	static const int WaterScale = 4;
@@ -55,8 +57,8 @@ namespace IceCover
 	}
 
 #if !defined(ICE_COVER_LAND_ONLY)
-	// land vertices 128 units apart, height in x and slope in yz, wrapped the same way one cell to a block (IceCover::UploadLand)
-	Texture2D<float4> LandVertices : register(t49);
+	// land vertices 128 units apart, height in x and slope in yz, wrapped the same way one cell to a block (IceCover::BuildCell)
+	Texture2D<float4> LandVertices : register(ICE_LAND_VERTICES_REGISTER);
 
 	// callers keep the vertex inside the grid, NoLand while its cell's block is still being built
 	float4 LoadVertex(int2 vertex)
@@ -68,9 +70,9 @@ namespace IceCover
 	}
 
 	// break map packs the minute a spot broke in the high 24 bits and the hit strength in the low 8
-	Texture2D<uint> BreakMap : register(t75);
+	Texture2D<uint> BreakMap : register(ICE_BREAK_MAP_REGISTER);
 	// baked at load: slice 0 shard centre offset, edge distance and random, slice 1 ice normal in xz, shore noise in y and ao in w, slice 2 ice albedo and roughness, slice 3 distance to the crack centre lines, their strength and the way to them
-	Texture2DArray<float4> DetailMap : register(t48);
+	Texture2DArray<float4> DetailMap : register(ICE_DETAIL_REGISTER);
 
 	// fast reaches keep this much of the shelf, matches FastShelf in IceCover.cpp
 	static const float FastShelf = 0.35;
@@ -362,7 +364,6 @@ namespace IceCover
 		return 1.0;
 	}
 
-#if !defined(ICE_COVER_PROBE)
 	// one random disc per cell, discs smaller than a pixel fade instead of turning into hard specks
 	float Speck(float2 p, uint salt, float chance, float minRadius, float maxRadius, float aa)
 	{
@@ -469,8 +470,8 @@ namespace IceCover
 		return any(local < 0.0) || any(local >= float(SharedData::iceCoverSettings.LandSize));
 	}
 
-	// snow cover's height map, bound for the whole frame (SnowCover::BindSnow)
-	Texture2D<float> FarSnowMap : register(t44);
+	// snow cover's height map, bound for the whole frame
+	Texture2D<float> FarSnowMap : register(SNOW_MAP_REGISTER);
 
 	// matches FreezeSnowAmount and SeaHeightTolerance in IceCover.cpp
 	static const float FreezeSnowAmount = 0.5;
@@ -678,6 +679,5 @@ namespace IceCover
 		const int2 noiseTexel = int2(floor(position.xy * (ShardTexels / ShoreNoiseTile))) & (int(ShardTexels) - 1);
 		return cover * GetShoreFade(toWater, DetailMap.Load(int4(noiseTexel, 1, 0)).y);
 	}
-#endif
 #endif
 }

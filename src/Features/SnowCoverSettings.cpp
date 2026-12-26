@@ -1,5 +1,6 @@
 #include "SnowCover.h"
 
+#include "Snapshot/EngineReads.h"
 #include "Utils/DebugSection.h"
 #include "Utils/UI.h"
 
@@ -18,6 +19,7 @@ namespace
 
 void SnowCover::DrawSettings()
 {
+	const std::scoped_lock lock(stateLock);
 	ImGui::Checkbox(T(TKEY("master_enabled"), "Enable Winter Cover"), reinterpret_cast<bool*>(&settings.Enable));
 	if (auto tooltip = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("master_enabled_tip"), "Enables seasonal snow, frozen lakes, foliage tint, fire melting and Survival Mode cold."));
@@ -75,9 +77,7 @@ void SnowCover::DrawSettings()
 			ImGui::TextUnformatted(lastWorldspace.c_str());
 			ImGui::TextWrapped("%s", status.c_str());
 			if (Util::Button(T(TKEY("reload"), "Reload config"))) {
-				lastWorldspace.clear();
-				LoadGeometryLists();
-				UpdateFrame();
+				reloadRequested = true;
 			}
 			ImGui::SameLine();
 			if (Util::Button(T(TKEY("save"), "Save worldspace config"))) {
@@ -104,25 +104,34 @@ void SnowCover::DrawDebugSection()
 	if (!section) {
 		return;
 	}
+	const std::scoped_lock lock(stateLock);
 	ImGui::Text(T(TKEY("debug_snow_depth"), "Snowfall depth: %.3f"), timeSnowing);
 	ImGui::Text(T(TKEY("debug_snow_density"), "Snowfall density: %.3f"), snowingDensity);
 }
 
-void SnowCover::DrawFireModels()
+std::optional<SnowCover::SelectedFire> SnowCover::GetSelectedFire()
 {
-	const auto selected = RE::Console::GetSelectedRef();
+	const auto selected = CS_ENGINE_READ(UI, CapturePoint, RE::Console::GetSelectedRef());
 	auto* base = selected ? selected->GetBaseObject() : nullptr;
 	const auto* model = base ? base->As<RE::TESModel>() : nullptr;
 	if (!model || !model->GetModel() || !*model->GetModel()) {
+		return std::nullopt;
+	}
+	return SelectedFire{ GetFireModelKey(model->GetModel()), GetDefaultFireRadius(base, FIRE_MELT_MIN_RADIUS, FIRE_MELT_MAX_RADIUS) };
+}
+
+void SnowCover::DrawFireModels()
+{
+	if (!selectedFire) {
 		ImGui::TextDisabled("%s", T(TKEY("fire_select"), "Click a fire in the console to add it to the fire list."));
 		return;
 	}
-	const auto key = GetFireModelKey(model->GetModel());
+	const auto key = selectedFire->key;
 	ImGui::TextUnformatted(key.c_str());
 	const auto found = fireModels.find(key);
 	if (found == fireModels.end()) {
 		if (Util::Button(T(TKEY("fire_add"), "Add to JSON"))) {
-			SaveUserFire(key, GetDefaultFireRadius(base, FIRE_MELT_MIN_RADIUS, FIRE_MELT_MAX_RADIUS));
+			SaveUserFire(key, selectedFire->radius);
 		}
 		return;
 	}
