@@ -12,8 +12,9 @@
  * @brief Neural Rendering on the render graph.
  *
  * With the D3D12 renderer the model is a pass of the frame it edits. Feature 18 has no Vulkan entry point, so with Vulkan the model
- * runs on its own D3D12 device beside the graph: each frame hands over its proxy and guides at the end, and the next frame applies the
- * answer along its motion vectors. Render thread throughout. Free of ORG and Vulkan includes.
+ * runs on its own D3D12 device beside the graph, between a pass on the graphics queue and one on the compute queue. Without a compute
+ * queue each frame hands over its proxy and guides at the end, and the next frame applies the answer along its motion vectors.
+ * Render thread throughout. Free of ORG and Vulkan includes.
  */
 class ORGNeuralRendering : public RenderGraph::Port<ORGNeuralRendering>
 {

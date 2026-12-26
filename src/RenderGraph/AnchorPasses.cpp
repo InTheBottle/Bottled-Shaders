@@ -783,12 +783,14 @@ namespace RenderGraph::AnchorPasses
 		return true;
 	}
 
-	void Builder::Push(std::string_view a_step, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution)
+	void Builder::Push(std::string_view a_step, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution,
+		FrameAnchors::PassQueue a_queue)
 	{
 		passes.push_back({ .name = std::format("{}.{}", prefix, a_step),
 			.anchor = anchor,
 			.order = orderBase + static_cast<std::int32_t>(passes.size()),
 			.kind = a_kind,
+			.queue = a_queue,
 			.make = std::move(a_make),
 			.atExecution = a_atExecution });
 	}
@@ -880,13 +882,14 @@ namespace RenderGraph::AnchorPasses
 		Push(step, FrameAnchors::PassKind::Compute, [clear = std::move(a_clear), gateRef = gate]() { return MakeClear(clear, gateRef); }, gated);
 	}
 
-	void Builder::Add(std::string_view a_name, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution)
+	void Builder::Add(std::string_view a_name, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution,
+		FrameAnchors::PassQueue a_queue)
 	{
 		if (!a_make) {
 			Fail(std::format("{}: no pass", a_name));
 			return;
 		}
-		Push(a_name, a_kind, std::move(a_make), a_atExecution);
+		Push(a_name, a_kind, std::move(a_make), a_atExecution, a_queue);
 	}
 
 	void Builder::Fail(std::string_view a_reason)

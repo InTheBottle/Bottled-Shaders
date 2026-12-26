@@ -15,7 +15,7 @@
 /**
  * @brief The model's own D3D12 device beside a Vulkan render graph, since Feature 18 has only a D3D12 entry point.
  *
- * The textures are made on this device and imported into the graph's, and one shared fence orders both queues. Render thread.
+ * The textures are made on this device and imported into the graph's, and one shared fence orders both queues. One thread at a time.
  */
 namespace NeuralRenderingNGX
 {
@@ -45,8 +45,14 @@ namespace NeuralRenderingNGX
 		std::uint64_t NextValue() { return ++lastValue; }
 		rhi::TimelinePoint At(std::uint64_t a_value) const { return { timeline->GetHandle(), a_value }; }
 
-		/** @brief Runs a_record's commands once the fence reaches a_wait, then signals a_signal. False, logged, on failure. */
-		bool Submit(std::uint64_t a_wait, std::uint64_t a_signal, const std::function<bool(ID3D12GraphicsCommandList*)>& a_record);
+		/** @brief Runs a_record's commands once the fence reaches a_wait, then signals a_signal. False, logged, on failure. a_keepAlive is held until they are done. */
+		bool Submit(std::uint64_t a_wait, std::uint64_t a_signal, const std::function<bool(ID3D12GraphicsCommandList*)>& a_record, std::shared_ptr<const void> a_keepAlive = {});
+
+		/**
+		 * @brief Runs a_record's commands after everything submitted to the graph's graphics queue so far, and before the next submission
+		 * to its compute queue. For the thread that submits to both. False, logged, on failure: the compute queue then waits for nothing.
+		 */
+		bool RunBetweenQueues(const std::function<bool(ID3D12GraphicsCommandList*)>& a_record, std::shared_ptr<const void> a_keepAlive);
 
 		/** @brief Waits for every submission. False after two seconds. */
 		bool WaitForIdle() { return WaitFor(submitted); }
@@ -61,6 +67,7 @@ namespace NeuralRenderingNGX
 			winrt::com_ptr<ID3D12CommandAllocator> allocator;
 			winrt::com_ptr<ID3D12GraphicsCommandList> list;
 			std::uint64_t value = 0;
+			std::shared_ptr<const void> keepAlive;
 		};
 
 		winrt::com_ptr<ID3D12Device> device;

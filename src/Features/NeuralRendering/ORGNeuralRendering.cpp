@@ -40,6 +40,7 @@
 
 #include <Render/LatchBlock.h>
 #include <Render/PassBuilders.h>
+#include <Render/Runtime/OpenRenderGraphSettings.h>
 #include <Render/RunReadback.h>
 #include <RenderPasses/Base/TypedRenderGraphPass.h>
 #include <Resources/VersionedTexture.h>
@@ -357,18 +358,58 @@ namespace
 		return true;
 	}
 
-	/** @brief The two devices' textures for one set of extents (Vulkan renderer). */
-	struct SharedSet
+	/** @brief A texture for both devices (Vulkan renderer). */
+	struct SharedDesc
 	{
-		std::shared_ptr<const NGX::SharedTexture> output, colour, depth, motion, mask;
-		Extent model, guide;
+		Extent size;
+		DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+		const char* name = nullptr;
 	};
 
+	/** @brief One NGX evaluation's textures on both devices, in ModelWork's order (Vulkan renderer). */
+	struct SharedSet
+	{
+		std::vector<std::shared_ptr<const NGX::SharedTexture>> images;
+		Extent model, guide;
+
+		std::vector<ID3D12Resource*> Native() const
+		{
+			std::vector<ID3D12Resource*> natives;
+			for (const auto& image : images)
+				natives.push_back(image->d3d12.get());
+			return natives;
+		}
+	};
+
+	/** @brief Null, logged, when a texture cannot be shared. */
+	std::shared_ptr<SharedSet> MakeShared(const NGX::ModelWorker& a_worker, std::span<const SharedDesc> a_descs)
+	{
+		auto set = std::make_shared<SharedSet>();
+		for (const auto& desc : a_descs) {
+			auto image = a_worker.MakeTexture(desc.size.width, desc.size.height, desc.format, set->images.empty(), desc.name);
+			if (!image)
+				return nullptr;
+			set->images.push_back(std::move(image));
+		}
+		return set;
+	}
+
+	/** @brief The model's textures, for MakeShared. */
+	std::vector<SharedDesc> ModelDescs(const ClientKey& a_key)
+	{
+		std::vector<SharedDesc> descs{ { a_key.model, kModelFormat, "NeuralRendering::SharedOutput" }, { a_key.model, kModelFormat, "NeuralRendering::SharedColour" },
+			{ a_key.guide, kDepthFormat, "NeuralRendering::SharedDepth" },
+			{ a_key.guide, Targets::ViewFormat(Targets::Colour(RE::RENDER_TARGETS::kMOTION_VECTOR)), "NeuralRendering::SharedMotion" } };
+		if (a_key.config.mask)
+			descs.push_back({ a_key.model, kControlMaskFormat, "NeuralRendering::SharedMask" });
+		return descs;
+	}
+
 	/** @brief A whole-texture copy between a graph image, already in its copy layout, and a shared one. */
-	void CopyShared(rhi::CommandList& a_list, const NGX::SharedTexture& a_shared, org::Resource& a_graph, bool a_toShared)
+	void CopyShared(rhi::CommandList& a_list, const NGX::SharedTexture& a_shared, rhi::Resource a_graph, bool a_toShared)
 	{
 		const auto shared = a_shared.graph->GetHandle();
-		const auto graph = a_graph.GetAPIResource().GetHandle();
+		const auto graph = a_graph.GetHandle();
 		rhi::TextureBarrier barrier{};
 		barrier.texture = shared;
 		barrier.beforeSync = rhi::ResourceSyncState::All;
@@ -387,6 +428,126 @@ namespace
 		barrier.externalOwnership = rhi::TextureBarrier::ExternalOwnership::Release;
 		a_list.Barriers({ { &barrier, 1 }, {}, {} });
 	}
+
+	/** @brief One request's trip to the model's device. */
+	struct ModelTrip
+	{
+		std::shared_ptr<NGX::ModelWorker> worker;
+		std::shared_ptr<const SharedSet> set;
+		std::shared_ptr<ModelStatus> status;
+		std::shared_ptr<const ModelWork> work;
+
+		/** @brief On the submission thread, once the graphics queue has the request and before the compute queue gets the answer's copy. */
+		static void Submitted(ModelTrip& a_trip, org::SubmissionContext)
+		{
+			const auto work = std::exchange(a_trip.work, nullptr);
+			if (!work)
+				return;
+			const auto images = a_trip.set->Native();
+			const bool ran = a_trip.worker->RunBetweenQueues(
+				[&](ID3D12GraphicsCommandList* a_list) {
+					Transition(a_list, images, false);
+					work->record(a_list, images);
+					Transition(a_list, images, true);
+					return true;
+				},
+				a_trip.set);
+			if (!ran)
+				a_trip.status->Fail("submission", static_cast<std::uint32_t>(E_FAIL));
+		}
+	};
+
+	struct RequestFrame
+	{
+		std::shared_ptr<const ModelRuns> runs;
+		std::shared_ptr<ModelTrip> trip;
+	};
+
+	/** @brief Vulkan renderer: the inputs into the shared textures, then NGX on the model's device. The copy ends a submission, since AnswerPass runs on the compute queue. */
+	class RequestPass final : public org::TypedRenderGraphPass<RequestPass, RequestFrame, ModelBindings>
+	{
+	public:
+		RequestPass(std::shared_ptr<const ModelRuns> a_runs, std::vector<FrameAnchors::Texture> a_images, ModelTrip a_trip) :
+			runs(std::move(a_runs)), images(std::move(a_images)), trip(std::move(a_trip)) {}
+
+		ModelBindings Declare(org::PassBuilder& a_builder)
+		{
+			a_builder.PreferQueue(org::QueueKind::Graphics);
+			// Declared as written only so that AnswerPass follows.
+			a_builder.MayNotWrite();
+			ModelBindings bindings{};
+			bindings.images[bindings.count++] = a_builder.CopyDestination(images.front());
+			for (const auto& image : std::span(images).subspan(1))
+				bindings.images[bindings.count++] = a_builder.CopySource(image);
+			return bindings;
+		}
+
+		void Revision(std::vector<std::uint64_t>& a_out) const { a_out.push_back(reinterpret_cast<std::uintptr_t>(trip.set.get())); }
+
+		RequestFrame Prepare(const ModelBindings&, const org::PassPrepareContext& a_context) const
+		{
+			auto next = std::make_shared<ModelTrip>(trip);
+			a_context.Reserve(next, &ModelTrip::Submitted);
+			return { runs, std::move(next) };
+		}
+
+		static bool SkipsAtExecution(const ModelBindings&, const RequestFrame& a_frame, const org::PassRecordContext& a_recording) { return !a_frame.runs->runs.Holds(a_recording.Run()); }
+
+		static void Record(const ModelBindings& a_bindings, const RequestFrame& a_frame, org::PassRecordContext& a_recording)
+		{
+			auto& trip = *a_frame.trip;
+			trip.work = a_frame.runs->runs.Take(a_recording.Run());
+			if (!trip.work)
+				return;
+			for (std::uint32_t i = 1; i < a_bindings.count; ++i)
+				CopyShared(a_recording.Commands(), *trip.set->images[i], a_recording.Resolve(a_bindings.images[i]), true);
+			a_recording.Retain(trip.set);
+		}
+
+	private:
+		std::shared_ptr<const ModelRuns> runs;
+		std::vector<FrameAnchors::Texture> images;
+		ModelTrip trip;
+	};
+
+	struct AnswerFrame
+	{
+		std::shared_ptr<const SharedSet> set;
+		bool operator==(const AnswerFrame&) const = default;
+	};
+
+	struct AnswerBindings
+	{
+		org::ResourceBindingToken output;
+	};
+
+	/** @brief Vulkan renderer: NGX's output into the graph's image, on the compute queue, which waits for the model's device. */
+	class AnswerPass final : public org::TypedRenderGraphPass<AnswerPass, AnswerFrame, AnswerBindings>
+	{
+	public:
+		AnswerPass(FrameAnchors::Texture a_output, std::shared_ptr<const SharedSet> a_set) :
+			output(std::move(a_output)), set(std::move(a_set)) {}
+
+		AnswerBindings Declare(org::PassBuilder& a_builder)
+		{
+			a_builder.PreferQueue(org::QueueKind::Compute);
+			return { a_builder.CopyDestination(output) };
+		}
+
+		void Revision(std::vector<std::uint64_t>& a_out) const { a_out.push_back(reinterpret_cast<std::uintptr_t>(set.get())); }
+
+		AnswerFrame Prepare(const AnswerBindings&, const org::PassPrepareContext&) const { return { set }; }
+
+		static void Record(const AnswerBindings& a_bindings, const AnswerFrame& a_frame, org::PassRecordContext& a_recording)
+		{
+			CopyShared(a_recording.Commands(), *a_frame.set->images.front(), a_recording.Resolve(a_bindings.output), false);
+			a_recording.Retain(a_frame.set);
+		}
+
+	private:
+		FrameAnchors::Texture output;
+		std::shared_ptr<const SharedSet> set;
+	};
 
 	bool Finite(const NeuralRendering::Options& a_options)
 	{
@@ -524,7 +685,8 @@ struct ORGNeuralRendering::Impl
 	std::shared_ptr<const ModelRuns> modelRuns = std::make_shared<const ModelRuns>(), residualRuns = std::make_shared<const ModelRuns>();
 
 	// Vulkan renderer.
-	std::unique_ptr<NGX::ModelWorker> worker;
+	std::shared_ptr<NGX::ModelWorker> worker;
+	// Without an answer in the frame.
 	std::shared_ptr<const SharedSet> shared;
 	std::uint64_t lastModelValue = 0;
 	struct Request
@@ -637,7 +799,7 @@ bool ORGNeuralRendering::Impl::EnsureRuntime()
 	if (runtimeReady)
 		return true;
 	ID3D12Device* device = nullptr;
-	if (AnswersInFrame()) {
+	if (RenderGraph::Backend::IsD3D12()) {
 		IUnknown *native = nullptr, *queue = nullptr;
 		if (RenderGraph::Engine::Native::DescribeDeviceForD3D11On12(native, queue))
 			device = static_cast<ID3D12Device*>(native);
@@ -661,7 +823,7 @@ bool ORGNeuralRendering::Impl::EnsureRuntime()
 bool ORGNeuralRendering::Impl::Idle(const char* a_why)
 {
 	RenderGraphRuntime::Get().DrainSubmissions(a_why, true);
-	if (!AnswersInFrame())
+	if (!RenderGraph::Backend::IsD3D12())
 		return !worker || worker->WaitForIdle();
 	IUnknown *device = nullptr, *queue = nullptr;
 	winrt::com_ptr<ID3D12Fence> fence;
@@ -748,30 +910,23 @@ void ORGNeuralRendering::Impl::ReceiveAnswer()
 	const RenderGraph::ExternalWork::Access access = org::ExternalClient::Access::CopyDestination(*target);
 	const auto wait = worker->At(answer->ready);
 	if (RenderGraph::ExternalWork::SubmitInOrder(
-			"Neural Rendering's answer", { &access, 1 }, [&](rhi::CommandList& a_list) { CopyShared(a_list, *answer->set->output, *target, false); }, answer->set, {}, { &wait, 1 }))
+			"Neural Rendering's answer", { &access, 1 }, [&](rhi::CommandList& a_list) { CopyShared(a_list, *answer->set->images.front(), target->GetAPIResource(), false); }, answer->set, {}, { &wait, 1 }))
 		arrived = answer->request;
 }
 
 bool ORGNeuralRendering::Impl::MakeSharedSet(const ClientKey& a_key)
 {
-	const auto wantsMask = a_key.config.mask;
-	if (shared && shared->model == a_key.model && shared->guide == a_key.guide && (shared->mask != nullptr) == wantsMask)
+	const auto descs = ModelDescs(a_key);
+	if (shared && shared->model == a_key.model && shared->guide == a_key.guide && shared->images.size() == descs.size())
 		return true;
 	if (shared && !Idle("Neural Rendering's shared textures are replaced"))
 		return false;
 	shared.reset();
-	auto set = std::make_shared<SharedSet>();
+	auto set = MakeShared(*worker, descs);
+	if (!set)
+		return false;
 	set->model = a_key.model;
 	set->guide = a_key.guide;
-	const auto make = [&](Extent a_size, DXGI_FORMAT a_format, bool a_written, const char* a_name) { return worker->MakeTexture(a_size.width, a_size.height, a_format, a_written, a_name); };
-	set->output = make(a_key.model, kModelFormat, true, "NeuralRendering::SharedOutput");
-	set->colour = make(a_key.model, kModelFormat, false, "NeuralRendering::SharedColour");
-	set->depth = make(a_key.guide, kDepthFormat, false, "NeuralRendering::SharedDepth");
-	set->motion = make(a_key.guide, Targets::ViewFormat(Targets::Colour(RE::RENDER_TARGETS::kMOTION_VECTOR)), false, "NeuralRendering::SharedMotion");
-	if (wantsMask)
-		set->mask = make(a_key.model, kControlMaskFormat, false, "NeuralRendering::SharedMask");
-	if (!set->output || !set->colour || !set->depth || !set->motion || (wantsMask && !set->mask))
-		return false;
 	shared = std::move(set);
 	return true;
 }
@@ -837,12 +992,29 @@ bool ORGNeuralRendering::Impl::Make(const ClientKey& a_key, const char* a_id, Fr
 		if (temporal)
 			dispatch("temporal-guides", p.guides, { params, Bind::Srv(motion), Bind::Srv(depth), Bind::Srv(categories), Bind::Uav(*temporalGuides) }, kGuidesEntry);
 	};
+	// NGX's commands within the frame. a_images are in ModelWork's order, and a_descs are their counterparts on the model's own device.
+	const auto addModel = [&](const std::string& a_name, const std::shared_ptr<const ModelRuns>& a_runs, std::vector<FrameAnchors::Texture> a_images, std::span<const SharedDesc> a_descs) {
+		if (RenderGraph::Backend::IsD3D12()) {
+			builder.Add(a_name, FrameAnchors::PassKind::Compute, [a_runs, a_images]() -> std::shared_ptr<org::RenderPass> { return std::make_shared<ModelPass>(a_runs, a_images); }, true);
+			return;
+		}
+		const std::shared_ptr<const SharedSet> set = worker ? MakeShared(*worker, a_descs) : nullptr;
+		if (!set) {
+			status->Fail("shared resource creation", static_cast<std::uint32_t>(E_FAIL));
+			return;
+		}
+		const ModelTrip trip{ .worker = worker, .set = set, .status = status };
+		builder.Add(a_name + "-request", FrameAnchors::PassKind::Copy,
+			[a_runs, a_images, trip]() -> std::shared_ptr<org::RenderPass> { return std::make_shared<RequestPass>(a_runs, a_images, trip); }, true);
+		builder.Add(a_name + "-answer", FrameAnchors::PassKind::Copy,
+			[output = a_images.front(), set]() -> std::shared_ptr<org::RenderPass> { return std::make_shared<AnswerPass>(output, set); }, false, FrameAnchors::PassQueue::Compute);
+	};
 	if (inFrame) {
 		addInputs();
 		std::vector<FrameAnchors::Texture> images{ TextureOf(*modelOutput), TextureOf(*modelColour), TextureOf(*depthGuide), TextureOf(*motionGuide) };
 		if (c.mask)
 			images.push_back(TextureOf(*mask));
-		builder.Add("model", FrameAnchors::PassKind::Compute, [runs = modelRuns, images]() -> std::shared_ptr<org::RenderPass> { return std::make_shared<ModelPass>(runs, images); }, true);
+		addModel("model", modelRuns, std::move(images), ModelDescs(a_key));
 		addDecode();
 	} else {
 		// The answer belongs to the proxy the last frame encoded, so it is applied before this frame's replaces that.
@@ -854,8 +1026,12 @@ bool ORGNeuralRendering::Impl::Make(const ClientKey& a_key, const char* a_id, Fr
 	if (separate) {
 		dispatch("residual", p.encodeResidual, { Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGETS::kMAIN))), Bind::Srv(*edited), Bind::Uav(*residual) }, kResidualEntry);
 		builder.Add(ClearOf("exposure", *residualExposure, { 1.0f, 1.0f, 1.0f, 1.0f }, kExposureEntry));
-		const std::vector<FrameAnchors::Texture> images{ TextureOf(*residualUpscaled), TextureOf(*residual), TextureOf(*depthGuide), ORGUpscaling::Get().DilatedMotion(), TextureOf(*residualExposure) };
-		builder.Add("upscale-residual", FrameAnchors::PassKind::Compute, [runs = residualRuns, images]() -> std::shared_ptr<org::RenderPass> { return std::make_shared<ModelPass>(runs, images); }, true);
+		const std::array descs{ SharedDesc{ a_key.display, kModelFormat, "NeuralRendering::SharedResidualUpscaled" }, SharedDesc{ a_key.guide, kModelFormat, "NeuralRendering::SharedResidual" },
+			SharedDesc{ a_key.guide, kDepthFormat, "NeuralRendering::SharedResidualDepth" },
+			SharedDesc{ a_key.guide, Targets::ViewFormat(Targets::Colour(RE::RENDER_TARGETS::kMOTION_VECTOR)), "NeuralRendering::SharedResidualMotion" },
+			SharedDesc{ { 1, 1 }, DXGI_FORMAT_R32_FLOAT, "NeuralRendering::SharedResidualExposure" } };
+		addModel("upscale-residual", residualRuns,
+			{ TextureOf(*residualUpscaled), TextureOf(*residual), TextureOf(*depthGuide), ORGUpscaling::Get().DilatedMotion(), TextureOf(*residualExposure) }, descs);
 		dispatch("apply-residual", p.applyResidual, { Bind::Srv(a_key.target), Bind::Srv(*residualUpscaled), Bind::Uav(*upscaledEdit) }, kApplyEntry);
 		result = TextureOf(*upscaledEdit);
 	}
@@ -1115,7 +1291,8 @@ ORGNeuralRendering::~ORGNeuralRendering() = default;
 
 bool ORGNeuralRendering::AnswersInFrame()
 {
-	return RenderGraph::Backend::IsD3D12();
+	// With Vulkan the frame waits for the model's device on the compute queue.
+	return RenderGraph::Backend::IsD3D12() || org::runtime::GetOpenRenderGraphSettings().useAsyncCompute;
 }
 
 NeuralRendering::Placement ORGNeuralRendering::EffectivePlacement(Placement a_placement)
@@ -1314,17 +1491,12 @@ void ORGNeuralRendering::AfterStages()
 		return;
 	}
 	const auto set = i.shared;
-	struct Pair
-	{
-		std::shared_ptr<org::Resource> graph;
-		const NGX::SharedTexture* shared;
-	};
-	std::vector<Pair> pairs{ { i.modelColour->Graph(), set->colour.get() }, { i.depthGuide->Graph(), set->depth.get() }, { i.motionGuide->Graph(), set->motion.get() } };
-	if (set->mask)
-		pairs.push_back({ i.mask->Graph(), set->mask.get() });
+	std::vector<std::shared_ptr<org::Resource>> inputs{ i.modelColour->Graph(), i.depthGuide->Graph(), i.motionGuide->Graph() };
+	if (set->images.size() == kMaxImages)
+		inputs.push_back(i.mask->Graph());
 	std::vector<RenderGraph::ExternalWork::Access> accesses;
-	for (const auto& pair : pairs)
-		accesses.push_back(org::ExternalClient::Access::CopySource(*pair.graph));
+	for (const auto& input : inputs)
+		accesses.push_back(org::ExternalClient::Access::CopySource(*input));
 	const auto written = i.worker->NextValue(), ready = i.worker->NextValue();
 	const auto signal = i.worker->At(written);
 	std::vector<rhi::TimelinePoint> waits;
@@ -1334,15 +1506,13 @@ void ORGNeuralRendering::AfterStages()
 	if (!RenderGraph::ExternalWork::SubmitInOrder(
 			"Neural Rendering's request", accesses,
 			[&](rhi::CommandList& a_list) {
-				for (const auto& pair : pairs)
-					CopyShared(a_list, *pair.shared, *pair.graph, true);
+				for (std::size_t input = 0; input < inputs.size(); ++input)
+					CopyShared(a_list, *set->images[input + 1], inputs[input]->GetAPIResource(), true);
 			},
 			set, { &signal, 1 }, waits))
 		return;
 	const bool submitted = i.worker->Submit(written, ready, [&](ID3D12GraphicsCommandList* a_list) {
-		std::vector<ID3D12Resource*> images{ set->output->d3d12.get(), set->colour->d3d12.get(), set->depth->d3d12.get(), set->motion->d3d12.get() };
-		if (set->mask)
-			images.push_back(set->mask->d3d12.get());
+		const auto images = set->Native();
 		Transition(a_list, images, false);
 		const bool recorded = RecordModel(*i.status, request.evaluation, a_list, images);
 		Transition(a_list, images, true);

@@ -2650,7 +2650,7 @@
     "feature.neural_rendering.transfer_strength": "Transfer Strength",
     "feature.neural_rendering.transfer_strength_tooltip": "Overall enhancement strength: 0 leaves the image unchanged, 1 applies the full enhancement, and 2 exaggerates it. Applies immediately.",
     "feature.neural_rendering.unavailable": "Neural Rendering is unavailable. Place a compatible nvngx_dlssnr.dll in your Skyrim installation's Data/Shaders/Upscaling/Streamline/ folder, then restart Skyrim.\nBottled Shaders cannot provide or help you acquire the required files.",
-    "feature.neural_rendering.vulkan_note": "With the Vulkan renderer, enhancements are one frame behind and follow motion. Alternate Frames has no effect, and Separate Upscaling runs as Before Upscaling. Select Direct3D 12 as the graphics API for both.",
+    "feature.neural_rendering.vulkan_note": "Async compute is off, so with the Vulkan renderer enhancements are one frame behind and follow motion. Alternate Frames has no effect, and Separate Upscaling runs as Before Upscaling.",
     "feature.night_eye.active": "Night Eye is active",
     "feature.night_eye.actor_amount": "Actor Highlight Amount",
     "feature.night_eye.actor_brightness": "Actor Highlight Brightness",

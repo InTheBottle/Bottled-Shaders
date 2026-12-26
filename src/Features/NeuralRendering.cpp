@@ -705,7 +705,7 @@ void NeuralRendering::DrawSettings()
 
 	if (!ORGNeuralRendering::AnswersInFrame()) {
 		ImGui::TextWrapped("%s", T(TKEY("vulkan_note"),
-									 "With the Vulkan renderer, enhancements are one frame behind and follow motion. Alternate Frames has no effect, and Separate Upscaling runs as Before Upscaling. Select Direct3D 12 as the graphics API for both."));
+									 "Async compute is off, so with the Vulkan renderer enhancements are one frame behind and follow motion. Alternate Frames has no effect, and Separate Upscaling runs as Before Upscaling."));
 	}
 
 	const bool controlsAvailable = settings.enabled && backendAvailable;

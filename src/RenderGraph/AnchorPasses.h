@@ -245,7 +245,8 @@ namespace RenderGraph::AnchorPasses
 		void Add(Clear a_clear);
 
 		/** @brief A custom pass, made at each graph build of the anchor. a_atExecution records it after the run's commit. */
-		void Add(std::string_view a_name, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution = false);
+		void Add(std::string_view a_name, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution = false,
+			FrameAnchors::PassQueue a_queue = FrameAnchors::PassQueue::Default);
 
 		/** @brief Marks the builder failed with a reason (the first one is kept). */
 		void Fail(std::string_view a_reason);
@@ -268,7 +269,8 @@ namespace RenderGraph::AnchorPasses
 	private:
 		bool Check(std::string_view a_name, const std::vector<Bind>& a_bindings, std::uint32_t a_programWords, std::optional<std::uint32_t> a_gate,
 			const std::vector<Bind>& a_table = {});
-		void Push(std::string_view a_step, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution = false);
+		void Push(std::string_view a_step, FrameAnchors::PassKind a_kind, std::function<std::shared_ptr<org::RenderPass>()> a_make, bool a_atExecution = false,
+			FrameAnchors::PassQueue a_queue = FrameAnchors::PassQueue::Default);
 
 		FrameAnchors::Anchor anchor;
 		std::string prefix;

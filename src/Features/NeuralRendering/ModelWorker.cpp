@@ -144,11 +144,29 @@ namespace NeuralRenderingNGX
 		return texture;
 	}
 
-	bool ModelWorker::Submit(std::uint64_t a_wait, std::uint64_t a_signal, const std::function<bool(ID3D12GraphicsCommandList*)>& a_record)
+	bool ModelWorker::RunBetweenQueues(const std::function<bool(ID3D12GraphicsCommandList*)>& a_record, std::shared_ptr<const void> a_keepAlive)
+	{
+		const auto graph = RenderGraph::Engine::Native::Device();
+		const auto written = NextValue(), ready = NextValue();
+		if (const auto result = graph->Get().GetQueue(rhi::QueueKind::Graphics).Signal(At(written)); result != rhi::Result::Ok) {
+			logger::error("[NeuralRendering] The graphics queue could not signal the model's device: {}", static_cast<int>(result));
+			return false;
+		}
+		if (!Submit(written, ready, a_record, std::move(a_keepAlive)))
+			return false;
+		if (const auto result = graph->Get().GetQueue(rhi::QueueKind::Compute).Wait(At(ready)); result != rhi::Result::Ok) {
+			logger::error("[NeuralRendering] The compute queue could not wait for the model: {}", static_cast<int>(result));
+			return false;
+		}
+		return true;
+	}
+
+	bool ModelWorker::Submit(std::uint64_t a_wait, std::uint64_t a_signal, const std::function<bool(ID3D12GraphicsCommandList*)>& a_record, std::shared_ptr<const void> a_keepAlive)
 	{
 		auto& context = commands[cursor];
 		if (!WaitFor(context.value))
 			return false;
+		context.keepAlive = std::move(a_keepAlive);
 		auto result = context.allocator->Reset();
 		if (SUCCEEDED(result))
 			result = context.list->Reset(context.allocator.get(), nullptr);
