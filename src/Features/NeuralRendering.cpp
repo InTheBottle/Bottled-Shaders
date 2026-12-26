@@ -1841,7 +1841,7 @@ void NeuralRendering::SetupGeometryCategory(RE::BSRenderPass* a_pass)
 	bool isHumanoidActor = false;
 	bool isHair = false;
 	auto group = ObjectGroup::kEverythingElse;
-	if (writesCategories && settings.enabled && actorTypeNPCKeyword && a_pass->geometry) {
+	if (writesCategories && settings.enabled && IsAvailable() && actorTypeNPCKeyword && a_pass->geometry) {
 		// Hair by shader authoring (wigs) or by head part (hairlines, braids and
 		// strands authored with other shader types); see Lighting.hlsl.
 		isHair = IsHairTintShader(a_pass);
@@ -1885,7 +1885,7 @@ void NeuralRendering::CaptureCategories()
 	// for the per-category hue guard.
 	if (!settings.enabled)
 		return;
-	if (!IsDLSSActive())
+	if (!IsDLSSActive() || !IsAvailable())
 		return;
 
 	auto renderer = globals::game::renderer;
@@ -2337,7 +2337,7 @@ void NeuralRendering::ReleaseFrameHold()
 void NeuralRendering::CaptureFinishedImageGuides()
 {
 	finishedImageGuidesReady = false;
-	if (!IsDLSSActive() || !settings.enabled || !IsPlacement(Placement::kFinishedImage))
+	if (!IsDLSSActive() || !settings.enabled || !IsPlacement(Placement::kFinishedImage) || !IsAvailable())
 		return;
 
 	auto& depth = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
@@ -2447,7 +2447,7 @@ Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DES
 
 void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
 {
-	if (!loaded || !settings.enabled || idle || !IsPlacement(Placement::kFinishedImage))
+	if (!loaded || !settings.enabled || idle || !IsPlacement(Placement::kFinishedImage) || !IsAvailable())
 		return;
 	// Matches every pipeline pass's own DisableInMainLoadingMenu()-style guard - nothing should
 	// be editing the main menu background or a loading screen.
