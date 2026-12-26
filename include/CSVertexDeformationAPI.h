@@ -64,7 +64,8 @@ typedef struct CSVertexDeformationSurface {
 	uint8_t curve;
 } CSVertexDeformationSurface;
 
-/* Called at most once per render frame when the renderer is ready. The borrowed context belongs to
+/* Called at most once per render frame when the renderer is ready. The context is null while
+ * CSVertexDeformationStatus::gpu_available is zero. Otherwise it is borrowed and belongs to
  * Skyrim's render thread. Preserve any pipeline state touched by the callback and unbind the
  * published UAVs before returning. The callback may call publish_frame and get_status. */
 typedef void(CS_VERTEX_DEFORMATION_CALL* CSVertexDeformationRenderFrame)(
@@ -115,7 +116,8 @@ typedef struct CSVertexDeformationFrame {
 typedef struct CSVertexDeformationStatus {
 	uint32_t struct_size;
 	uint32_t renderer_ready;
-	/* A ready Skyrim device supports GPU input. Buffer and submission-thread checks still apply. */
+	/* A ready Skyrim device supports GPU input. Buffer and submission-thread checks still apply. Zero in
+	 * a renderer without a D3D11 device, where publishing GPU input returns NOT_READY. */
 	uint32_t gpu_available;
 	uint32_t reserved;
 	uint64_t published_serial;

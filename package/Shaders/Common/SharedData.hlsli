@@ -923,7 +923,7 @@ namespace SharedData
 	struct SoftBodySettings
 	{
 		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
-		uint DebugView;        // 0 off, 1 pressure, 2 stretch, 3 curve weight
+		uint DebugView;        // 0 off, 1 pressure, 2 stretch
 		float2 pad;
 	};
 

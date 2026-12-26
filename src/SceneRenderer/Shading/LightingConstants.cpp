@@ -419,7 +419,7 @@ namespace SceneRenderer
 		for (float& c : shading.emitColor)
 			c *= mult;
 		shading.ssrSpecular = ((GeometryPort::kMainPassRenderFlags & 2) ? 0.0f : 1.0f) * (specular ? a_inputs.specularLODFade : 0.0f);
-		a_out.padding = 0u;
+		a_out.softBody = 0u;
 		// The feature block as its contribution derives it now. The rest is zero.
 		float block[Api::kShadingBlockWords]{};
 		Extensions::DeriveShading(a_property, a_inputs.flags, a_fadeNode, block);

@@ -311,7 +311,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::neuralRendering,
 		&globals::features::hairBacklighting,
 		&globals::features::nightEye,
-		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
+		&globals::features::softBody,
 		&globals::features::furShells,
 		&globals::features::snowDeformation,
 		&globals::features::atmosphericOptics,

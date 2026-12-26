@@ -87,6 +87,9 @@ namespace SceneRenderer
 			shadowRanges.push_back(fromShadowFrameRecord(LayoutRange(kBindingShiftS, kSamplerRegisters, pixelStage, index, offsetof(DrawBindings, samplers), true)));
 			shadowRanges.push_back(fromShadowFrameRecord(LayoutRange(kVertexTextureBinding, kVertexTextureCount, rhi::ShaderStage::Vertex, index,
 				offsetof(DrawBindings, textures) + 4 * std::size_t{ kVertexTextureFirst })));
+			for (std::uint32_t t = 0; t < kTextureRegisters; ++t)
+				if (!InRange(t, kVertexTextureFirst, kVertexTextureCount) && Extensions::VertexFrameTexture(t))
+					shadowRanges.push_back(fromShadowFrameRecord(LayoutRange(kBindingShiftT + t, 1, rhi::ShaderStage::Vertex, index, offsetof(DrawBindings, textures) + 4 * std::size_t{ t })));
 			return shadowRanges;
 		}
 	}

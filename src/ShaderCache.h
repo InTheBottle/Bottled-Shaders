@@ -781,7 +781,6 @@ namespace SIE
 			AnisoLighting = 1 << 16,  // Reused for glint with PBR
 			AmbientSpecular = 1 << 17,
 			WorldMap = 1 << 18,
-			SoftBody = 1 << 18,  // Skinned descriptors only: the world map draws no skinned geometry
 			BaseObjectIsSnow = 1 << 19,
 			DoAlphaTest = 1 << 20,
 			Snow = 1 << 21,
@@ -903,8 +902,7 @@ namespace SIE
 			SkyObject = 1 << 24,
 			MsnSpuSkinned = 1 << 25,
 			MotionVectorsNormals = 1 << 26,
-			Deferred = 1 << 27,
-			SoftBody = 1 << 29
+			Deferred = 1 << 27
 		};
 
 		enum class UtilityShaderFlags : uint64_t
@@ -941,7 +939,6 @@ namespace SIE
 			LocalMapFogOfWar = 1 << 28,
 			OpaqueEffect = 1 << 29,
 			TruePbr = 1 << 30,
-			SoftBody = 1u << 31,
 		};
 
 		// Shader blocking data for developer mode

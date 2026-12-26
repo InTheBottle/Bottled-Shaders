@@ -25,6 +25,7 @@ namespace SceneRenderer::Api
 		LandscapeSeams,   // per-quad weight, data and borrowed layer descriptors stored as index + 1, zero when inactive
 		SkinMaterial,     // Advanced Skin's material table row (a uint), zero for the disabled profile
 		WaterMaterial,    // the water material row set's row (a uint), zero for none (Features/Water/Scene)
+		SoftBody,         // Soft Body's row of the shape a plugin deforms (a uint), zero for none
 		Count,
 	};
 

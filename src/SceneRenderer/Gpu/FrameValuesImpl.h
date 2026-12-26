@@ -140,6 +140,7 @@ namespace SceneRenderer
 			{ offsetof(BindlessShading, landscapeSeams), sizeof(BindlessShading::landscapeSeams) },
 			{ offsetof(BindlessShading, skinMaterial), sizeof(BindlessShading::skinMaterial) },
 			{ offsetof(BindlessShading, waterMaterial), sizeof(BindlessShading::waterMaterial) },
+			{ offsetof(BindlessShading, softBody), sizeof(BindlessShading::softBody) },
 		} };
 
 		/** @brief a_field's registration, or null. */

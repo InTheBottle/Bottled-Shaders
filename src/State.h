@@ -82,16 +82,6 @@ public:
 	void Draw(bool a_isCompute);
 
 	/**
-	 * @brief Sends the coming draw through a hull and domain shader. Call it while the draw is being set up
-	 * (a feature's PreDraw); every draw until EndTessellation goes through the stages.
-	 * @param a_constants Bound to b0 of both stages.
-	 * @return False, with nothing bound, unless the draw is a triangle list: only that becomes 3-point patches.
-	 */
-	bool BeginTessellation(ID3D11HullShader* a_hull, ID3D11DomainShader* a_domain, ID3D11Buffer* a_constants);
-	/** @brief Unbinds the stages BeginTessellation bound and gives the draws back their triangle list. */
-	void EndTessellation();
-	bool IsTessellating() const { return tessellating; }
-	/**
 	 * @brief The sun's shadow mask draw (a Utility RenderShadowmask pass): the features that take the shadow cascades from it
 	 * (a_shadowMap, its t4) take them now. Draw calls it for a draw that reaches D3D11, and Drawcall Limit Fix's shadow mask family
 	 * for a draw it takes onto the render graph (that draw never reaches SetDirtyStates' hook). Render thread.
@@ -804,8 +794,6 @@ private:
 	Snapshot::RenderTick tonemapOwnerFrame;  // the render frame tonemapOwner was resolved in
 	inline static SharedDataCB sharedData{};
 	uint historyResetFrame = UINT_MAX;
-	/// Hull and domain stages are bound for the current draw (BeginTessellation).
-	bool tessellating = false;
 	uint historyBreakFrame = UINT_MAX;  // the frame historyBreaks last counted
 	std::uint32_t historyBreaks = 0;
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;

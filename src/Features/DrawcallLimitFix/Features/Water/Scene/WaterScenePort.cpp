@@ -356,7 +356,7 @@ namespace DCLF::Features::Water::WaterScene
 			auto& row = a_shading.out;
 			row.shading = {};
 			row.written = 0;
-			row.padding = 0u;
+			row.softBody = 0u;
 			std::fill(std::begin(row.featureBlock), std::end(row.featureBlock), 0.0f);
 		}
 	}

@@ -54,7 +54,7 @@ struct DCLFShadingRow
 	uint DCLFShadingWritten;  // the CPU's (which components the pass writes)
 	uint SkinMaterial;        // Advanced Skin's material table row (Skin.hlsli), 0 for the disabled profile
 	uint WaterMaterial;       // the water material pool's row (DCLF Features/Water/Scene), 0 for none
-	uint DCLFShadingPadding;
+	uint SoftBody;            // the object's row in SoftBody::Rows, 0 for a shape no soft body plugin publishes
 	// T6b1a: TreeParams and WindTimers (xy) for a TreeAnim property, from its tree node as the frame has it: what a member draws with
 	// until TreeWindCS's entry of its tree's listing (DCLFTreeParamsOf).
 	float4 DCLFShadingTreeParams;

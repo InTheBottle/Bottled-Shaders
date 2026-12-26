@@ -191,9 +191,9 @@ namespace SIE
 			const auto technique = ShaderCache::GetLightingTechnique(descriptor);
 			const bool pbrMato = has(Flags::PbrMato) && has(Flags::ProjectedUV) && !has(Flags::TruePbr);
 			const bool furShells = globals::features::furShells.loaded && has(Flags::FurShells) && !pbrMato;
-			const bool softBody = globals::features::softBody.loaded && has(Flags::Skinned) && has(Flags::SoftBody);
+			const bool softBody = globals::features::softBody.loaded && has(Flags::Skinned);
 			const bool treeInstancing = globals::features::treeInstancing.loaded && has(Flags::TreeInstancing) && technique == Techniques::TreeAnim;
-			const uint32_t ours = static_cast<uint32_t>(Flags::PbrMato) | (softBody ? static_cast<uint32_t>(Flags::SoftBody) : 0u) | (treeInstancing ? static_cast<uint32_t>(Flags::TreeInstancing) : 0u);
+			const uint32_t ours = static_cast<uint32_t>(Flags::PbrMato) | (treeInstancing ? static_cast<uint32_t>(Flags::TreeInstancing) : 0u);
 			VanillaGetLightingShaderDefines(descriptor & ~ours, defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
@@ -558,7 +558,7 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::Deferred)) {
 				defines[lastIndex++] = { "DEFERRED", nullptr };
 			}
-			if (globals::features::softBody.loaded && (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::SoftBody))) {
+			if (globals::features::softBody.loaded && (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::Skinned))) {
 				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
 			}
 
@@ -775,11 +775,8 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(TruePbr)) {
 				defines[lastIndex++] = { "TRUE_PBR", nullptr };
 			}
-			if (globals::features::softBody.loaded && (descriptor & static_cast<uint32_t>(SoftBody))) {
+			if (globals::features::softBody.loaded && (descriptor & static_cast<uint32_t>(Skinned))) {
 				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
-				if (::SoftBody::CanCurveUtility(descriptor)) {
-					defines[lastIndex++] = { "SOFT_BODY_UTILITY_CURVE", nullptr };
-				}
 			}
 
 			if (hasShadowMask) {

@@ -231,15 +231,7 @@ struct RasterOutput
 #endif
 };
 
-#if defined(SOFT_BODY_UTILITY_CURVE) && defined(SKINNED) && !defined(PSHADER)
-struct VS_OUTPUT : RasterOutput
-{
-	SoftBody::CurvePoint SoftBodyCurve;
-	float3 SoftBodyWorldPosition: TEXCOORD18;
-};
-#else
 typedef RasterOutput VS_OUTPUT;
-#endif
 
 #if defined(VSHADER) && (!defined(UTILITY_ORG) || defined(UTILITY_ORG_SCENE))
 #	if defined(UTILITY_ORG_SCENE)
@@ -337,7 +329,7 @@ float2 SmoothSaturate(float2 value)
 VS_OUTPUT DCLFShade(VS_INPUT input)
 #	elif defined(UTILITY_ORG_SCENE)
 VS_OUTPUT UtilityOrgSceneShade(VS_INPUT input)
-#	elif defined(SOFT_BODY_VS) || defined(TREE_WIND_VS)
+#	elif defined(TREE_WIND_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	elif defined(TREE_INSTANCING)
 VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
@@ -351,10 +343,6 @@ VS_OUTPUT main(VS_INPUT input)
 	const TreeInstancing::UtilityInstance treeInstance = TreeInstancing::LoadUtility(instanceID);
 	const float4x4 World = treeInstance.World;
 	const float4 TreeParams = treeInstance.TreeParams;
-#	endif
-#	if defined(SOFT_BODY_VS) && defined(SOFT_BODY_UTILITY_CURVE)
-	vsout.SoftBodyCurve = (SoftBody::CurvePoint)0;
-	vsout.SoftBodyWorldPosition = 0.0;
 #	endif
 #	if defined(RENDER_SHADOWMAP) && !defined(RENDER_SHADOWMAP_PB) && (!defined(DCLF_PULLED) || defined(INTERIOR_WINDOW_CASTER))
 	vsout.CasterClipZW = float2(0, 1);
@@ -416,6 +404,9 @@ VS_OUTPUT main(VS_INPUT input)
 #		if defined(SKINNED)
 	precise float4 positionWS = 0;
 	precise int4 boneIndices = 765.01.xxxx * input.BoneIndices.xyzw;
+#			if defined(SOFT_BODY_VS)
+	float3x3 deformedRSMatrix = (float3x3)World;
+#			endif
 #			if defined(DCLF_PULLED)
 	[branch] if (!DCLFDrawSkinned) {
 		precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, World);
@@ -434,12 +425,9 @@ VS_OUTPUT main(VS_INPUT input)
 
 #			if defined(SOFT_BODY_VS)
 	// Same deformation as Lighting.hlsl, so depth and shadow passes match the lit shape
-	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	SoftBody::Deformation softBody = SoftBody::Load(DCLFObjectIndex);
 	positionWS.xyz += softBody.Offset;
-#				if defined(SOFT_BODY_UTILITY_CURVE)
-	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, mul(softBody.Rotation, (float3x3)worldMatrix), FrameBuffer::CameraViewProj);
-	vsout.SoftBodyWorldPosition = positionWS.xyz;
-#				endif
+	deformedRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
 #			endif
 
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
@@ -499,7 +487,7 @@ VS_OUTPUT main(VS_INPUT input)
 	float3 normalVS = float3(1, 1, 1);
 #			if defined(SKINNED)
 #				if defined(SOFT_BODY_VS)
-	float3x3 boneRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
+	float3x3 boneRSMatrix = deformedRSMatrix;
 #				elif defined(DCLF_BINDLESS)
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrixBindless(DCLFObjects[DCLFObjectIndex].DCLFBoneOffset, DCLFObjects[DCLFObjectIndex].DCLFBoneRows, boneIndices, input.BoneWeights);
 #				else
@@ -621,6 +609,9 @@ VS_OUTPUT DCLFShadowVertex(uint index, uint a_instance)
 	second.address = streamBuffer.xy;
 	second.stride = streamBuffer.w;
 	DCLFStreamsAt(index, first, second);
+#		if defined(SOFT_BODY_VS)
+	SoftBody::VertexIndex = index;
+#		endif
 
 	VS_INPUT input;
 #		if defined(STENCIL_ABOVE_WATER)
@@ -904,40 +895,6 @@ VS_OUTPUT main(uint a_vertexID: SV_VertexID)
 	vsout.PositionCS = float4(DCLFPullPosition(first, second).xy, 0, 1);
 	return vsout;
 }
-#endif
-
-// The depth pass and the flat-projection shadow map passes are drawn curved; the Soft Body feature binds
-// these stages for nothing else
-#if defined(SOFT_BODY_CURVE) && defined(SOFT_BODY_UTILITY_CURVE)
-#	define SOFT_BODY_CLIP PositionCS
-#	define SOFT_BODY_WORLD SoftBodyWorldPosition
-#	include "SoftBody/Hull.hlsli"
-
-#	if defined(DOMAINSHADER)
-[domain("tri")] RasterOutput main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
-	RasterOutput vsout;
-	SOFT_BODY_BLEND(PositionCS);
-#		if defined(ALPHA_TEST) && (defined(RENDER_DEPTH) || defined(RENDER_SHADOWMAP)) || defined(ADDITIONAL_ALPHA_MASK)
-	SOFT_BODY_BLEND(TexCoord1);
-#		endif
-#		if defined(ALPHA_TEST) && defined(VC) && !defined(TREE_ANIM)
-	SOFT_BODY_BLEND(Alpha);
-#		endif
-
-	vsout.PositionCS += SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
-		patch[0].SoftBodyWorldPosition, patch[1].SoftBodyWorldPosition, patch[2].SoftBodyWorldPosition, uvw).Clip;
-#		if defined(RENDER_SHADOWMAP)
-	vsout.CasterClipZW = vsout.PositionCS.zw;
-#		endif
-#		if defined(RENDER_SHADOWMAP) && defined(RENDER_SHADOWMAP_CLAMPED)
-	vsout.PositionCS.z = max(0, vsout.PositionCS.z);
-#		endif
-#		if defined(ALPHA_TEST) && (defined(RENDER_DEPTH) || defined(RENDER_SHADOWMAP)) || defined(ADDITIONAL_ALPHA_MASK)
-	vsout.TexCoord1.xy = vsout.PositionCS.zw;
-#		endif
-	return vsout;
-}
-#	endif
 #endif
 
 typedef VS_OUTPUT PS_INPUT;

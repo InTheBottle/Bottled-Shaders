@@ -203,7 +203,8 @@ namespace SceneRenderer
 		std::uint32_t skinMaterial;
 		// The water material row set's row (Features/Water/Scene/WaterRows.cpp), zero for none. A shading field, so samples leave it.
 		std::uint32_t waterMaterial;
-		std::uint32_t padding;
+		// Soft Body's row of the shape a plugin deforms (Integrations/SoftBody), zero for none. A shading field.
+		std::uint32_t softBody;
 		// The feature block. The shading contribution that claims it derives the first blockWords, such as TreeWind's TreeParams and WindTimers.xy,
 		// which a member draws with until TreeWindCS has an entry for its tree. The rest is zero.
 		float featureBlock[8];

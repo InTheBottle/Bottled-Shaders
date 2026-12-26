@@ -512,8 +512,6 @@ VS_INPUT OrgParticleInput(uint a_vertex)
 // it here.
 #	if defined(DCLF_PARTICLE_PULL) || defined(DCLF_PULLED_VERTICES) || defined(DCLF_PULLED) || defined(EFFECT_ORG)
 VS_OUTPUT DCLFShade(VS_INPUT input)
-#	elif defined(SOFT_BODY_VS)
-VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
 #	endif
@@ -566,7 +564,7 @@ VS_OUTPUT main(VS_INPUT input)
 #		endif  // DCLF_BINDLESS
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(boneTransformMatrix)), 1);
 #		if defined(SOFT_BODY_VS)
-	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	SoftBody::Deformation softBody = SoftBody::Load(DCLFObjectIndex);
 	worldPosition.xyz += softBody.Offset;
 #			if defined(MOTIONVECTORS_NORMALS)
 	previousWorldPosition.xyz += softBody.PreviousOffset;
@@ -791,6 +789,9 @@ VS_OUTPUT main(VS_PARTICLE_INPUT particleInput)
 VS_INPUT DCLFPulledInput(uint a_index, DCLFStream a_first, DCLFStream a_second)
 {
 	DCLFStreamsAt(a_index, a_first, a_second);
+#		if defined(SOFT_BODY_VS)
+	SoftBody::VertexIndex = a_index;
+#		endif
 	VS_INPUT input;
 	input.Position = DCLFPullPosition(a_first, a_second);
 #		if defined(TEXCOORD)
