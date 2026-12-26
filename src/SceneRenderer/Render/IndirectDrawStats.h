@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 
+#include "SceneRenderer/Api/TextureRegisters.h"
 #include "SceneRenderer/Scene/Model/Records.h"
 
 namespace SceneRenderer
@@ -47,7 +48,7 @@ namespace SceneRenderer
 		std::uint32_t deferredTextures = 0;
 		// Frame textures (t16 up) a record reads that the pass had not bound at the commit, last epoch.
 		std::uint32_t frameTexturesMissing = 0;
-		std::array<std::uint64_t, 2> frameTexturesMissingRegisters{};  // which registers, as a bit set
+		TextureRegisterMask frameTexturesMissingRegisters{};  // which registers, as a bit set
 		std::uint32_t cullDrawn = 0;     // sequences BuildDraws wrote, last sampled epoch
 		std::uint32_t cullRejected = 0;  // draws its culling rejected (CS_DCLF_CULL)
 		std::uint32_t cullTested = 0;    // draws it tested at all: 0 means the culling did not run

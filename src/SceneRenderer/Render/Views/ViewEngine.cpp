@@ -314,7 +314,7 @@ namespace SceneRenderer
 	}
 
 	IndirectDraws::ViewSubmit IndirectDraws::Impl::CommitHostedView(ViewKind a_view, std::uint32_t a_epoch, const IndirectDraws::ViewListed& a_listed,
-		std::span<const ViewFace> a_faces, std::uint32_t* a_drawn, std::array<std::uint64_t, 2>* a_nullTextures)
+		std::span<const ViewFace> a_faces, std::uint32_t* a_drawn, TextureRegisterMask* a_nullTextures)
 	{
 		using R = SceneRevisions;
 		auto& commit = hostedCommit;
@@ -462,7 +462,7 @@ namespace SceneRenderer
 	}
 
 	IndirectDraws::ViewSubmit IndirectDraws::SubmitViewEpoch(Api::ViewSetId a_view, std::uint32_t a_epoch, const ViewListed& a_listed,
-		std::span<const ViewFace> a_faces, std::uint32_t* a_drawn, std::array<std::uint64_t, 2>* a_nullTextures)
+		std::span<const ViewFace> a_faces, std::uint32_t* a_drawn, TextureRegisterMask* a_nullTextures)
 	{
 		const auto& epochs = ViewEpochsOf(a_view);
 		const std::uint32_t epoch = epochs.epochs[a_epoch];

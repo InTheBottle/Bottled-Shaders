@@ -37,14 +37,14 @@ cbuffer DCLFFramePush : register(b191)
 #	endif
 };
 
-// DrawBindings' parts (DrawPipelines.h): 14 VS and 14 PS block addresses, 128 texture indices, 16 sampler indices, the pass-wide
+// DrawBindings' parts (DrawPipelines.h): 14 VS and 14 PS block addresses, 192 texture indices, 16 sampler indices, the pass-wide
 // blocks' view indices, then the backings (RecordBacking: ref, address, bytes; 32 bytes each).
 static const uint kDCLFRecordVertexConstants = 0;
 static const uint kDCLFRecordPixelConstants = 112;
 static const uint kDCLFRecordTextures = 224;
-static const uint kDCLFRecordSamplers = 736;
-static const uint kDCLFRecordFrameBlocks = 800;
-static const uint kDCLFRecordBackings = 864;
+static const uint kDCLFRecordSamplers = 992;
+static const uint kDCLFRecordFrameBlocks = 1056;
+static const uint kDCLFRecordBackings = 1120;
 // RecordBackingIndex (DrawPipelines.h).
 static const uint kDCLFBackingFrameConstants = 0;
 static const uint kDCLFBackingPipelineRows = 1;
@@ -59,7 +59,7 @@ static const uint kDCLFBackingShadowRows = 4;
 // and a shadow view's alpha-tested pixel stage would wait for it before its only sample.
 struct DCLFFrameRecordBlock
 {
-	uint4 Rows[64];  // DrawBindings
+	uint4 Rows[80];  // DrawBindings
 };
 #		if defined(DCLF_D3D12_SHADOW_FRAME)
 static ConstantBuffer<DCLFFrameRecordBlock> DCLFFrameRecordView = ResourceDescriptorHeap[DCLFShadowPushArena.w];

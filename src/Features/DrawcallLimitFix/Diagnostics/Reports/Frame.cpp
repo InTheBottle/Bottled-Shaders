@@ -182,7 +182,7 @@ void DCLF::Reports::Stats(std::uint32_t frame, SceneRenderer::FrameDriver::Count
 				constants, draws.missingVertexConstants, draws.missingPixelConstants);
 		if (draws.frameTexturesMissing) {
 			std::string registers;
-			for (std::uint32_t t = 0; t < 128; ++t) {
+			for (std::uint32_t t = 0; t < SceneRenderer::kTextureRegisters; ++t) {
 				if ((draws.frameTexturesMissingRegisters[t >> 6] >> (t & 63)) & 1)
 					registers += fmt::format(" t{}", t);
 			}

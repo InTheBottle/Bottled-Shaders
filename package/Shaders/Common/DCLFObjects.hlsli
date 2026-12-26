@@ -404,10 +404,12 @@ static const uint kDCLFNodelessTree = 0xFFFFFFFEu;
 // the node has them apply (LodFadesApply); 0 when nothing fades and MaterialData's fades are the property's.
 uint DCLFLodFadeFlagsFrom(StructuredBuffer<DCLFObjectRecord> a_objects, StructuredBuffer<DCLFPlacement> a_placements, uint a_object)
 {
-	const uint fades = a_objects[a_object].DCLFLodFades;
+	const uint fades = a_objects[a_object].DCLFLodFades & 0x7Fu;
 	const float node = a_placements[a_object].LodFadeNode.w;
 	return fades != 0 && node >= 0.0f && node < 16.0f ? fades | (uint(node) & 0xFu) : 0u;
 }
+// The draw's feature object bits from bit 10 up (Extensions::kShaderObjectBits).
+uint DCLFObjectFeatureBits(uint a_object) { return DCLFObjects[a_object].DCLFLodFades & ~0x3FFu; }
 uint DCLFLodFadeFlagsOf(uint a_object) { return DCLFLodFadeFlagsFrom(DCLFObjects, DCLFPlacements, a_object); }
 
 bool DCLFTreeWindEntry(uint a_object, out uint a_entry)

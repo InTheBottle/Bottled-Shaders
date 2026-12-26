@@ -157,7 +157,7 @@ namespace SceneRenderer::Draws
 		MainInputs inputs;
 		std::shared_ptr<const MainBody> body = EmptyMainBody();  // never null
 		// Frame textures from t16 up, which only the commit can resolve. The depth segment resolves none.
-		std::array<std::uint64_t, 2> frameRegisters{};
+		TextureRegisterMask frameRegisters{};
 		// The culling ViewProj with the eye folded in, used by set parity to test live bounds.
 		std::array<float, 16> cullViewProj{};
 		bool culled = false;

@@ -208,7 +208,7 @@ namespace SceneRenderer
 		 * Returns NoRevision anywhere else or when uncovered.
 		 */
 		IndirectDraws::ViewSubmit CommitHostedView(ViewKind a_view, std::uint32_t a_epoch, const IndirectDraws::ViewListed& a_listed, std::span<const ViewFace> a_faces,
-			std::uint32_t* a_drawn, std::array<std::uint64_t, 2>* a_nullTextures);
+			std::uint32_t* a_drawn, TextureRegisterMask* a_nullTextures);
 		/** @brief What an epoch drawing a_payloads must keep alive until it retires. False without a cleanup lane. */
 		ExecutionOwners EpochOwners(std::span<const MainPayload* const> a_payloads);
 		/** @brief Render thread. Creates the scene buffers once. False when they have no device address. */

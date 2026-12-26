@@ -429,6 +429,6 @@ namespace SceneRenderer
 		std::array<ID3D11ShaderResourceView*, kTextureRegisters> frameTextureViews{};
 		std::array<DCLF::GpuTextures::Binding, kTextureRegisters> frameTextureBindings{};
 		std::uint32_t frameTextureGeneration = ~0u;
-		std::array<std::uint64_t, 2> nullTextures{};
+		TextureRegisterMask nullTextures{};
 	};
 }

@@ -147,11 +147,11 @@ namespace SceneRenderer::Api
 		virtual void RegisterProgramFamily(const ProgramFamilyContribution& a_family) = 0;
 		/** @brief Registers a frame constant row within Core's feature rows. */
 		virtual void RegisterFrameConstantRow(const FrameConstantRow& a_row) = 0;
-		/** @brief Registers a frame texture in a free register from t16 to t127. */
+		/** @brief Registers a frame texture in a free register from t16 to t191. */
 		virtual void RegisterFrameTexture(const FrameTexture& a_texture) = 0;
-		/** @brief Registers graph buffers in free registers from t16 to t127. */
+		/** @brief Registers graph buffers in free registers from t16 to t191. */
 		virtual void RegisterFrameGraphBuffers(const FrameGraphBuffers& a_buffers) = 0;
-		/** @brief Registers frame data in a free register from t16 to t127. */
+		/** @brief Registers frame data in a free register from t16 to t191. */
 		virtual void RegisterFrameData(const FrameData& a_data) = 0;
 		/** @brief Registers the one light volumes contribution. */
 		virtual void RegisterLightVolumes(const LightVolumesContribution& a_volumes) = 0;

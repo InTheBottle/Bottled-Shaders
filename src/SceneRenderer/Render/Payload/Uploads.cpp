@@ -196,7 +196,7 @@ namespace SceneRenderer
 		void CountMissingFrameTextures(const MainCommit& a_commit, const std::array<std::uint32_t, kTextureRegisters>& a_frameTextures, const auto& a_held)
 		{
 			std::uint32_t frameTexturesMissing = 0;
-			std::array<std::uint64_t, 2> missingRegisters{};
+			TextureRegisterMask missingRegisters{};
 			for (std::uint32_t t = kPixelTextureSlots; t < kTextureRegisters; ++t) {
 				if (!((a_commit.payload.frameRegisters[t / 64] >> (t % 64)) & 1) || a_frameTextures[t] != kInvalidIndex)
 					continue;

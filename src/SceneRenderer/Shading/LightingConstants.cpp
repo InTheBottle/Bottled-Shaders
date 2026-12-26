@@ -313,6 +313,7 @@ namespace SceneRenderer
 			// The feature object bits' flags, which share the refraction variants' bits. Only Lighting keys' objects have feature bits.
 			if (!(key.rasterFlags & kRasterRefraction))
 				a_out.recordFlags |= Extensions::FeatureRecordFlagsOf(a_tables.featureBits[a_objectIndex]);
+			a_out.lodFades |= a_tables.featureBits[a_objectIndex] & Extensions::kShaderObjectBits;
 		}
 	}
 

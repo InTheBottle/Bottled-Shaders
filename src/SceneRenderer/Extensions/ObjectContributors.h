@@ -265,13 +265,15 @@ namespace SceneRenderer::Extensions
 	// ---- The Lighting join rules.
 
 	/** @brief Most reference facts. They share the node record's 32 fact bits. Grow it before registering more. */
-	inline constexpr std::size_t kReferenceFactSlots = 4;
+	inline constexpr std::size_t kReferenceFactSlots = 16;
 	/** @brief Most property bits registrations. They share the property record's 16 contributor bits. */
 	inline constexpr std::size_t kPropertyBitsSlots = 4;
 	/** @brief Most Lighting object flags. Grow it before registering more. */
 	inline constexpr std::size_t kLightingObjectFlagSlots = 2;
-	/** @brief Most feature object bits. Grow it before registering more. */
-	inline constexpr std::size_t kFeatureObjectBitSlots = 10;
+	/** @brief Most feature object bits, one per bit of the word. */
+	inline constexpr std::size_t kFeatureObjectBitSlots = 32;
+	/** @brief The feature object bits a shader reads as they are, in the record's fade word (DCLFObjectFeatureBits, DCLFObjects.hlsli). */
+	inline constexpr std::uint32_t kShaderObjectBits = ~0u << 10;
 	/** @brief Most derivePass callbacks. */
 	inline constexpr std::size_t kLightingPassDeriveSlots = 2;
 	/** @brief Pass descriptor bits 3-8, the light counts, which the engine's GetPixelTechnique drops. */

@@ -29,7 +29,7 @@ namespace SceneRenderer::Api
 	};
 
 	/** @brief Most published graph ids one frame texture may list. */
-	inline constexpr std::size_t kFrameTextureGraphIds = 3;
+	inline constexpr std::size_t kFrameTextureGraphIds = 8;
 
 	/**
 	 * @brief A view every DCLF colour draw reads at a texture register, such as a render target or a CS feature's per-frame texture.

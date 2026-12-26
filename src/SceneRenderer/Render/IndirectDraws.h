@@ -441,7 +441,7 @@ namespace SceneRenderer
 		 * commit and returns NoRevision anywhere else. a_nullTextures has a bit per frame texture register (t16 up) left null.
 		 */
 		ViewSubmit SubmitViewEpoch(Api::ViewSetId a_view, std::uint32_t a_epoch, const ViewListed& a_listed, std::span<const Draws::ViewFace> a_faces,
-			std::uint32_t* a_drawn = nullptr, std::array<std::uint64_t, 2>* a_nullTextures = nullptr);
+			std::uint32_t* a_drawn = nullptr, TextureRegisterMask* a_nullTextures = nullptr);
 		/** @brief An object a view's epoch draws from the frame's inputs. */
 		struct ViewDraw
 		{

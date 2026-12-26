@@ -414,7 +414,7 @@ namespace SceneRenderer::Extensions
 			a_lists.frameData.push_back({ std::string(a_data.name), r, a_data.stride, a_data.elements, a_data.contents });
 		}
 
-		/** @brief Whether a_contributor has everything its stage needs and ascending registers within t16-t127. */
+		/** @brief Whether a_contributor has everything its stage needs and ascending registers within t16-t191. */
 		bool MaterialContributorComplete(const Api::MaterialContributor& a_contributor)
 		{
 			const bool stageValid = a_contributor.stage == Api::MaterialStage::Replace ? a_contributor.takesPass && !a_contributor.covers :

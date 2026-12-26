@@ -75,7 +75,7 @@ namespace DCLF::Features::TreeWind
 	inline constexpr std::uint32_t kWindTimersVariable = 5;
 
 	/** @brief t124: the trees' wind, read by the vertex stage. It alternates by frame. */
-	inline constexpr std::uint32_t kWindRegister = kTextureRegisters - 4;
+	inline constexpr std::uint32_t kWindRegister = kCoreTextureRegisters - 4;
 
 	constexpr const char* kShader = "DrawcallLimitFix/Features/TreeWind/TreeWindCS.hlsl";
 	// Buffer indices only. Per-frame values are in the frame row.

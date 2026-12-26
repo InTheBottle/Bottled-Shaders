@@ -77,7 +77,7 @@ namespace SceneRenderer::Extensions
 	/** @brief Whether a_register belongs to a binding. A build counts those as buffers, not frame textures. */
 	bool FrameBindingRegister(std::uint32_t a_register);
 
-	/** @brief Most frame textures: one per frame register from t16 to t127, since no two share a register. */
+	/** @brief Most frame textures: one per frame register from t16 to t191, since no two share a register. */
 	inline constexpr std::size_t kFrameTextureSlots = kTextureRegisters - kPixelTextureSlots;
 	/** @brief A register with no frame texture. */
 	inline constexpr std::uint8_t kNoFrameTexture = 0xFF;

@@ -20,6 +20,7 @@
 #include "SceneRenderer/Shading/ConstantEvaluator.h"
 #include "SceneRenderer/Scene/Model/Records.h"
 #include "SceneRenderer/Gpu/Pipelines/ShaderPrograms.h"
+#include "SceneRenderer/Api/TextureRegisters.h"
 #include "SceneRenderer/Api/Views.h"
 #include "RenderGraph/BufferRef.h"
 
@@ -181,36 +182,34 @@ namespace SceneRenderer
 		a_sequence.permutationAddress = a_sequence.pipelineRowAddress + kPipelineRowPermutation;
 		a_sequence.psMaterialAddress = a_sequence.materialRowAddress + kMaterialRowPS;
 	}
-	/** @brief Pixel shader resource registers t0-t127. */
-	inline constexpr std::uint32_t kTextureRegisters = 128;
 	/** @brief Pixel shader sampler registers s0-s15. */
 	inline constexpr std::uint32_t kSamplerRegisters = 16;
 	/** @brief t127, the per-object record buffer. Top of the range because the engine binds nothing there. */
-	inline constexpr std::uint32_t kObjectBufferRegister = kTextureRegisters - 1;
+	inline constexpr std::uint32_t kObjectBufferRegister = kCoreTextureRegisters - 1;
 	/** @brief t126, the objects' extras rows, read by both stages. */
-	inline constexpr std::uint32_t kExtrasBufferRegister = kTextureRegisters - 2;
+	inline constexpr std::uint32_t kExtrasBufferRegister = kCoreTextureRegisters - 2;
 	/**
 	 * @brief t125, the character light's noise, which the engine binds at t11. It is a render target that alternates every frame,
 	 * so the frame record supplies it and the material row binds null at t11.
 	 */
-	inline constexpr std::uint32_t kCharacterLightRegister = kTextureRegisters - 3;
+	inline constexpr std::uint32_t kCharacterLightRegister = kCoreTextureRegisters - 3;
 	// t124 is a feature's frame binding.
 	/** @brief t123, the objects' placement rows, both stages. */
-	inline constexpr std::uint32_t kPlacementBufferRegister = kTextureRegisters - 5;
+	inline constexpr std::uint32_t kPlacementBufferRegister = kCoreTextureRegisters - 5;
 	/** @brief t122, the frame's bone palettes, vertex stage. */
-	inline constexpr std::uint32_t kPaletteBufferRegister = kTextureRegisters - 6;
+	inline constexpr std::uint32_t kPaletteBufferRegister = kCoreTextureRegisters - 6;
 	/** @brief t121, the objects' shading rows by slot, both stages. */
-	inline constexpr std::uint32_t kShadingBufferRegister = kTextureRegisters - 7;
+	inline constexpr std::uint32_t kShadingBufferRegister = kCoreTextureRegisters - 7;
 	/** @brief t120 and t119, fade states and fade root rows, pixel stage. Unbound reads generation 0, no fade. */
-	inline constexpr std::uint32_t kFadeStatesRegister = kTextureRegisters - 8;
-	inline constexpr std::uint32_t kFadeRootsRegister = kTextureRegisters - 9;
+	inline constexpr std::uint32_t kFadeStatesRegister = kCoreTextureRegisters - 8;
+	inline constexpr std::uint32_t kFadeRootsRegister = kCoreTextureRegisters - 9;
 	/**
 	 * @brief t117, the fade roots' seeds, pixel stage. Used as a root's state until FadeStateCS first updates its generation.
 	 * Unbound reads none.
 	 */
-	inline constexpr std::uint32_t kFadeSeedsRegister = kTextureRegisters - 11;
+	inline constexpr std::uint32_t kFadeSeedsRegister = kCoreTextureRegisters - 11;
 	/** @brief t116, the frame's per-object pixel rows, pixel stage. PixelRowsCS writes them first in the depth segment. */
-	inline constexpr std::uint32_t kPixelObjectsRegister = kTextureRegisters - 12;
+	inline constexpr std::uint32_t kPixelObjectsRegister = kCoreTextureRegisters - 12;
 	/**
 	 * @brief t99, the lowest register a vertex stage reads: Tree Wind's object LOD wind buffer (Features/TreeWind/TreeLodWind.h).
 	 * The vertex stages map t99 to t127 from the frame record, and the frame textures registered for them (Api::FrameTexture::depth).
@@ -247,7 +246,7 @@ namespace SceneRenderer
 		// The buffers device addresses point into. No layout reads them.
 		RecordBacking backings[kRecordBackings];
 	};
-	static_assert(offsetof(DrawBindings, backings) == 864 && sizeof(DrawBindings) == 864 + 32 * kRecordBackings);
+	static_assert(offsetof(DrawBindings, backings) == 1120 && sizeof(DrawBindings) == 1120 + 32 * kRecordBackings);
 	static_assert(sizeof(DrawBindings) % 256 == 0, "a uniform buffer view of a face's record starts and ends on 256 bytes");
 
 	/** @brief The registers a pipeline's shaders declare, which a draw's DrawBindings must supply. */
@@ -255,7 +254,7 @@ namespace SceneRenderer
 	{
 		std::uint32_t vertexConstants = 0;  // bit per register
 		std::uint32_t pixelConstants = 0;
-		std::array<std::uint64_t, kTextureRegisters / 64> textures{};
+		TextureRegisterMask textures{};
 		std::uint32_t samplers = 0;
 
 		bool UsesTexture(std::uint32_t a_register) const { return (textures[a_register / 64] >> (a_register % 64)) & 1; }

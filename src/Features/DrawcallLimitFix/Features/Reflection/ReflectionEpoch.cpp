@@ -29,7 +29,7 @@ namespace DCLF::Features::Reflection
 		constexpr std::uint32_t kFaceFrameTextures[] = { 18, 19, 25, 30, 31, 35, 36, 37, 50, 53, 55, 60, 65, 76, 77, 78, 79, 98, 125 };
 
 		/** @brief The faces' frame textures left null since the last report, by register. */
-		std::string NullFaceTextures(const std::array<std::uint64_t, 2>& a_null)
+		std::string NullFaceTextures(const SceneRenderer::TextureRegisterMask& a_null)
 		{
 			std::string text;
 			for (const std::uint32_t t : kFaceFrameTextures)
@@ -73,7 +73,7 @@ namespace DCLF::Features::Reflection
 			if (faces[f].captured)
 				views[f] = { true, std::span(faces[f].perFrame.data(), faces[f].perFrameBytes), faces[f].viewProj, faces[f].eye };
 		std::uint32_t drawn = 0;
-		std::array<std::uint64_t, 2> nullTextures{};
+		SceneRenderer::TextureRegisterMask nullTextures{};
 		DCLF_ZONE_NAMED(reflectionSubmit, "CS.DCLF.Reflection.Submit", true);
 		switch (draws.SubmitViewEpoch(gView, 0, listed, views, &drawn, &nullTextures)) {
 		case ViewSubmit::NoRevision:
@@ -88,8 +88,8 @@ namespace DCLF::Features::Reflection
 		}
 		++reflection.epochs;
 		reflection.facesDrawn += drawn;
-		reflection.nullTextures[0] |= nullTextures[0];
-		reflection.nullTextures[1] |= nullTextures[1];
+		for (std::size_t w = 0; w < nullTextures.size(); ++w)
+			reflection.nullTextures[w] |= nullTextures[w];
 	}
 
 	std::string Report()

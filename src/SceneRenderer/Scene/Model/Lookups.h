@@ -13,6 +13,7 @@
 
 #include <ankerl/unordered_dense.h>
 
+#include "SceneRenderer/Api/TextureRegisters.h"
 #include "SceneRenderer/Shading/ConstantEvaluator.h"
 #include "SceneRenderer/Scene/Model/Records.h"
 #include "SceneRenderer/Runtime/KeptState.h"
@@ -52,7 +53,7 @@ namespace SceneRenderer
 		{
 			std::uint32_t vertexConstants = 0;  // b0-b13, bit per register
 			std::uint32_t pixelConstants = 0;
-			std::array<std::uint64_t, 2> textures{};  // pixel t0-t127
+			TextureRegisterMask textures{};   // pixel shader resources
 			std::uint32_t samplers = 0;                // pixel s0-s15
 
 			bool UsesTexture(std::uint32_t a_register) const { return (textures[a_register / 64] >> (a_register % 64)) & 1; }

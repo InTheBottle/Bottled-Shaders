@@ -106,10 +106,10 @@ namespace SceneRenderer::Draws
 		/** @brief Which source gives each texture register: the pipeline row for t14, the material row, the payload, or the frame record. */
 		struct TextureClasses
 		{
-			std::array<std::uint64_t, 2> shadowMask{}, material{}, buffers{}, frame{}, depthFrame{};  // depthFrame: the frame record's that a depth commit gives
+			TextureRegisterMask shadowMask{}, material{}, buffers{}, frame{}, depthFrame{};  // depthFrame: the frame record's that a depth commit gives
 			std::array<std::uint32_t, Extensions::kFeatureTextureSlots> featureRegister{};
 		};
-		static_assert(kTextureRegisters == 128 && kPixelTextureSlots <= 32 && kSamplerRegisters <= 32 && kConstantBufferRegisters <= 32);
+		static_assert(kPixelTextureSlots <= 32 && kSamplerRegisters <= 32 && kConstantBufferRegisters <= 32);
 		const TextureClasses& TextureClassesOf()
 		{
 			static const TextureClasses classes = [] {
@@ -171,7 +171,7 @@ namespace SceneRenderer::Draws
 				std::uint64_t key = 0, witness = 0;
 				std::uint32_t slot = 0, skip = kNoSkip;
 				bool ok = false;
-				std::array<std::uint64_t, 2> registers{};
+				TextureRegisterMask registers{};
 				const void* binding = nullptr;
 				const void* mask = nullptr;
 			};
@@ -274,7 +274,7 @@ namespace SceneRenderer::Draws
 			std::uint32_t AssembleRecord(std::uint32_t o, const ObjectRecord& object, const PipelineBlocks& blocks);
 			/** @brief Checks what a pair's rows give against what its pipeline reads. Pure except for a_work, so any thread. */
 			void ResolvePair(std::uint32_t m, std::uint32_t p, const PipelineBlocks& blocks, const MainRows::MaterialState& a_material, ResolvedBindings& resolved,
-				std::array<std::uint64_t, 2>& a_registers, PairWork& a_work) const;
+				TextureRegisterMask& a_registers, PairWork& a_work) const;
 			void WritePipelineRow(std::uint32_t p, const PipelineBlocks& blocks);
 			std::array<std::uint32_t, 8> MaterialRowKey(std::uint32_t m, std::uint32_t p, const PipelineBlocks& blocks) const;
 			/** @brief Packs the material's row for pipeline p from scratch. Pure. */
@@ -309,7 +309,7 @@ namespace SceneRenderer::Draws
 			void RegionAcquire(std::uint64_t a_key, std::uint32_t o);
 			void RegionRelease(std::uint64_t a_key, std::uint32_t o);
 			// A pair's share of the bundle, kept by count.
-			void SetPairRegisters(ResidentRegion::Pair& a_pair, const std::array<std::uint64_t, 2>& a_registers);
+			void SetPairRegisters(ResidentRegion::Pair& a_pair, const TextureRegisterMask& a_registers);
 			void SetPairOwners(ResidentRegion::Pair& a_pair, std::uint32_t m, std::uint32_t p, const void* a_binding, const void* a_mask);
 			void AcquireOwner(const void* a_owner, const std::shared_ptr<const void>& a_held);
 			void ReleaseOwner(const void* a_owner);
@@ -579,10 +579,10 @@ namespace SceneRenderer::Draws
 			Mark(0);
 			WriteMaterialRow(m, p, blocks, loopWork);
 			Mark(1);
-			std::array<std::uint64_t, 2> registers{};
+			TextureRegisterMask registers{};
 			ResolvePair(m, p, blocks, rows.materials[m], resolved, registers, loopWork);
-			out.frameRegisters[0] |= registers[0];
-			out.frameRegisters[1] |= registers[1];
+			for (std::size_t w = 0; w < registers.size(); ++w)
+				out.frameRegisters[w] |= registers[w];
 			MergeWork(loopWork);
 		}
 		Mark(4);
@@ -627,7 +627,7 @@ namespace SceneRenderer::Draws
 	}
 
 	void MainBuild::ResolvePair(std::uint32_t m, std::uint32_t p, const PipelineBlocks& blocks, const MainRows::MaterialState& material, ResolvedBindings& resolved,
-		std::array<std::uint64_t, 2>& a_registers, PairWork& a_work) const
+		TextureRegisterMask& a_registers, PairWork& a_work) const
 	{
 		// An input packs its rows in one word, so overflowing its fields is a hard failure.
 		if (m > kRowMaterialMask || p >= (1u << (32 - kRowPipelineShift)))
@@ -653,8 +653,8 @@ namespace SceneRenderer::Draws
 		auto reads = [&](std::size_t j) {
 			const auto& usage = *blocks.usage[j];
 			const bool depthOnly = j == kAsyncZPrepass;
-			std::array<std::uint64_t, 2> given{};
-			for (std::size_t w = 0; w < 2; ++w)
+			TextureRegisterMask given{};
+			for (std::size_t w = 0; w < given.size(); ++w)
 				given[w] = classes.buffers[w] | (pipeline.shadowMask ? classes.shadowMask[w] : 0) | (depthOnly ? classes.depthFrame[w] : classes.frame[w]);
 			given[0] |= std::uint64_t(material.textures) & classes.material[0];
 			for (std::uint32_t features = material.features; features;) {
@@ -665,17 +665,20 @@ namespace SceneRenderer::Draws
 					given[t / 64] |= 1ull << (t % 64);
 				}
 			}
-			const std::array<std::uint64_t, 2> missing{ usage.textures[0] & ~given[0], usage.textures[1] & ~given[1] };
-			std::array<std::uint64_t, 2> below{ ~0ull, ~0ull };
-			if (missing[0] || missing[1]) {
-				const std::uint32_t t = missing[0] ? static_cast<std::uint32_t>(std::countr_zero(missing[0])) : 64 + static_cast<std::uint32_t>(std::countr_zero(missing[1]));
-				below = t < 64 ? std::array<std::uint64_t, 2>{ (1ull << t) - 1, 0 } : std::array<std::uint64_t, 2>{ ~0ull, t == 64 ? 0 : (1ull << (t - 64)) - 1 };
-				resolved.missingTexture = t;
-			}
+			std::uint32_t firstMissing = kTextureRegisters;
+			for (std::size_t w = 0; w < given.size() && firstMissing == kTextureRegisters; ++w)
+				if (const std::uint64_t missing = usage.textures[w] & ~given[w])
+					firstMissing = static_cast<std::uint32_t>(w * 64) + static_cast<std::uint32_t>(std::countr_zero(missing));
+			const bool missingTexture = firstMissing < kTextureRegisters;
+			TextureRegisterMask below{};
+			for (std::size_t w = 0; w < below.size(); ++w)
+				below[w] = firstMissing >= (w + 1) * 64 ? ~0ull : firstMissing > w * 64 ? (1ull << (firstMissing % 64)) - 1 : 0ull;
+			if (missingTexture)
+				resolved.missingTexture = firstMissing;
 			if (!depthOnly)
-				for (std::size_t w = 0; w < 2; ++w)
+				for (std::size_t w = 0; w < a_registers.size(); ++w)
 					a_registers[w] |= usage.textures[w] & classes.frame[w] & below[w];  // the commit resolves them into the frame record
-			if (missing[0] || missing[1]) {
+			if (missingTexture) {
 				fail(Skip::Texture);
 				return false;
 			}
@@ -1075,10 +1078,10 @@ namespace SceneRenderer::Draws
 			r.pipelines.erase(state);
 	}
 
-	void MainBuild::SetPairRegisters(ResidentRegion::Pair& a_pair, const std::array<std::uint64_t, 2>& a_registers)
+	void MainBuild::SetPairRegisters(ResidentRegion::Pair& a_pair, const TextureRegisterMask& a_registers)
 	{
 		auto& r = *region;
-		for (std::size_t w = 0; w < 2; ++w) {
+		for (std::size_t w = 0; w < a_registers.size(); ++w) {
 			const std::uint64_t held = a_pair.frameRegisters[w], now = a_registers[w];
 			for (std::uint64_t gone = held & ~now; gone; gone &= gone - 1) {
 				const auto bit = static_cast<std::uint32_t>(std::countr_zero(gone));
@@ -1358,8 +1361,8 @@ namespace SceneRenderer::Draws
 			if (!usage)
 				continue;
 			value = Mix(value, (std::uint64_t(usage->vertexConstants) << 32) | usage->pixelConstants);
-			value = Mix(value, usage->textures[0]);
-			value = Mix(value, usage->textures[1]);
+			for (const std::uint64_t word : usage->textures)
+				value = Mix(value, word);
 			value = Mix(value, usage->samplers);
 		}
 		const auto& pipeline = rows.pipelines[p];
@@ -1574,8 +1577,8 @@ namespace SceneRenderer::Draws
 			r.owners = std::move(owners);
 			++rows.pairStats.bundles;
 		}
-		out.frameRegisters[0] |= r.frameRegisters[0];
-		out.frameRegisters[1] |= r.frameRegisters[1];
+		for (std::size_t w = 0; w < r.frameRegisters.size(); ++w)
+			out.frameRegisters[w] |= r.frameRegisters[w];
 		if (r.owners)
 			body.bindingOwners.push_back(r.owners);
 	}
