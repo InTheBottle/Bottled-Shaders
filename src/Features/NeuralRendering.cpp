@@ -1180,7 +1180,9 @@ void NeuralRendering::DrawSettings()
 	if (!controlsAvailable)
 		ImGui::EndDisabled();
 
-	DrawPresetPopups();
+	// A second page drawn in the same frame would close the popup the preset controls opened.
+	if (!scenePage)
+		DrawPresetPopups();
 }
 
 void NeuralRendering::DrawPresetControls()
