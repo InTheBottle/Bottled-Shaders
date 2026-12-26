@@ -1855,13 +1855,9 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 blendedColor = lightColor;
 	bool composeMedium = false;
 #	if !defined(DEFERRED) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
-#		if defined(DCLF_VIEW_MEDIUM)
-	composeMedium = true;
-#		else
 	composeMedium = SharedData::PostWaterComposite &&
 	                (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0 &&
 	                (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) == 0;
-#		endif
 	if (composeMedium) {
 #			if defined(SKY_OBJECT)
 		ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, SampBaseSampler, true);

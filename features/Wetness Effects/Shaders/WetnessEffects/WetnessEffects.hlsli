@@ -631,7 +631,6 @@ namespace WetnessEffects
 	WallRainState GetSurfaceWallRain(float3 worldPosition, float3 rainPosition, float3 vertexNormal, float nearFactor, bool attachToModel, float2 parallaxOffset)
 	{
 		WallRainState state = (WallRainState)0;
-#if !defined(DCLF_DRY)  // drawn only while no rain falls
 		// Differentiate the camera-relative position to preserve nearby detail far from the origin.
 		float3 positionDx = ddx(worldPosition);
 		float3 positionDy = ddy(worldPosition);
@@ -642,7 +641,6 @@ namespace WetnessEffects
 			rainPosition += rainPositionDx * parallaxOffset.x + rainPositionDy * parallaxOffset.y;
 			state = GetWallRainState(rainPosition, normalize(vertexNormal), positionDx, positionDy, rainPositionDx, rainPositionDy, attachToModel);
 		}
-#endif
 		return state;
 	}
 
@@ -750,14 +748,12 @@ namespace WetnessEffects
 			                                (SharedData::wetnessEffectsSettings.EnableRaindropFx) &&
 			                                (wetnessOcclusion > SPLASH_OCCLUSION_CUTOFF) && (calculateRipples || calculateSplashes);
 
-#if !defined(DCLF_DRY)
 			[branch] if (shouldCalculateRaindrops)
 			{
 				float3 impactPosition = enablePuddleEffects ? puddlePosition : ripplePosition;
 				raindropInfo = GetRainDrops(impactPosition, SharedData::wetnessEffectsSettings.Time, float3(0, 0, 1), state.rippleLens, flatnessAmount, float2(0, 0), calculateRipples, calculateSplashes);
 				raindropInfo.w *= impactCoverage;
 			}
-#endif
 
 			float rainWetness = SharedData::wetnessEffectsSettings.Wetness * minWetnessAngle * SharedData::wetnessEffectsSettings.MaxRainWetness;
 			rainWetness = max(rainWetness, raindropInfo.w);
@@ -804,7 +800,6 @@ namespace WetnessEffects
 			float3 rippleNormal = normalize(lerp(float3(0, 0, 1), raindropInfo.xyz, lerp(flatnessAmount, 1.0, 0.5)));
 			state.normal = normalize(lerp(shadingNormal, rippleNormal, puddleCoverage));
 
-#if !defined(DCLF_DRY)
 			if (enableRainFlowEffects) {
 				float rainFlowBlend = GetWallRainFlowBlend(worldPosition, vertexNormal, wetnessOcclusion, nearFactor) * beadCoverage;
 				[branch] if (rainFlowBlend > 0.0 && worldPosition.z > waterHeight)
@@ -816,7 +811,6 @@ namespace WetnessEffects
 					state.glossinessAlbedo = lerp(state.glossinessAlbedo, max(state.glossinessAlbedo, 1.0), dampCoverage);
 				}
 			}
-#endif
 
 			state.roughness = GetSurfaceWetnessRoughness(state.glossinessSpecular);
 			state.filmRoughness = state.roughness;

@@ -67,14 +67,6 @@ std::pair<unsigned char*, size_t> _GetFeatureBufferData(const Ts&... feat_datas)
 
 namespace
 {
-	WetnessEffects::PerFrame WetnessBufferData()
-	{
-		auto& wetness = globals::features::wetnessEffects;
-		const auto data = wetness.GetCommonBufferData();
-		wetness.uploadedRaining = data.Raining;
-		return data;
-	}
-
 	// The render graph's fog volumes take a new slice count at the next frame boundary, so the readers use the count they have.
 	ViewAtmosphere::GpuSettings ViewAtmosphereBufferData()
 	{
@@ -91,7 +83,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 {
 	// A flat world map is a paper texture on LOD terrain, so terrain weather, shadows and LOD grading stay off it.
 	const bool flatMap = globals::state->IsFlatWorldMapOpen();
-	auto wetness = WetnessBufferData();
+	auto wetness = globals::features::wetnessEffects.GetCommonBufferData();
 	auto cloudShadows = globals::features::cloudShadows.GetCommonBufferData();
 	auto snowCover = globals::features::snowCover.GetCommonBufferData(a_inWorld);
 	auto iceCover = globals::features::snowCover.ice.GetCommonBufferData();
