@@ -3282,6 +3282,22 @@ void ParticleSim::BuildCloudSprites()
 	}
 }
 
+namespace
+{
+	/** Walled cities are small worldspaces whose location, or one above it (Dragonsreach's porch), is a city or town. */
+	bool IsCityWorld(const RE::TESWorldSpace* a_world)
+	{
+		if (!a_world || !a_world->flags.any(RE::TESWorldSpace::Flag::kSmallWorld))
+			return false;
+		const RE::BGSLocation* location = a_world->location;
+		for (int depth = 0; location && depth < 8; ++depth, location = location->parentLoc) {
+			if (location->HasKeywordString("LocTypeCity") || location->HasKeywordString("LocTypeTown"))
+				return true;
+		}
+		return false;
+	}
+}
+
 void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
 {
 	auto smoothstep = [](float a_edge0, float a_edge1, float a_value) {
@@ -3301,13 +3317,14 @@ void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_
 	if (world != mistWorld || !tes) {
 		mistPatches.clear();
 		mistWorld = world;
+		mistCity = IsCityWorld(world);
 	}
 	if (!tes)
 		return;
 
 	float morning = 0.0f;
 	const float wind = sky ? std::clamp(sky->windSpeed, 0.0f, 1.0f) : 0.0f;
-	if (settings.RiverMist > 0.0f && tes && sky && calendar && world && IsWildlifeWorld()) {
+	if (settings.RiverMist > 0.0f && tes && sky && calendar && world && !mistCity && IsWildlifeWorld()) {
 		const float hour = calendar->GetHour();
 		morning = smoothstep(4.0f, 5.5f, hour) * (1.0f - smoothstep(8.0f, 10.0f, hour));
 		morning *= 1.0f - 0.7f * smoothstep(0.3f, 0.8f, wind);
@@ -4525,7 +4542,7 @@ void ParticleSim::DrawSettings()
 			ImGui::TextWrapped("%s", T(TKEY("cloud_distance_tooltip"), "How far from the camera (in game units) mountain clouds are drawn. They fade out over the last quarter."));
 		ImGui::SliderFloat(T(TKEY("river_mist"), "Morning River Mist"), &settings.RiverMist, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("river_mist_tooltip"), "A thin band of mist lying on rivers and lakes around you from dawn until mid-morning, thinner in rain and blown away by strong wind. Not on frozen water. 0 turns it off."));
+			ImGui::TextWrapped("%s", T(TKEY("river_mist_tooltip"), "A thin band of mist lying on rivers and lakes around you from dawn until mid-morning, thinner in rain and blown away by strong wind. Not on frozen water or inside walled cities. 0 turns it off."));
 		ImGui::EndTabItem();
 	}
 
