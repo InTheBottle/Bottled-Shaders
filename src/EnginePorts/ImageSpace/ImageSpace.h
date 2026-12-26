@@ -53,6 +53,15 @@ namespace RenderGraph::Engine::ImageSpace
 	*/
 	const GameInputs* SnapshotInputs();
 
+	/** @brief ISHDR's constants for the snapshot: the white point and curve, the cinematic values and the tint. */
+	struct TonemapGrade
+	{
+		std::array<float, 4> param{}, cinematic{}, tint{};
+	};
+
+	/** @brief The grade the vanilla tonemap draws the frame with. False before the first snapshot. Render owner. */
+	bool SnapshotTonemapGrade(TonemapGrade& a_out);
+
 	/**
 	* @brief Native mode: the adopted snapshot's world settings (the RenderWorld scopes' INI values, switches and portal fog), which
 	* the native scopes draw from, so the frame's description at Begin reads the same values. Null as SnapshotInputs. Render owner.

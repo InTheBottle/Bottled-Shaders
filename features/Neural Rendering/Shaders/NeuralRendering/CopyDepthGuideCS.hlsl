@@ -1,11 +1,15 @@
 // Derived from YtzyFvra/skyrim-community-shaders (feature/dlssnr-vr), GPL-3.0-or-later.
 
-Texture2D<float> SourceDepth : register(t0);
-RWTexture2D<float> DestinationDepth : register(u0);
+#include "Common/OrgResources.hlsli"
 
-[numthreads(8, 8, 1)]
-void main(uint3 dispatchThreadID : SV_DispatchThreadID)
-{
+#define NEURAL_RESOURCES(X)                  \
+	X(SRV, Texture2D<float>, SourceDepth, 0) \
+	X(UAV, RWTexture2D<float>, DestinationDepth, 0)
+
+ORG_PUSH_BLOCK(NEURAL_RESOURCES(ORG_HANDLE))
+NEURAL_RESOURCES(ORG_RESOURCE)
+
+[numthreads(8, 8, 1)] void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 	uint width;
 	uint height;
 	uint sourceWidth;

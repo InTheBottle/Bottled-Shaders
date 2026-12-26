@@ -2,11 +2,13 @@
 
 #include "Features/DrawcallLimitFix/Features/FirstPerson/FirstPerson.h"
 
+#include "SceneRenderer/Extensions/CategoryTarget.h"
 #include "SceneRenderer/Render/FrameDriver.h"
 #include "SceneRenderer/Scene/Model/Records.h"
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
 
 #include <string>
+#include <string_view>
 
 namespace DCLF::Features::FirstPerson
 {
@@ -28,7 +30,8 @@ namespace DCLF::Features::FirstPerson
 			return { .forwardDecals = true,
 				.phase = kSetFirstPerson,
 				.membership = Api::ViewMembership::CategoryRoot,
-				.keys = { .keyFlags = kForwardKeyFirstPerson, .cullBackFaces = true },
+				.keys = { .keyFlags = kForwardKeyFirstPerson, .cullBackFaces = true,
+					.pixelDefine = SceneRenderer::Extensions::CategoryTarget() ? SceneRenderer::Extensions::kFirstPersonCategoryDefine : std::string_view{} },
 				.shape = { .faces = 1,
 					.forwardPart = true,
 					.viewBits = kViewFirstPerson,

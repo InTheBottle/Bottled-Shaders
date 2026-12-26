@@ -10,6 +10,7 @@
 #include "Snapshot/Publication.h"
 
 #include "SceneRenderer/EngineAccess/EngineAccess.h"
+#include "SceneRenderer/Extensions/CategoryTarget.h"
 #include "SceneRenderer/Extensions/Views.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
 #include "SceneRenderer/Gpu/Pipelines/DrawPipelines.h"
@@ -63,6 +64,8 @@ namespace DCLF::Features::FirstPerson
 			ForwardTargets targets;
 			targets.colour = a_formats.colors[0];
 			targets.colour2 = a_formats.colors[1];
+			if (a_formats.colorCount > SceneRenderer::Extensions::kCategoryAttachment && SceneRenderer::Extensions::CategoryTarget())
+				targets.colour3 = a_formats.colors[SceneRenderer::Extensions::kCategoryAttachment];
 			targets.depth = depth;
 			return IndirectDraws::Get().SetViewTargets(gView, targets);
 		}

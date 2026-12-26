@@ -16,6 +16,7 @@
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/InteriorSun.h"
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LightLimitFix.h"
 #include "Features/DrawcallLimitFix/Integrations/LinearLighting/LinearLighting.h"
+#include "Features/DrawcallLimitFix/Integrations/NeuralRendering/NeuralRendering.h"
 #include "Features/DrawcallLimitFix/Integrations/NightEye/NightEye.h"
 #include "Features/DrawcallLimitFix/Integrations/ParticleSim/ParticleSim.h"
 #include "Features/DrawcallLimitFix/Integrations/PhysicalSky/PhysicalSky.h"
@@ -75,6 +76,7 @@ namespace DCLF::Integrations
 			FurShells::Integration(),
 			SoftBody::Integration(),
 			ParticleSim::Integration(),
+			NeuralRendering::Integration(),
 		};
 		return kIntegrations;
 	}

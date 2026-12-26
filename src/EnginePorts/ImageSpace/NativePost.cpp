@@ -201,23 +201,31 @@ namespace RenderGraph::Engine::ImageSpace
 				return taps;
 			}
 
+			TonemapGrade GradeOf(const GameInputs& a_f)
+			{
+				float white = 0.0f;
+				if (!a_f.filmic) {
+					const float scale = a_f.reinhardWhite * a_f.At(0xdc);
+					white = 1.0f / (scale * scale);
+				} else {
+					const float x = (std::max)(a_f.filmicWhite * a_f.At(0xdc) - kFilmicBias, 0.0f);
+					white = std::pow(((x * kFilmicA + kFilmicB) * x) / ((x * kFilmicA + kFilmicC) * x + kFilmicD), kFilmicPower);
+				}
+				return { .param = { a_f.At(0xd8), white, a_f.filmic ? 1.0f : 0.0f, 0.0f },
+					.cinematic = { a_f.saturationBoost + a_f.At(0xec), 0.0f, a_f.At(0xf4) + a_f.brightnessBoost, a_f.At(0xf0) + a_f.contrastBoost },
+					.tint = { a_f.At(0xfc), a_f.At(0x100), a_f.At(0x104), a_f.At(0xf8) } };
+			}
+
 			/** @brief The HDR effect's tonemap rows and the adaptation's rate row (ImageSpaceEffectHDR::UpdateParams, AE 107185). */
 			void HdrParams(const ImageSpaceFrame& a_f, NativeSteps::Rows& a_tonemap, bool a_fade, NativeSteps::Rows* a_adapt)
 			{
 				if (a_fade)
 					SetId(a_tonemap, 4, a_f.D(0x11c), a_f.D(0x120), a_f.D(0x124), a_f.D(0x118));
-				float white = 0.0f;
-				if (!a_f.filmic) {
-					const float scale = a_f.reinhardWhite * a_f.D(0xdc);
-					white = 1.0f / (scale * scale);
-				} else {
-					const float x = (std::max)(a_f.filmicWhite * a_f.D(0xdc) - kFilmicBias, 0.0f);
-					white = std::pow(((x * kFilmicA + kFilmicB) * x) / ((x * kFilmicA + kFilmicC) * x + kFilmicD), kFilmicPower);
-				}
+				const auto [param, cinematic, tint] = GradeOf(a_f);
 				SetId(a_tonemap, 0, 0.0f);
-				SetId(a_tonemap, 1, a_f.D(0xd8), white, a_f.filmic ? 1.0f : 0.0f, 0.0f);
-				SetId(a_tonemap, 2, a_f.saturationBoost + a_f.D(0xec), 0.0f, a_f.D(0xf4) + a_f.brightnessBoost, a_f.D(0xf0) + a_f.contrastBoost);
-				SetId(a_tonemap, 3, a_f.D(0xfc), a_f.D(0x100), a_f.D(0x104), a_f.D(0xf8));
+				SetId(a_tonemap, 1, param[0], param[1], param[2], param[3]);
+				SetId(a_tonemap, 2, cinematic[0], cinematic[1], cinematic[2], cinematic[3]);
+				SetId(a_tonemap, 3, tint[0], tint[1], tint[2], tint[3]);
 				if (!a_adapt)
 					return;
 				// The engine adapts once a frame by that frame's time (shader timer 1), or by fConstHDRAdaptTimerForMenu while a menu pauses
@@ -920,6 +928,15 @@ namespace RenderGraph::Engine::ImageSpace
 				++r.slotNative;
 			}
 		}
+	}
+
+	bool SnapshotTonemapGrade(TonemapGrade& a_out)
+	{
+		const auto* inputs = SnapshotInputs();
+		if (!inputs || !inputs->read)
+			return false;
+		a_out = NativePost::GradeOf(*inputs);
+		return true;
 	}
 
 	namespace NativePost

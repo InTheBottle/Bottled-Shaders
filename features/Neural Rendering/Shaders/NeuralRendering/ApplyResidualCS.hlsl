@@ -2,13 +2,17 @@
 // samples leave color unchanged. Preserve renderer alpha. Follows wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass
 // (GPL-3.0).
 
-Texture2D<float4> CleanColor : register(t0);
-Texture2D<float4> ResidualCarrier : register(t1);
-RWTexture2D<float4> DestinationColor : register(u0);
+#include "Common/OrgResources.hlsli"
 
-[numthreads(8, 8, 1)]
-void main(uint3 dispatchThreadID : SV_DispatchThreadID)
-{
+#define NEURAL_RESOURCES(X)                       \
+	X(SRV, Texture2D<float4>, CleanColor, 0)      \
+	X(SRV, Texture2D<float4>, ResidualCarrier, 1) \
+	X(UAV, RWTexture2D<float4>, DestinationColor, 0)
+
+ORG_PUSH_BLOCK(NEURAL_RESOURCES(ORG_HANDLE))
+NEURAL_RESOURCES(ORG_RESOURCE)
+
+[numthreads(8, 8, 1)] void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 	uint width;
 	uint height;
 	DestinationColor.GetDimensions(width, height);

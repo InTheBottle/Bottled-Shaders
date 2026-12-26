@@ -69,6 +69,7 @@
 #include "Features/GrassLighting.h"
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
+#include "Features/NeuralRendering/ORGNeuralRendering.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
@@ -748,6 +749,7 @@ struct IDXGISwapChain_Present
 			(void)FrameAnchors::TapPoint(RenderGraph::Frame::SegmentId::Ui);
 			// The UI stage commits before the present (BeforeGpuWork).
 			FrameAnchors::BeforeGpuWork("the present");
+			ORGNeuralRendering::Get().AfterStages();
 			queueFrameEnd();
 			// The frame's epochs still on the submission thread reach the queue before the present. A loading screen's thread
 			// presenting without owning rendering drains too: it copies what the owner's epochs draw.

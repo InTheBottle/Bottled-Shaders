@@ -2,7 +2,7 @@
 #define __BOTTLED_OBJECTS_DEPENDENCY_HLSL__
 
 // What this fork's features ask of the object a Lighting or Effect draw shades. The bits are the scene renderer's feature object bits
-// (Features/DrawcallLimitFix/Integrations, SnowCover, NightEye, SnowDeformation and ParticleSim). A build without object records has none.
+// (Features/DrawcallLimitFix/Integrations, SnowCover, NightEye, SnowDeformation, ParticleSim and NeuralRendering). A build without object records has none.
 #include "Common/SharedData.hlsli"
 
 namespace BottledObject
@@ -22,6 +22,7 @@ namespace BottledObject
 	static const uint SnowBloodPool = 1u << 26;
 	static const uint PlacedFire = 1u << 27;
 	static const uint PlacedEffect = 1u << 28;
+	static const uint NeuralCodeShift = 29;
 
 	uint Bits()
 	{
@@ -41,6 +42,28 @@ namespace BottledObject
 	uint EyeshineMask()
 	{
 		return (Bits() >> NightEyeMaskShift) & 0x1F;
+	}
+
+	/** @brief Neural Rendering's code of the object: 0 none, 1 hair, 2 player, 3 player's hair, 4 player as a creature, 5 NPC, 6 NPC's hair, 7 creature. */
+	uint NeuralCode() { return Bits() >> NeuralCodeShift; }
+
+	bool NeuralHair()
+	{
+		const uint code = NeuralCode();
+		return code == 1 || code == 3 || code == 6;
+	}
+
+	bool NeuralHumanoid()
+	{
+		const uint code = NeuralCode();
+		return code == 2 || code == 3 || code == 5 || code == 6;
+	}
+
+	/** @brief A NeuralRenderingCategories object group. */
+	uint NeuralGroup()
+	{
+		const uint code = NeuralCode();
+		return code < 2 ? 0 : code < 5 ? 1 : code < 7 ? 2 : 3;
 	}
 
 	bool TakesSnow()

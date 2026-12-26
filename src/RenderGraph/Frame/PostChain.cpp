@@ -3,6 +3,7 @@
 #include "Snapshot/FrameCamera.h"
 
 #include "Deferred.h"
+#include "Features/NeuralRendering.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricLighting/ORGVolumetricLighting.h"
 #include "Globals.h"
@@ -119,7 +120,9 @@ namespace RenderGraph::Frame::PostChain
 		// The world stages end here at the latest, in frame order, so the post+UI stage, which opens last, takes the chain's taps.
 		for (std::uint32_t segment = 0; segment < static_cast<std::uint32_t>(SegmentId::Ui); ++segment)
 			(void)FrameAnchors::TapPoint(static_cast<SegmentId>(segment));
+		globals::features::neuralRendering.BeginFrame();
 		Engine::ImageSpace::WorldPostProcess(a_target);
+		globals::features::neuralRendering.EndFrame();
 		state.inChain = false;
 	}
 

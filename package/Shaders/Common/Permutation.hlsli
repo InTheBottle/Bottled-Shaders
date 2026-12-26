@@ -96,14 +96,6 @@ namespace Permutation
 
 		static const uint IsStarField = (1 << 19);
 		static const uint IsGalaxyLayer = (1 << 20);
-		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 27 high), set by
-		// NeuralRendering::SetupGeometryCategory.
-		static const uint NeuralObjectGroupLow = (1u << 28);
-		static const uint NeuralObjectGroupHigh = (1u << 27);
-		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
-		static const uint IsHair = (1u << 30);
-		// Geometry of a humanoid (ActorTypeNPC) actor; see NeuralRenderingCategories::Equipment.
-		static const uint IsHumanoidActor = (1u << 31);
 	}
 
 	namespace ExtraFeatureFlags

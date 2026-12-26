@@ -32,6 +32,7 @@
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/InteriorSun.h"
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/WindowEntries.h"
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LightLimitFix.h"
+#include "Features/DrawcallLimitFix/Integrations/NeuralRendering/NeuralRendering.h"
 #include "Features/DrawcallLimitFix/Integrations/NightEye/NightEye.h"
 #include "Features/DrawcallLimitFix/Integrations/ParticleSim/ParticleSim.h"
 #include "Features/DrawcallLimitFix/Integrations/PhysicalSky/PhysicalSky.h"
@@ -401,6 +402,9 @@ namespace DCLF::Features
 			Integrations::SnowDeformation::kBloodPool,
 			Integrations::ParticleSim::kPlacedFire,
 			Integrations::SnowCover::kPlacedEffect,
+			Integrations::NeuralRendering::kCodeBit << 0,
+			Integrations::NeuralRendering::kCodeBit << 1,
+			Integrations::NeuralRendering::kCodeBit << 2,
 		};
 
 		// Every property bits registration's bits of the Lighting property record. None another's.

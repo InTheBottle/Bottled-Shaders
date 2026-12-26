@@ -5,6 +5,7 @@
 
 #include "RenderGraph/Async/EventQueue.h"
 #include "RenderGraph/Async/LatestSlot.h"
+#include "SceneRenderer/Extensions/CategoryTarget.h"
 #include "SceneRenderer/Extensions/DeferredRanges.h"
 #include "SceneRenderer/Extensions/DrawFamilies.h"
 #include "SceneRenderer/Extensions/MaterialPorts.h"
@@ -934,7 +935,7 @@ namespace SceneRenderer
 				desc.blend.bs = a_state.blend;
 				desc.Colours(a_targets);
 				for (std::uint32_t i = decalGroup ? 0u : 1u; i < a_targets.colorCount && i < 8; ++i) {
-					if (decalGroup && ((pixel.outputLocations >> i) & 1))
+					if (decalGroup && ((pixel.outputLocations >> i) & 1) && !(i == Extensions::kCategoryAttachment && Extensions::CategoryTarget()))
 						continue;
 					desc.blend.bs.attachments[i].enable = false;
 					desc.blend.bs.attachments[i].writeMask = static_cast<rhi::ColorWriteEnable>(0);
@@ -1027,6 +1028,22 @@ namespace SceneRenderer
 						desc.blend.bs.attachments[i].enable = false;
 						desc.blend.bs.attachments[i].writeMask = static_cast<rhi::ColorWriteEnable>(0);
 					}
+				if (a_targets.colorCount > Extensions::kCategoryAttachment && Extensions::CategoryTarget()) {
+					auto& category = desc.blend.bs.attachments[Extensions::kCategoryAttachment];
+					if (forward && ((pixel.outputLocations >> Extensions::kCategoryAttachment) & 1)) {
+						// The pixel stage writes an alpha of 0 or 1, so a pixel holds one surface's category whatever the colour blends as.
+						category = {};
+						category.enable = desc.blend.bs.attachments[0].enable;
+						category.srcColor = rhi::BlendFactor::SrcAlpha;
+						category.dstColor = rhi::BlendFactor::InvSrcAlpha;
+						category.writeMask = rhi::ColorWriteEnable::R;
+						desc.blend.bs.independentBlend = true;
+					} else if (decalGroup == 1 || decalGroup == 2) {
+						category.enable = false;
+						category.writeMask = static_cast<rhi::ColorWriteEnable>(0);
+						desc.blend.bs.independentBlend = true;
+					}
+				}
 			}
 			built->stateClass.variants[variant] = desc.State(depthOnly ? depthPixel : pixel);
 			const std::string keyName = fmt::format("vs {:08X} ps {:08X} flags {:08X} runtime {:08X} {:08X}", a_key.vertexDescriptor, a_key.pixelDescriptor, a_key.rasterFlags,

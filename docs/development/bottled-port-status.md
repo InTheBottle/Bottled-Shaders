@@ -1,17 +1,10 @@
 # Bottled Shaders features in the Vulkan renderer
 
-For developers porting the features this fork adds on top of Community Shaders. It lists what doesn't run in the render graph yet, why, and
-which kind of port each one needs. [porting-features.md](./porting-features.md) explains how a port is written.
+For developers working on the features this fork adds on top of Community Shaders. All of them run in the render graph, except the ones the
+renderer replaces and the parts listed here. [porting-features.md](./porting-features.md) explains how a port is written.
 
 A feature without a port overrides `Feature::HasRenderGraphPort()` to return `false`. It then installs no hooks, creates no resources and sets no
-shader define. Its settings still load and save, and the menu says it isn't available in the Vulkan renderer yet. Delete the override, and the
-feature's row here, when its port lands.
-
-## Not ported
-
-| Feature | What it relied on | The port is |
-|---|---|---|
-| Neural Rendering | Compute, `SetupGeometry`, draws in `RenderPassImmediately` | Compute passes and a per-object record value |
+shader define. Its settings still load and save, and the menu says it isn't available in the Vulkan renderer yet.
 
 ## Replaced by the scene renderer
 
@@ -37,6 +30,7 @@ These parts of a running feature have no port yet.
 | Effects 11 | Encrypted KIEFX presets such as Silent Horizons: their extender hands out compiled D3D11 effects, and the graph needs the source |
 | Upscaling | Reactive masks for FSR and XeSS, and the runtime FSR 4 choice: the Streamline fork's `sl.fsr` and `sl.xess` plugins take neither |
 | Snow Deformation | Dynamic Bloodpool Framework's pools are skinned meshes, which take no stand-in mesh, so a coarse one can sink into or float over a trail |
+| Neural Rendering | With the Vulkan renderer: an answer in the same frame, Alternate Frames and Separate Upscaling. NVIDIA's model has no Vulkan entry point, so it runs on its own D3D12 device and its answer is applied one frame later. The D3D12 renderer has all three |
 | Soft Body | Curved triangles, which need a tessellation stage the renderer's RHI doesn't have; vertex buffers a plugin keeps on the GPU (it gets "not ready" and has to send them from the CPU) |
 
 Screen Space GI stands down while Radiance Cascades is installed. Procedural Aurora steps aside while Procedural Night Sky draws its own aurora.

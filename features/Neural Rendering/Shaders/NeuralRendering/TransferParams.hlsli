@@ -1,10 +1,12 @@
 #ifndef UPSCALING_NEURALRENDERING_TRANSFERPARAMS
 #define UPSCALING_NEURALRENDERING_TRANSFERPARAMS
 
-// Shared b0 layout for transfer passes. Must match TransferParams in Backend.cpp, including fields
-// unused by individual passes.
+// A transfer pass defines NEURAL_RESOURCES before it includes this, with X(CBUFFER, NeuralTransferParams, Transfer, 0) in it.
+// The struct must match TransferParams in ORGNeuralRendering.cpp.
 
-cbuffer TransferParams : register(b0)
+#include "Common/OrgResources.hlsli"
+
+struct NeuralTransferParams
 {
 	float2 JitterOffset;  // Sub-pixel projection offset of the colour raster, in render pixels.
 	float ColorStrength;
@@ -22,7 +24,7 @@ cbuffer TransferParams : register(b0)
 	float4 CategoryTransferStrengths[3];
 	float4 CategoryBroadLuminosity[3];
 	float4 CategoryDetailLuminosity[3];
-	float4 DisplayParam;      // x: replicate the vanilla tonemap, y: ISHDR Param.y (white point), z: ISHDR Param.z (Hejl-Burgess-Dawson).
+	float4 DisplayParam;      // x: replicate the vanilla tonemap, y: ISHDR Param.y (white point), z: ISHDR Param.z (Hejl-Burgess-Dawson), w: which VanillaAdaptation holds the last tonemap's.
 	float4 DisplayCinematic;  // ISHDR Cinematic: x saturation, z contrast, w brightness.
 	float4 DisplayTint;       // ISHDR Tint: xyz colour, w amount.
 	float4 DisplayExposure;   // x: apply Post Processing auto exposure, y: 0.18 * compensation, zw: adaptation range.
@@ -37,7 +39,7 @@ cbuffer TransferParams : register(b0)
 	// x: Detail Luminosity, y: band radius in model texels, z: non-zero when the band textures
 	// hold data for this evaluation, w: spare.
 	float4 BandParams;
-	float4 PreviousGuideJitter;  // xy: preceding guide raster's absolute jitter in guide texels; zw spare.
+	float4 PreviousGuideJitter;  // xy: preceding guide raster's absolute jitter in guide texels; z: Post Processing's adapted luminance; w spare.
 	// Per-slot multipliers on the model's local tone and structure (BuildControlMaskCS).
 	float4 CategoryLocalTone[3];
 	float4 CategoryLocalStructure[3];
@@ -46,16 +48,21 @@ cbuffer TransferParams : register(b0)
 	float4 ControlMaskParams;
 };
 
+ORG_PUSH_BLOCK(NEURAL_RESOURCES(ORG_HANDLE))
+NEURAL_RESOURCES(ORG_RESOURCE)
+
+#define Params ORG_CB(Transfer)
+
 /** The model-space encoding this evaluation uses (see ColorTransfer.hlsli, NeuralModelSpace). */
 uint NeuralTransferModelSpace()
 {
-	return NeuralModelSpace(ColorDomain, ProxyCurve, DisplayParam.x > 0.5);
+	return NeuralModelSpace(Params.ColorDomain, Params.ProxyCurve, Params.DisplayParam.x > 0.5);
 }
 
 /** Whether the band textures hold a filtered edit for this evaluation. */
 bool NeuralTransferHasToneData()
 {
-	return BandParams.z > 0.5;
+	return Params.BandParams.z > 0.5;
 }
 
 #endif

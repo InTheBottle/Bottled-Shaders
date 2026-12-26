@@ -1,20 +1,21 @@
 #include "NeuralRendering/ColorTransfer.hlsli"
+
+#define NEURAL_RESOURCES(X)                       \
+	X(CBUFFER, NeuralTransferParams, Transfer, 0) \
+	X(SRV, Texture2D<float4>, ProxyColor, 0)      \
+	X(SRV, Texture2D<float4>, ModelColor, 1)      \
+	X(UAV, RWTexture2D<float2>, ToneData, 0)
+
 #include "NeuralRendering/TransferParams.hlsli"
 
 // Prepare proxy log luminance and edit stops at the model raster. Retain this data with its
 // proxy/answer pair across skipped evaluations.
 
-Texture2D<float4> ProxyColor : register(t0);  // The proxy the model was handed.
-Texture2D<float4> ModelColor : register(t1);  // Feature 18's answer for it.
-RWTexture2D<float2> ToneData : register(u0);  // x: log2 proxy luminance, y: the edit in stops.
-
-[numthreads(8, 8, 1)]
-void main(uint3 dispatchThreadID : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 	uint width;
 	uint height;
 	ToneData.GetDimensions(width, height);
-	uint2 work = min(WorkSize, uint2(width, height));
+	uint2 work = min(Params.WorkSize, uint2(width, height));
 	if (any(dispatchThreadID.xy >= work) || any(work == 0))
 		return;
 

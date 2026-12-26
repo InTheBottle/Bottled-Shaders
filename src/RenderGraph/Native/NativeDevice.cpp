@@ -3,6 +3,7 @@
 
 #include "RenderGraph/Native/NativeDeviceInternal.h"
 #include "RenderGraph/Native/PluginPresents.h"
+#include "Features/NeuralRendering.h"
 #include "Features/RemoteControl/GpuCounters.h"
 #include "RenderGraph/DeviceFeatures.h"
 #include "RenderGraph/OrgSwitches.h"
@@ -390,7 +391,15 @@ namespace RenderGraph::Engine::Native
 			InstallOrgSwitches();
 			a_out = std::make_shared<rhi::DevicePtr>();
 			ci.streamlineHost = streamline ? &streamlineHost : nullptr;
-			if (rhi::CreateVulkanDevice(ci, *a_out, false) != rhi::Result::Ok || !*a_out) {
+			// Neural Rendering's model shares textures and a timeline with its own D3D12 device.
+			ci.enableExternalInterop = globals::features::neuralRendering.loaded;
+			auto created = rhi::CreateVulkanDevice(ci, *a_out, false);
+			if (ci.enableExternalInterop && (created != rhi::Result::Ok || !*a_out)) {
+				logger::warn("[RenderGraph] The Vulkan device cannot share with D3D12, so Neural Rendering will not run");
+				ci.enableExternalInterop = false;
+				created = rhi::CreateVulkanDevice(ci, *a_out, false);
+			}
+			if (created != rhi::Result::Ok || !*a_out) {
 				a_reason = ci.requireAdapterLuid ? "rhi::CreateVulkanDevice failed on the game's adapter (see BasicRHI's log lines above)" :
 				                                   "rhi::CreateVulkanDevice failed (see BasicRHI's log lines above)";
 				a_out.reset();

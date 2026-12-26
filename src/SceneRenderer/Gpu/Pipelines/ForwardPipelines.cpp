@@ -313,6 +313,8 @@ namespace SceneRenderer
 		desc.Colour(a_targets.colour);
 		if (a_targets.colour2 != DXGI_FORMAT_UNKNOWN)
 			desc.Colour(a_targets.colour2);
+		if (a_targets.colour3 != DXGI_FORMAT_UNKNOWN)
+			desc.Colour(a_targets.colour3);
 		desc.Create(a_device, *built, desc.targets.rt.count > 1 ? "first-person forward" : "forward");
 		return built;
 	}

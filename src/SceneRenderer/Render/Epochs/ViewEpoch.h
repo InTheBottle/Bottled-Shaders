@@ -377,14 +377,15 @@ namespace SceneRenderer
 	struct ViewEpochState
 	{
 		ForwardTargets targets;
-		std::atomic<std::uint64_t> laneColours{ 0 }, laneDepth{ 0 };  // colour in the low 32 bits, colour2 in the high
+		std::atomic<std::uint64_t> laneColours{ 0 }, laneDepth{ 0 };  // colour, depth in the low 32 bits, colour2, colour3 in the high
 		void PublishTargets()
 		{
 			const std::uint64_t colours = std::uint64_t(static_cast<std::uint32_t>(targets.colour)) | (std::uint64_t(static_cast<std::uint32_t>(targets.colour2)) << 32);
 			if (laneColours.load(std::memory_order_relaxed) != colours)
 				laneColours.store(colours, std::memory_order_release);
-			if (laneDepth.load(std::memory_order_relaxed) != static_cast<std::uint64_t>(targets.depth))
-				laneDepth.store(static_cast<std::uint64_t>(targets.depth), std::memory_order_release);
+			const std::uint64_t depth = std::uint64_t(static_cast<std::uint32_t>(targets.depth)) | (std::uint64_t(static_cast<std::uint32_t>(targets.colour3)) << 32);
+			if (laneDepth.load(std::memory_order_relaxed) != depth)
+				laneDepth.store(depth, std::memory_order_release);
 		}
 		ForwardTargets LaneTargets() const
 		{
@@ -392,7 +393,9 @@ namespace SceneRenderer
 			ForwardTargets out;
 			out.colour = static_cast<DXGI_FORMAT>(colours & 0xFFFFFFFFu);
 			out.colour2 = static_cast<DXGI_FORMAT>(colours >> 32);
-			out.depth = static_cast<DXGI_FORMAT>(laneDepth.load(std::memory_order_acquire));
+			const std::uint64_t depth = laneDepth.load(std::memory_order_acquire);
+			out.depth = static_cast<DXGI_FORMAT>(depth & 0xFFFFFFFFu);
+			out.colour3 = static_cast<DXGI_FORMAT>(depth >> 32);
 			return out;
 		}
 		std::vector<rhi::PipelineHandle> slotPipelines;

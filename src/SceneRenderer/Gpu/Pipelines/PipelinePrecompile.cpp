@@ -257,19 +257,21 @@ namespace SceneRenderer
 	PipelineWords DrawPipelines::Impl::ForwardManifestIdentity(const ForwardPipelineKey& a_key, const ForwardTargets& a_targets, bool a_frontCCW)
 	{
 		return { a_key.vertexDescriptor, a_key.pixelDescriptor, a_key.flags, a_key.runtimeVertex, a_key.runtimePixel, static_cast<std::uint32_t>(a_targets.colour),
-			static_cast<std::uint32_t>(a_targets.depth), static_cast<std::uint32_t>(a_targets.colour2), a_frontCCW ? 1u : 0u };
+			static_cast<std::uint32_t>(a_targets.depth), static_cast<std::uint32_t>(a_targets.colour2), static_cast<std::uint32_t>(a_targets.colour3),
+			a_frontCCW ? 1u : 0u };
 	}
 
 	bool DrawPipelines::Impl::ForwardFromManifest(const PipelineWords& a_identity, ForwardPipelineKey& a_key, ForwardTargets& a_targets, bool& a_frontCCW)
 	{
 		using namespace PipelinePrecompileDetail;
-		if (a_identity.size() != kForwardManifestIdentityWords || a_identity[8] > 1)
+		if (a_identity.size() != kForwardManifestIdentityWords || a_identity[9] > 1)
 			return false;
 		a_key = ForwardPipelineKey{ a_identity[0], a_identity[1], a_identity[2], a_identity[3], a_identity[4] };
 		a_targets.colour = static_cast<DXGI_FORMAT>(a_identity[5]);
 		a_targets.depth = static_cast<DXGI_FORMAT>(a_identity[6]);
 		a_targets.colour2 = static_cast<DXGI_FORMAT>(a_identity[7]);
-		a_frontCCW = a_identity[8] != 0;
+		a_targets.colour3 = static_cast<DXGI_FORMAT>(a_identity[8]);
+		a_frontCCW = a_identity[9] != 0;
 		return a_targets.colour != DXGI_FORMAT_UNKNOWN && a_targets.depth != DXGI_FORMAT_UNKNOWN;
 	}
 

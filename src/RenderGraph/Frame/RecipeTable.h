@@ -341,12 +341,12 @@ namespace RenderGraph::Frame::Recipes::Table
 				{ .anchor = Anchor::VolumetricLighting, .clients = { "cs.volumetric-lighting" }, .whole = true },
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.imagespace.post.composites" } },
 				{ .anchor = Anchor::PostProcessing, .clients = { "cs.exp-height-fog.map-grade" }, .whole = true },
-				{ .anchor = Anchor::Upscale, .clients = { "cs.effects11.prepass", "cs.upscaling.evaluate", "cs.upscaling.display", "cs.engine.skeleton.display-fill" }, .whole = true },
+				{ .anchor = Anchor::Upscale, .clients = { "cs.effects11.prepass", "cs.neural-rendering", "cs.upscaling.evaluate", "cs.upscaling.display", "cs.engine.skeleton.display-fill" }, .whole = true },
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.imagespace.post.hdr" } },
 				{ .anchor = Anchor::Tonemap, .clients = { "cs.effects11", "cs.pp" } },
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.imagespace.post.final", "cs.engine.skeleton.frame@post-chain" } },
-				// The vision and lens effects over the finished scene (FinishedScene.h), before anything copies it.
-				{ .anchor = Anchor::EngineDraws, .clients = { "cs.night-eye", "cs.camera-fx" } },
+				// Neural Rendering, then the vision and lens effects over the finished scene (FinishedScene.h), before anything copies it.
+				{ .anchor = Anchor::EngineDraws, .clients = { "cs.neural-rendering.finished", "cs.night-eye", "cs.camera-fx" } },
 				// Upscaling::AroundEndOfFrame, after the post chain: kFRAMEBUFFER without the HUD, with the pre-exposure divided out. Then frame
 				// generation's inputs pass, which reads the hudless copy (a whole anchor's taps all reach its first step).
 				// FlickerScope's instances (test runs only) read the clean scene here too.

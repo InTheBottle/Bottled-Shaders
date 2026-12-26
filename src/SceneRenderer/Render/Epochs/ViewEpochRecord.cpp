@@ -6,6 +6,7 @@
 #include "SceneRenderer/Render/Passes/DrawHelpers.h"
 #include "SceneRenderer/Render/Epochs/GraphConditions.h"
 #include "SceneRenderer/Render/Epochs/ScheduleExecutor.h"
+#include "SceneRenderer/Extensions/CategoryTarget.h"
 #include "SceneRenderer/Extensions/PassContext.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
 
@@ -180,6 +181,7 @@ namespace SceneRenderer
 			struct DrawBindings
 			{
 				std::array<org::DeclaredViewToken, kMaxViewFaces> colours;  // a face's cube slice each, or the main targets
+				std::uint32_t colourCount = 2;                              // of the main targets
 				org::DeclaredViewToken depth;
 				std::array<org::DeclaredViewToken, kMaxViewFaces> depths;  // a depth-only set's layer per face
 				org::ResourceBindingToken sequences, pool;
@@ -235,6 +237,10 @@ namespace SceneRenderer
 					} else if (mode == DrawMode::Colour) {
 						for (std::uint32_t i = 0; i < 2; ++i)
 							bindings.colours[i] = a_builder.RenderTarget(main.native[i]).View();
+						if (main.targetCount > Extensions::kCategoryAttachment && Extensions::CategoryTarget()) {
+							bindings.colours[2] = a_builder.RenderTarget(main.native[Extensions::kCategoryAttachment]).View();
+							bindings.colourCount = 3;
+						}
 						bindings.depth = a_builder.DepthReadWrite(view.target).View();
 					} else {
 						bindings.depth = a_builder.DepthReadWrite(main.nativeDepth).View();
@@ -320,7 +326,7 @@ namespace SceneRenderer
 					const auto& families = Extensions::DrawFamilies();
 					static const std::shared_ptr<const void> kNothing;  // the face's pipeline is the shape's
 					for (std::uint32_t f = 0; f < a_prepared.faces; ++f) {
-						std::array<rhi::ColorAttachment, 2> colours{};
+						std::array<rhi::ColorAttachment, 3> colours{};
 						rhi::PassBeginInfo begin{};
 						if (mode == DrawMode::Faces) {
 							colours[0].rtv = a_recording.View(a_bindings.colours[f]);
@@ -335,13 +341,13 @@ namespace SceneRenderer
 							colours[0].storeOp = rhi::StoreOp::Store;
 							begin.colors = { colours.data(), 1 };
 						} else if (mode == DrawMode::Colour) {
-							for (std::uint32_t i = 0; i < 2; ++i) {
+							for (std::uint32_t i = 0; i < a_bindings.colourCount; ++i) {
 								colours[i].rtv = a_recording.View(a_bindings.colours[i]);
 								colours[i].loadOp = rhi::LoadOp::Load;
 								colours[i].storeOp = rhi::StoreOp::Store;
 								colours[i].resource = a_recording.Resolve(a_bindings.colours[i].Resource()).GetHandle();
 							}
-							begin.colors = { colours.data(), 2 };
+							begin.colors = { colours.data(), a_bindings.colourCount };
 						}
 						rhi::DepthAttachment depth{};
 						// The faces and a depth-only set's depth start each layer clear. The main depth and first person's copy hold the main view's.

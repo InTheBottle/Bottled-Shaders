@@ -1,18 +1,17 @@
 #include "NeuralRendering.h"
 
-#include "NeuralRendering/Backend.h"
-#include "NeuralRendering/CategoryPresence.h"
+#include "NeuralRendering/ORGNeuralRendering.h"
+#include "NeuralRendering/Runtime.h"
 
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
-#include "Deferred.h"
+#include "EnginePorts/ImageSpace/ImageSpace.h"
 #include "Features/Effects11.h"
 #include "HDRDisplay.h"
 #include "LinearLighting.h"
 #include "Menu.h"
 #include "PostProcessing.h"
 #include "PostProcessing/HistogramAutoExposure.h"
-#include "ReverseZ.h"
 #include "ScreenshotFeature.h"
 #include "State.h"
 #include "Upscaling.h"
@@ -295,94 +294,6 @@ namespace
 		return popup;
 	}
 
-	NeuralRenderingBackend::FrameInputs MakeFrameInputs(ID3D11Resource* colorIn, ID3D11Resource* colorOut,
-		ID3D11Resource* depth, ID3D11ShaderResourceView* depthSRV, ID3D11ShaderResourceView* materialCategoriesSRV,
-		ID3D11Resource* motionVectors, ID3D11ShaderResourceView* motionVectorsSRV,
-		uint32_t width, uint32_t height, const NeuralRendering::Options& options)
-	{
-		NeuralRenderingBackend::FrameInputs inputs;
-		inputs.colorIn = colorIn;
-		inputs.colorOut = colorOut;
-		inputs.depth = depth;
-		inputs.depthSRV = depthSRV;
-		inputs.materialCategoriesSRV = materialCategoriesSRV;
-		inputs.motionVectors = motionVectors;
-		inputs.motionVectorsSRV = motionVectorsSRV;
-		inputs.width = width;
-		inputs.height = height;
-		inputs.guideWidth = options.guideWidth ? options.guideWidth : width;
-		inputs.guideHeight = options.guideHeight ? options.guideHeight : height;
-		inputs.jitterOffsetX = options.jitterOffsetX;
-		inputs.jitterOffsetY = options.jitterOffsetY;
-		inputs.guideJitterOffsetX = options.guideJitterOffsetX;
-		inputs.guideJitterOffsetY = options.guideJitterOffsetY;
-		inputs.resolutionScaleX = options.resolutionScaleX;
-		inputs.resolutionScaleY = options.resolutionScaleY;
-		inputs.colorDomain = static_cast<std::uint32_t>(options.colorDomain);
-		inputs.proxyCurve = static_cast<std::uint32_t>(options.proxyCurve);
-		inputs.display.vanillaGrading = options.display.vanillaGrading;
-		std::copy_n(options.display.param, 4, inputs.display.param);
-		std::copy_n(options.display.cinematic, 4, inputs.display.cinematic);
-		std::copy_n(options.display.tint, 4, inputs.display.tint);
-		inputs.display.vanillaAdaptationSRV = options.display.vanillaAdaptationSRV;
-		inputs.display.postProcessExposure = options.display.postProcessExposure;
-		inputs.display.postProcessAdaptationSRV = options.display.postProcessAdaptationSRV;
-		inputs.display.postProcessExposureScale = options.display.postProcessExposureScale;
-		inputs.highlightWhite = options.highlightWhite;
-		inputs.wipePosition = options.wipePosition;
-		inputs.staticMotion = options.staticMotion;
-		inputs.continuousColorSource = options.continuousColorSource;
-		std::copy_n(options.display.postProcessAdaptationRange, 2, inputs.display.postProcessAdaptationRange);
-		inputs.intensity = options.intensity;
-		inputs.colorStrength = options.colorStrength;
-		inputs.transferStrength = options.transferStrength;
-		inputs.broadLuminosity = options.broadLuminosity;
-		inputs.detailLuminosity = options.detailLuminosity;
-		inputs.bandRadius = options.bandRadius;
-		inputs.maxRatio = options.maxRatio;
-		inputs.ratioGuardEnabled = options.ratioGuardEnabled;
-		static_assert(NeuralRendering::kMaterialCategoryCount == NeuralRenderingBackend::FrameInputs::kCategoryCount &&
-					  NeuralRendering::kMaterialSlotCount == NeuralRenderingBackend::FrameInputs::kMaterialCount);
-		for (std::size_t index = 0; index < options.categoryStrengths.size(); ++index) {
-			inputs.categoryColorStrengths[index] = options.categoryStrengths[index].colorStrength;
-			inputs.categoryTransferStrengths[index] = options.categoryStrengths[index].transferStrength;
-			inputs.categoryBroadLuminosity[index] = options.categoryStrengths[index].broadLuminosity;
-			inputs.categoryDetailLuminosity[index] = options.categoryStrengths[index].detailLuminosity;
-			inputs.categoryHueGuard[index] = options.categoryStrengths[index].hueGuard;
-			inputs.categoryLocalTone[index] = options.categoryStrengths[index].localTone;
-			inputs.categoryLocalStructure[index] = options.categoryStrengths[index].localStructure;
-		}
-		inputs.depthAwareResolve = options.depthAwareResolve;
-		inputs.alternateFrames = options.alternateFrames;
-		inputs.localToneStrength = options.localToneStrength;
-		inputs.localStructureStrength = options.localStructureStrength;
-		inputs.skinStructureStrength = options.skinStructureStrength;
-		inputs.style = options.style;
-		inputs.network = options.network;
-		inputs.superResolutionQualityMode = options.superResolutionQualityMode;
-		inputs.superResolutionPreset = options.superResolutionPreset;
-		inputs.automaticMask = options.automaticMask;
-		inputs.debugCategoryView = options.debugCategoryView;
-		inputs.rawModelOutput = options.rawModelOutput;
-		inputs.debugGuardClamp = options.debugGuardClamp;
-		inputs.debugBroadBand = options.debugBroadBand;
-		inputs.debugDetailBand = options.debugDetailBand;
-		inputs.measureModelPeak = options.measureModelPeak;
-		inputs.reset = options.reset;
-		// Reverse Z is latched at boot, so the private DLSS SR's create-time flag stays valid.
-		inputs.depthInverted = globals::features::reverseZ.IsActive();
-		return inputs;
-	}
-
-	template <class T>
-	void ReleaseTexture(T*& a_texture)
-	{
-		if (!a_texture)
-			return;
-		delete a_texture;
-		a_texture = nullptr;
-	}
-
 	// ShowHUDMessage must run on the game's main thread; the frame hooks run on the render thread.
 	void ShowHUDMessageDeferred(const char* a_message)
 	{
@@ -392,81 +303,35 @@ namespace
 			RE::SendHUDMessage::ShowHUDMessage(a_message, nullptr, true);
 	}
 
-	bool IsHairHeadPart(const RE::BGSHeadPart* a_part)
+	std::string LowerCase(std::string_view a_text)
 	{
-		using HeadPartType = RE::BGSHeadPart::HeadPartType;
-		return a_part && (a_part->type == HeadPartType::kHair || a_part->type == HeadPartType::kFacialHair);
-	}
-
-	// Whether any of a_parts, or one of their extra parts (hairlines ride along
-	// as extra parts of their hair), is a hair head part named a_partName.
-	bool MatchesHairHeadPart(RE::BGSHeadPart** a_parts, std::uint32_t a_count, const RE::BSFixedString& a_partName)
-	{
-		if (!a_parts)
-			return false;
-		for (std::uint32_t i = 0; i < a_count; ++i) {
-			const auto* part = a_parts[i];
-			if (!IsHairHeadPart(part))
-				continue;
-			if (part->formEditorID == a_partName)
-				return true;
-			for (const auto* extra : part->extraParts) {
-				if (extra && extra->formEditorID == a_partName)
-					return true;
-			}
-		}
-		return false;
-	}
-
-	// Material-based hair detection also covers wigs without matching head parts.
-	bool IsHairTintShader(const RE::BSRenderPass* a_pass)
-	{
-		if (!a_pass->shaderProperty || a_pass->shaderProperty->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
-			return false;
-		const auto* lightingProperty = static_cast<const RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
-		return (lightingProperty->material && lightingProperty->material->GetFeature() == RE::BSShaderMaterial::Feature::kHairTint) ||
-		       lightingProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kHairTint);
-	}
-
-	// Head parts are direct children of the skinned face node, named by editor ID. Match the geometry
-	// ancestor to catch hair authored with non-hair materials.
-	bool IsHairHeadPartGeometry(RE::Actor* a_actor, const RE::BSGeometry* a_geometry)
-	{
-		const auto* faceNode = a_actor->GetFaceNodeSkinned();
-		if (!faceNode)
-			return false;
-
-		const RE::NiAVObject* partRoot = a_geometry;
-		while (partRoot && partRoot->parent != faceNode)
-			partRoot = partRoot->parent;
-		if (!partRoot)
-			return false;
-
-		auto* npc = a_actor->GetActorBase();
-		if (!npc)
-			return false;
-		if (npc->HasOverlays() && MatchesHairHeadPart(npc->GetBaseOverlays(), npc->GetNumBaseOverlays(), partRoot->name))
-			return true;
-		return MatchesHairHeadPart(npc->headParts, static_cast<std::uint32_t>(std::max<std::int8_t>(npc->numHeadParts, 0)), partRoot->name);
+		std::string text(a_text);
+		std::ranges::transform(text, text.begin(), [](unsigned char a_char) { return static_cast<char>(std::tolower(a_char)); });
+		return text;
 	}
 }
 
-NeuralRendering::NeuralRendering() :
-	backend(std::make_unique<NeuralRenderingBackend>()),
-	categoryPresence(std::make_unique<NeuralRenderingCategoryPresence>())
-{}
-
+NeuralRendering::NeuralRendering() = default;
 NeuralRendering::~NeuralRendering() = default;
-// Backend adapter
+
+// Runtime
 
 bool NeuralRendering::IsAvailable() const
 {
-	return backend->IsAvailable();
+	static const bool available = [] {
+		auto& runtime = NeuralRenderingNGX::Runtime::Instance();
+		const bool probed = runtime.Probe();
+		if (!probed)
+			logger::warn("[NeuralRendering] Runtime unavailable (status={} detail={}); install a compatible nvngx_dlssnr.dll to enable Neural Rendering.",
+				NeuralRenderingNGX::ToString(runtime.Status()), runtime.Detail());
+		return probed;
+	}();
+	return available;
 }
 
 bool NeuralRendering::IsFeatureAvailable() const
 {
-	return backend->IsFeatureAvailable();
+	return ORGNeuralRendering::Get().HasAnswered();
 }
 
 bool NeuralRendering::ShowsRawModelOutput() const
@@ -476,49 +341,9 @@ bool NeuralRendering::ShowsRawModelOutput() const
 
 NeuralRendering::DebugReadback NeuralRendering::GetDebugReadback() const
 {
-	const auto readback = backend->GetDebugReadback();
-	return { readback.modelPeakLuminance, readback.guardClampedPercent, readback.valid };
+	return ORGNeuralRendering::Get().Readback();
 }
 
-bool NeuralRendering::Evaluate(ID3D11Resource* colorIn, ID3D11Resource* colorOut,
-	ID3D11Resource* depth, ID3D11ShaderResourceView* depthSRV,
-	ID3D11ShaderResourceView* materialCategoriesSRV,
-	ID3D11Resource* motionVectors, ID3D11ShaderResourceView* motionVectorsSRV,
-	uint32_t width, uint32_t height, const Options& options)
-{
-	// Each placement is 1:1 in colour/output space. After-upscale colour is
-	// display-resolution while the depth and motion guides retain the render
-	// resolution used by DLSS SR, so their extents are carried independently.
-	return backend->Evaluate(MakeFrameInputs(colorIn, colorOut, depth, depthSRV,
-		materialCategoriesSRV, motionVectors, motionVectorsSRV, width, height, options));
-}
-
-bool NeuralRendering::PrepareSeparateUpscaling(ID3D11Resource* colorIn, ID3D11Resource* editedColor,
-	ID3D11Resource* depth, ID3D11ShaderResourceView* depthSRV,
-	ID3D11ShaderResourceView* materialCategoriesSRV,
-	ID3D11Resource* motionVectors, ID3D11ShaderResourceView* motionVectorsSRV,
-	ID3D11Resource* superResolutionMotionVectors,
-	uint32_t width, uint32_t height,
-	uint32_t outputWidth, uint32_t outputHeight, const Options& options)
-{
-	auto inputs = MakeFrameInputs(colorIn, editedColor, depth, depthSRV, materialCategoriesSRV, motionVectors,
-		motionVectorsSRV, width, height, options);
-	inputs.superResolutionMotionVectors = superResolutionMotionVectors;
-	inputs.outputWidth = outputWidth;
-	inputs.outputHeight = outputHeight;
-	return backend->PrepareSeparateUpscaling(inputs);
-}
-
-bool NeuralRendering::ResolveSeparateUpscaling(ID3D11Resource* cleanColor, ID3D11Resource* colorOut,
-	uint32_t width, uint32_t height)
-{
-	return backend->ResolveSeparateUpscaling(cleanColor, colorOut, width, height);
-}
-
-void NeuralRendering::DestroyModelResources()
-{
-	backend->DestroyResources();
-}
 // Settings
 
 std::array<NeuralRendering::CategoryStrengths*, NeuralRendering::kMaterialCategoryCount> NeuralRendering::CategorySettings()
@@ -540,8 +365,7 @@ std::array<const NeuralRendering::CategoryStrengths*, NeuralRendering::kMaterial
 bool NeuralRendering::BandsSeparated() const
 {
 	// The resolve scales the smooth band by global x material x group Broad and the remainder by the
-	// matching Detail product; splitting only changes anything where those differ. Mirrors the check in
-	// NeuralRenderingBackend.
+	// matching Detail product; splitting only changes anything where those differ.
 	const auto categories = CategorySettings();
 	for (std::size_t material = 0; material < kMaterialSlotCount; ++material) {
 		for (std::size_t group = kMaterialSlotCount; group < kMaterialCategoryCount; ++group) {
@@ -554,13 +378,17 @@ bool NeuralRendering::BandsSeparated() const
 	return false;
 }
 
-std::uint32_t NeuralRendering::AffectedCategoryCodes() const
+bool NeuralRendering::UsesControlMask() const
 {
-	// Mirrors the backend's switch to the control mask: any per-category model control off one.
-	const auto categories = CategorySettings();
-	const bool controlMask = std::ranges::any_of(categories, [](const CategoryStrengths* category) {
+	return std::ranges::any_of(CategorySettings(), [](const CategoryStrengths* category) {
 		return !NearlyEqual(category->localTone, 1.0f) || !NearlyEqual(category->localStructure, 1.0f);
 	});
+}
+
+std::uint32_t NeuralRendering::AffectedCategoryCodes() const
+{
+	const auto categories = CategorySettings();
+	const bool controlMask = UsesControlMask();
 	constexpr std::uint32_t kGroupCount = kMaterialCategoryCount - kMaterialSlotCount;
 	constexpr std::uint32_t kGroupShift = 3;  // NeuralRenderingCategories::GroupShift
 	constexpr auto kSkin = static_cast<std::size_t>(MaterialCategory::kSkin);
@@ -842,7 +670,7 @@ void NeuralRendering::DrawSettings()
 	const bool featureAvailable = IsFeatureAvailable();
 	if (backendAvailable && featureAvailable) {
 		ImGui::TextUnformatted(T(TKEY("available"), "DLSS Neural Rendering is available."));
-	} else if (backendAvailable && settings.enabled && backend->HasFailed()) {
+	} else if (backendAvailable && settings.enabled && ORGNeuralRendering::Get().HasFailed()) {
 		ImGui::PushStyleColor(ImGuiCol_Text, Menu::GetSingleton()->GetTheme().StatusPalette.Error);
 		ImGui::TextWrapped("%s", T(TKEY("failed"),
 									 "Neural Rendering stopped after an error. Turn it off and on to try again. BottledShaders.log names the cause."));
@@ -873,6 +701,11 @@ void NeuralRendering::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("compare_screenshot_tooltip"),
 			"Saves matching screenshots with Neural Rendering off and on, without the HUD or menus, in Data/DLSS 5 Screenshots/. Causes a brief hitch. Requires DLSS with Frame Generation off."));
+	}
+
+	if (!ORGNeuralRendering::AnswersInFrame()) {
+		ImGui::TextWrapped("%s", T(TKEY("vulkan_note"),
+									 "With the Vulkan renderer, enhancements are one frame behind and follow motion. Alternate Frames has no effect, and Separate Upscaling runs as Before Upscaling. Select Direct3D 12 as the graphics API for both."));
 	}
 
 	const bool controlsAvailable = settings.enabled && backendAvailable;
@@ -1486,7 +1319,12 @@ void NeuralRendering::RestoreDefaultSettings()
 	settings.showAdvanced = false;
 }
 
-// Lifecycle and hooks
+// Lifecycle
+
+void NeuralRendering::SetupResources()
+{
+	ORGNeuralRendering::Get().Setup();
+}
 
 void NeuralRendering::DataLoaded()
 {
@@ -1496,26 +1334,40 @@ void NeuralRendering::DataLoaded()
 	if (!actorTypeNPCKeyword)
 		logger::warn("[NeuralRendering] ActorTypeNPC keyword not found; the Equipment category will be empty");
 
+	const auto add = [this](const RE::BGSHeadPart* a_part) {
+		if (a_part && !a_part->formEditorID.empty())
+			hairHeadParts.insert(LowerCase(a_part->formEditorID.c_str()));
+	};
+	if (auto* data = RE::TESDataHandler::GetSingleton()) {  // engine-read: DataLoaded, on the main thread
+		for (const auto* part : data->GetFormArray<RE::BGSHeadPart>()) {
+			using HeadPartType = RE::BGSHeadPart::HeadPartType;
+			if (!part || (part->type != HeadPartType::kHair && part->type != HeadPartType::kFacialHair))
+				continue;
+			add(part);
+			for (const auto* extra : part->extraParts)
+				add(extra);
+		}
+	}
+
 	if (!MenuOpenCloseEventHandler::Register())
 		logger::warn("[NeuralRendering] MenuOpenCloseEventHandler registration failed; temporal history may survive loading transitions");
 }
 
-void NeuralRendering::PostPostLoad()
+NeuralRendering::Owner NeuralRendering::OwnerOf(const RE::TESObjectREFR& a_reference) const
 {
-	// Chained on the call site Upscaling hooks for its own pass (installed first, because
-	// Upscaling precedes Neural Rendering in the feature list), so this brackets it.
-	stl::write_thunk_call<Main_PostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7));
+	const auto* actor = a_reference.As<RE::Actor>();
+	if (!actor || !actorTypeNPCKeyword)
+		return Owner::kNone;
+	const auto* race = actor->GetRace();
+	const bool humanoid = race && race->HasKeyword(actorTypeNPCKeyword);
+	if (actor->IsPlayerRef())
+		return humanoid ? Owner::kPlayer : Owner::kPlayerCreature;
+	return humanoid ? Owner::kNpc : Owner::kCreature;
+}
 
-	// Flags geometry belonging to humanoid actors and hair for the material categories
-	// (see SetupGeometryCategory).
-	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-
-	// Lets forward (post-deferred) lighting draws - sorted alpha geometry such as
-	// hair, and the first-person view - write their Neural Rendering category
-	// (see RestoreCategories).
-	stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-
-	logger::info("[NeuralRendering] Installed hooks");
+bool NeuralRendering::IsHairHeadPart(std::string_view a_name) const
+{
+	return !a_name.empty() && hairHeadParts.contains(LowerCase(a_name));
 }
 
 bool NeuralRendering::IsDLSSActive() const
@@ -1535,56 +1387,45 @@ void NeuralRendering::RequestComparisonCapture()
 	comparePending.store(true, std::memory_order_release);
 }
 
-void NeuralRendering::DestroyFrameResources()
+bool NeuralRendering::RunsThisFrame() const
 {
-	DestroyModelResources();
-	resourcesActive = false;
-	activePlacement = UINT_MAX;
-
-	ReleaseTexture(outputTexture);
-	for (auto*& texture : finishedImageTextures)
-		ReleaseTexture(texture);
-	finishedImageLastSlot = 0;
-	ReleaseTexture(finishedImageDepthSnapshot);
-	finishedImageGuidesReady = false;
-	ReleaseTexture(materialCategoriesSnapshot);
-	categoryPresence->Release();
-	idle = false;
-	unaffectedFrames = 0;
-	ReleaseTexture(heldColor);
-	ReleaseTexture(heldDepth);
-	ReleaseTexture(heldCategories);
-	heldPlacement = UINT_MAX;
+	return compareStep == CompareStep::kNone ? settings.enabled : compareStep >= CompareStep::kOnWarmUp;
 }
 
 void NeuralRendering::BeginFrame()
 {
+	if (!loaded)
+		return;
+	ServiceComparison(true);
 	resetThisFrame = pendingReset.exchange(false, std::memory_order_acq_rel);
 
-	// Leaving DLSS releases everything: NR only ever runs with it, and the next DLSS
-	// session may come back at a different render resolution.
-	const bool dlssActive = IsDLSSActive();
-	if (dlssWasActive && !dlssActive)
-		DestroyFrameResources();
-	dlssWasActive = dlssActive;
-
-	if (settings.enabled && activePlacement != settings.placement) {
-		if (activePlacement != UINT_MAX && resourcesActive) {
-			DestroyModelResources();
-			resourcesActive = false;
-		}
-		activePlacement = settings.placement;
+	const bool hold = compareView.frameHold && (IsPlacement(Placement::kFinishedImage) || IsPlacement(Placement::kAfterUpscaling));
+	// The model's history is of the held frame; the live frame it returns to is unrelated.
+	if (std::exchange(holdWasActive, hold) && !hold) {
+		resetThisFrame = true;
+		globals::state->RequestHistoryReset();
 	}
-	if (!settings.enabled && (resourcesActive || materialCategoriesSnapshot))
-		DestroyFrameResources();
-
-	// A held frame only means something while the placement that captured it is still running.
-	const bool frameHoldPlacement = IsPlacement(Placement::kFinishedImage) || IsPlacement(Placement::kAfterUpscaling);
-	if (heldColor && (!compareView.frameHold || !settings.enabled || !frameHoldPlacement ||
-						 heldPlacement != settings.placement))
-		ReleaseFrameHold();
 
 	UpdateIdle();
+
+	// NR only ever runs with DLSS, and the next DLSS session may come back at a different render resolution.
+	const bool usable = IsDLSSActive() && IsAvailable();
+	ORGNeuralRendering::FramePlan plan;
+	plan.options = MakeOptions();
+	plan.placement = static_cast<Placement>(std::min(settings.placement, static_cast<uint>(Placement::kFinishedImage)));
+	plan.enabled = usable && (settings.enabled || compareStep != CompareStep::kNone);
+	plan.evaluate = plan.enabled && RunsThisFrame() && !idle;
+	plan.scanCategories = plan.enabled && scanCategories;
+	plan.hold = hold;
+	plan.bandsSeparated = BandsSeparated();
+	plan.controlMask = UsesControlMask();
+	ORGNeuralRendering::Get().BeginFrame(plan);
+}
+
+void NeuralRendering::EndFrame()
+{
+	if (loaded)
+		ServiceComparison(false);
 }
 
 void NeuralRendering::UpdateIdle()
@@ -1595,38 +1436,27 @@ void NeuralRendering::UpdateIdle()
 
 	const bool wasIdle = idle;
 	idle = false;
+	scanCategories = false;
 	// Diagnostic views and comparisons show the model's work, however little there is.
 	const bool showingModel = settings.debugCategoryView || ShowsRawModelOutput() || compareView.wipe ||
 	                          compareView.frameHold || debugState.guardClampView || debugState.broadBandView ||
-	                          debugState.detailBandView || debugState.measurePeak || compareStep != 0;
+	                          debugState.detailBandView || debugState.measurePeak || compareStep != CompareStep::kNone;
 	if (!settings.enabled || !IsDLSSActive() || !IsAvailable() || showingModel) {
 		unaffectedFrames = 0;
-		categoryPresence->Reset();
 		return;
 	}
 
 	const auto affected = AffectedCategoryCodes();
 	if (affected == 0) {
-		// Nothing anywhere would change. Drop old scans so a later change waits for a fresh one.
+		// Nothing anywhere would change.
 		idle = true;
 		unaffectedFrames = 0;
-		categoryPresence->Reset();
 		return;
 	}
 
-	// The snapshot is complete here: FinishCategoryCapture() has added the forward draws.
-	std::optional<std::uint32_t> present;
-	if (materialCategoriesSnapshot && materialCategoriesSnapshot->srv) {
-		const auto guide = Util::RenderSize();
-		const auto width = std::min(static_cast<uint32_t>(guide.x), materialCategoriesSnapshot->desc.Width);
-		const auto height = std::min(static_cast<uint32_t>(guide.y), materialCategoriesSnapshot->desc.Height);
-		globals::profiler->BeginPass("NeuralRendering::CategoryPresence");
-		const bool scanned = categoryPresence->Scan(materialCategoriesSnapshot->srv.get(), width, height);
-		globals::profiler->EndPass();
-		if (scanned)
-			present = categoryPresence->Latest();
-	}
 	// A scan is a few frames old, so an affected character is picked up that late; without a scan, run.
+	scanCategories = true;
+	const auto present = ORGNeuralRendering::Get().PresentCategories();
 	if (present && (*present & affected) == 0)
 		unaffectedFrames = std::min(unaffectedFrames + 1, kIdleDelayFrames);
 	else
@@ -1638,376 +1468,6 @@ void NeuralRendering::UpdateIdle()
 		resetThisFrame = true;
 }
 
-Texture2D* NeuralRendering::EnsureOutputTexture()
-{
-	if (outputTexture)
-		return outputTexture;
-
-	// Always a full-size, non-aliasing texture matching kMAIN.
-	auto& main = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-	if (!REX::W32::AsReal(main.texture) || !REX::W32::AsReal(main.SRV) || !REX::W32::AsReal(main.UAV))
-		return nullptr;
-
-	D3D11_TEXTURE2D_DESC texDesc{};
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	REX::W32::AsReal(main.texture)->GetDesc(&texDesc);
-	REX::W32::AsReal(main.SRV)->GetDesc(&srvDesc);
-	REX::W32::AsReal(main.UAV)->GetDesc(&uavDesc);
-	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-	try {
-		outputTexture = new Texture2D(texDesc, "NeuralRendering::Output");
-		outputTexture->CreateSRV(srvDesc);
-		outputTexture->CreateUAV(uavDesc);
-	} catch (const std::exception& e) {
-		static bool loggedFailure = false;
-		if (!loggedFailure) {
-			loggedFailure = true;
-			logger::warn("[NeuralRendering] Output texture creation failed ({})", e.what());
-		}
-		ReleaseTexture(outputTexture);
-	}
-	return outputTexture;
-}
-
-ID3D11Resource* NeuralRendering::PrepareUpscaleInput(ID3D11Resource* a_color, ID3D11Resource* a_superResolutionMotionVectors)
-{
-	if (!loaded || !settings.enabled || idle ||
-		!(IsPlacement(Placement::kBeforeUpscaling) || IsPlacement(Placement::kSeparateUpscaling)) ||
-		!IsDLSSActive() || !IsAvailable())
-		return a_color;
-
-	auto* output = EnsureOutputTexture();
-	if (!output)
-		return a_color;
-
-	auto renderer = globals::game::renderer;
-	const auto& upscaling = globals::features::upscaling;
-	auto renderSize = Util::RenderSize();
-	const uint32_t renderWidth = static_cast<uint32_t>(renderSize.x);
-	const uint32_t renderHeight = static_cast<uint32_t>(renderSize.y);
-
-	resourcesActive = true;
-	Options options = MakeOptions();
-	// Before the upscaler colour and guides are both at render resolution,
-	// and the colour is the jittered raster DLSS is about to de-jitter. Hand
-	// the model the same offset Streamline gets so it can see a stable framing.
-	options.guideWidth = renderWidth;
-	options.guideHeight = renderHeight;
-	options.jitterOffsetX = -upscaling.jitter.x;
-	options.jitterOffsetY = -upscaling.jitter.y;
-	// Pre-tonemap: show the model the frame exposed and graded as it will be displayed.
-	options.display = MakeDisplayTransform();
-	options.colorDomain = SceneColorDomain(options.proxyCurve);
-	const auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-	// The pre-blended-decals snapshot, not the live Masks2 - see CaptureCategories.
-	auto* materialCategoriesSRV = materialCategoriesSnapshot ? materialCategoriesSnapshot->srv.get() : nullptr;
-	// Use raw motion vectors: DLSS dilation assigns foreground motion to background pixels and
-	// destabilizes NR edges.
-	ID3D11Resource* upscaleInput = a_color;
-	// A perf event, not a profiler pass: this runs inside Upscaling's own "Upscaling::Upscale"
-	// profiler pass, and profiler passes do not nest.
-	globals::state->BeginPerfEvent("NeuralRendering::Generate");
-	if (IsPlacement(Placement::kBeforeUpscaling)) {
-		if (Evaluate(a_color,
-				output->resource.get(),
-				REX::W32::AsReal(depth.texture),
-				REX::W32::AsReal(depth.depthSRV),
-				materialCategoriesSRV,
-				REX::W32::AsReal(motionVector.texture),
-				REX::W32::AsReal(motionVector.SRV),
-				renderWidth,
-				renderHeight,
-				options)) {
-			upscaleInput = output->resource.get();
-		}
-	} else {
-		const uint32_t nativeWidth = static_cast<uint32_t>(globals::game::graphicsState->screenWidth);
-		const uint32_t nativeHeight = static_cast<uint32_t>(globals::game::graphicsState->screenHeight);
-		PrepareSeparateUpscaling(a_color,
-			output->resource.get(),
-			REX::W32::AsReal(depth.texture),
-			REX::W32::AsReal(depth.depthSRV),
-			materialCategoriesSRV,
-			REX::W32::AsReal(motionVector.texture),
-			REX::W32::AsReal(motionVector.SRV),
-			a_superResolutionMotionVectors,
-			renderWidth,
-			renderHeight,
-			nativeWidth,
-			nativeHeight,
-			options);
-	}
-	globals::state->EndPerfEvent();
-	return upscaleInput;
-}
-
-void NeuralRendering::ResolveUpscaledFrame(Texture2D* a_upscaled)
-{
-	if (!loaded)
-		return;
-
-	// Idle, Separate Upscaling must not apply a residual left from an earlier frame.
-	if (a_upscaled && settings.enabled && !idle && IsDLSSActive() &&
-		(IsPlacement(Placement::kAfterUpscaling) || IsPlacement(Placement::kSeparateUpscaling))) {
-		auto* output = EnsureOutputTexture();
-		bool resultValid = false;
-		const uint32_t nativeWidth = static_cast<uint32_t>(globals::game::graphicsState->screenWidth);
-		const uint32_t nativeHeight = static_cast<uint32_t>(globals::game::graphicsState->screenHeight);
-
-		if (output && IsPlacement(Placement::kAfterUpscaling) && IsAvailable()) {
-			resourcesActive = true;
-			auto renderer = globals::game::renderer;
-			auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-			// The category snapshot, not the live Masks2 (see CaptureCategories).
-			auto* materialCategoriesSRV = materialCategoriesSnapshot ? materialCategoriesSnapshot->srv.get() : nullptr;
-			auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-			// After the upscaler the colour input is display resolution, but depth and
-			// motion vectors are still the game's render-resolution targets.
-			const auto guideSize = Util::RenderSize();
-			Options options = MakeOptions();
-			options.guideWidth = static_cast<uint32_t>(guideSize.x);
-			options.guideHeight = static_cast<uint32_t>(guideSize.y);
-			// Guides retain render jitter after DLSS resolves color. Offset guide lookups to align category and
-			// depth boundaries.
-			const auto& jitter = globals::features::upscaling.jitter;
-			options.guideJitterOffsetX = -jitter.x;
-			options.guideJitterOffsetY = -jitter.y;
-			// Pre-tonemap: show the model the frame exposed and graded as it will be displayed.
-			options.display = MakeDisplayTransform();
-			options.colorDomain = SceneColorDomain(options.proxyCurve);
-
-			// Hold color and guides together; release the hold if their dimensions change.
-			ID3D11Texture2D* colorIn = a_upscaled->resource.get();
-			ID3D11Texture2D* depthTexture = REX::W32::AsReal(depth.texture);
-			ID3D11ShaderResourceView* depthSRV = REX::W32::AsReal(depth.depthSRV);
-			if (compareView.frameHold) {
-				const bool heldMatches = heldColor && heldColor->desc.Width == a_upscaled->desc.Width &&
-				                         heldColor->desc.Height == a_upscaled->desc.Height &&
-				                         heldColor->desc.Format == a_upscaled->desc.Format;
-				if (heldColor && !heldMatches)
-					ReleaseFrameHold();
-				if (!heldColor && CaptureFrameHold(colorIn, REX::W32::AsReal(depth.texture), REX::W32::AsReal(depth.depthSRV))) {
-					heldGuideWidth = options.guideWidth;
-					heldGuideHeight = options.guideHeight;
-					heldGuideJitterX = options.guideJitterOffsetX;
-					heldGuideJitterY = options.guideJitterOffsetY;
-					options.reset = true;
-				}
-				if (heldColor) {
-					colorIn = heldColor->resource.get();
-					depthTexture = heldDepth->resource.get();
-					depthSRV = heldDepth->srv.get();
-					materialCategoriesSRV = heldCategories->srv.get();
-					options.guideWidth = heldGuideWidth;
-					options.guideHeight = heldGuideHeight;
-					options.guideJitterOffsetX = heldGuideJitterX;
-					options.guideJitterOffsetY = heldGuideJitterY;
-					options.staticMotion = true;
-				}
-			}
-
-			// Raw game motion-vector target, not the dilated ghosting-reduction copy
-			// DLSS consumes; see the matching note in PrepareUpscaleInput().
-			globals::profiler->BeginPass("NeuralRendering::Generate");
-			resultValid = Evaluate(colorIn,
-				output->resource.get(),
-				depthTexture,
-				depthSRV,
-				materialCategoriesSRV,
-				REX::W32::AsReal(motionVector.texture),
-				REX::W32::AsReal(motionVector.SRV),
-				nativeWidth,
-				nativeHeight,
-				options);
-			globals::profiler->EndPass();
-		} else if (output && IsPlacement(Placement::kSeparateUpscaling)) {
-			globals::profiler->BeginPass("NeuralRendering::Generate");
-			resultValid = ResolveSeparateUpscaling(a_upscaled->resource.get(), output->resource.get(), nativeWidth, nativeHeight);
-			globals::profiler->EndPass();
-		}
-
-		// Hand the result back through Upscaling's own sharpener input, so its sharpening and
-		// resolve stay unaware of Neural Rendering (one display-resolution copy).
-		if (resultValid)
-			globals::d3d::context->CopyResource(a_upscaled->resource.get(), output->resource.get());
-	}
-
-	// Finished Image evaluates later, at the tonemap, so it snapshots depth now
-	// for the same reason After Upscaling evaluates before the expansion that follows.
-	CaptureFinishedImageGuides();
-}
-
-void NeuralRendering::SetupGeometryCategory(RE::BSRenderPass* a_pass)
-{
-	auto deferred = globals::deferred;
-	auto state = globals::state;
-	constexpr auto humanoidFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::IsHumanoidActor);
-	constexpr auto hairFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::IsHair);
-	constexpr auto groupLowFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::NeuralObjectGroupLow);
-	constexpr auto groupHighFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::NeuralObjectGroupHigh);
-
-	// Set category flags for both deferred and forward lighting draws.
-	const bool writesCategories = deferred->deferredPass || forwardCaptureActive;
-
-	bool isHumanoidActor = false;
-	bool isHair = false;
-	auto group = ObjectGroup::kEverythingElse;
-	if (writesCategories && settings.enabled && IsAvailable() && actorTypeNPCKeyword && a_pass->geometry) {
-		// Hair by shader authoring (wigs) or by head part (hairlines, braids and
-		// strands authored with other shader types); see Lighting.hlsl.
-		isHair = IsHairTintShader(a_pass);
-		RE::Actor* actor = nullptr;
-		if (auto userData = a_pass->geometry->GetUserData())
-			actor = userData->As<RE::Actor>();
-		if (actor) {
-			// Humanoid equipment excludes skin, hair, and eyes, which the shader classifies first.
-			if (auto race = actor->GetRace())
-				isHumanoidActor = race->HasKeyword(actorTypeNPCKeyword);
-			isHair = isHair || IsHairHeadPartGeometry(actor, a_pass->geometry);
-		}
-		// Object group from the owning actor, after theosw/theosrenderpipeline (TRP); no actor is
-		// Everything Else.
-		if (actor && actor == RE::PlayerCharacter::GetSingleton())
-			group = ObjectGroup::kPlayer;
-		else if (actor)
-			group = isHumanoidActor ? ObjectGroup::kNpc : ObjectGroup::kCreature;
-	}
-
-	auto& descriptor = state->permutationData.ExtraShaderDescriptor;
-	descriptor &= ~(humanoidFlag | hairFlag | groupLowFlag | groupHighFlag);
-	if (isHumanoidActor)
-		descriptor |= humanoidFlag;
-	if (isHair)
-		descriptor |= hairFlag;
-	const auto groupBits = static_cast<uint32_t>(group);
-	if (groupBits & 1u)
-		descriptor |= groupLowFlag;
-	if (groupBits & 2u)
-		descriptor |= groupHighFlag;
-}
-
-void NeuralRendering::CaptureCategories()
-{
-	// A new frame's opaque categories supersede any forward capture still armed
-	// from a frame that never reached Main_PostProcessing.
-	forwardCaptureActive = false;
-
-	// Needed only when Neural Rendering can consume it (DLSS only). The decode always samples categories
-	// for the per-category hue guard.
-	if (!settings.enabled)
-		return;
-	if (!IsDLSSActive() || !IsAvailable())
-		return;
-
-	auto renderer = globals::game::renderer;
-	auto& masks2 = renderer->GetRuntimeData().renderTargets[MASKS2];
-	if (!REX::W32::AsReal(masks2.texture))
-		return;
-
-	// Allocate after opaque rendering: the repurposed Masks2 target may not exist during native target
-	// creation.
-	if (!materialCategoriesSnapshot) {
-		D3D11_TEXTURE2D_DESC texDesc{};
-		REX::W32::AsReal(masks2.texture)->GetDesc(&texDesc);
-		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = texDesc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MostDetailedMip = 0;
-		srvDesc.Texture2D.MipLevels = 1;
-
-		try {
-			materialCategoriesSnapshot = new Texture2D(texDesc, "NeuralRendering::MaterialCategoriesSnapshot");
-			materialCategoriesSnapshot->CreateSRV(srvDesc);
-		} catch (const std::exception& e) {
-			static bool loggedFailure = false;
-			if (!loggedFailure) {
-				loggedFailure = true;
-				logger::warn("[NeuralRendering] Material categories disabled: snapshot creation failed ({})", e.what());
-			}
-			ReleaseTexture(materialCategoriesSnapshot);
-			return;
-		}
-	}
-
-	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
-	globals::d3d::context->CopyResource(materialCategoriesSnapshot->resource.get(), REX::W32::AsReal(masks2.texture));
-	globals::profiler->EndPass();
-}
-
-void NeuralRendering::RestoreCategories()
-{
-	forwardCaptureActive = false;
-	if (!materialCategoriesSnapshot || !settings.enabled || !IsDLSSActive())
-		return;
-
-	auto& masks2 = globals::game::renderer->GetRuntimeData().renderTargets[MASKS2];
-	if (!REX::W32::AsReal(masks2.texture))
-		return;
-
-	// Masks2 is unbound here (EndDeferred cleared the OM before DeferredPasses),
-	// and the composite has already read the decal-blended AO it held.
-	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
-	globals::d3d::context->CopyResource(REX::W32::AsReal(masks2.texture), materialCategoriesSnapshot->resource.get());
-	globals::profiler->EndPass();
-	forwardCaptureActive = true;
-}
-
-void NeuralRendering::FinishCategoryCapture()
-{
-	if (!forwardCaptureActive)
-		return;
-	forwardCaptureActive = false;
-
-	auto& masks2 = globals::game::renderer->GetRuntimeData().renderTargets[MASKS2];
-	if (!materialCategoriesSnapshot || !REX::W32::AsReal(masks2.texture))
-		return;
-
-	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
-	globals::d3d::context->CopyResource(materialCategoriesSnapshot->resource.get(), REX::W32::AsReal(masks2.texture));
-	globals::profiler->EndPass();
-}
-
-void NeuralRendering::BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	globals::features::neuralRendering.SetupGeometryCategory(Pass);
-	func(This, Pass, RenderFlags);
-}
-
-void NeuralRendering::BSBatchRenderer_RenderPassImmediately::thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
-{
-	auto& neuralRendering = globals::features::neuralRendering;
-	auto* deferred = globals::deferred;
-	auto* state = globals::state;
-	auto& runtimeData = globals::game::shadowState->GetRuntimeData();
-
-	// Capture only main-view lighting draws. Reflection and cubemap targets may be incompatible with
-	// Masks2.
-	const bool bindCategories = neuralRendering.forwardCaptureActive &&
-	                            !deferred->deferredPass && state->inWorld &&
-	                            a_pass && a_pass->shader &&
-	                            a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting &&
-	                            !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) &&
-	                            runtimeData.renderTargets[0] == deferred->forwardRenderTargets[0];
-
-	if (!bindCategories) {
-		func(a_pass, a_technique, a_alphaTest, a_renderFlags);
-		return;
-	}
-
-	runtimeData.renderTargets[7] = MASKS2;
-	runtimeData.setRenderTargetMode[7] = RE::BSGraphics::SetRenderTargetMode::SRTM_NO_CLEAR;
-	runtimeData.stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
-
-	func(a_pass, a_technique, a_alphaTest, a_renderFlags);
-
-	runtimeData.renderTargets[7] = RE::RENDER_TARGET::kNONE;
-	runtimeData.stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
-}
 // Options and display transform
 
 NeuralRendering::Options NeuralRendering::MakeOptions() const
@@ -2064,92 +1524,32 @@ NeuralRendering::Options NeuralRendering::MakeOptions() const
 	return options;
 }
 
-void NeuralRendering::CaptureDisplayTransform(RE::ImageSpaceShaderParam* a_param)
-{
-	auto& capture = displayCapture;
-	capture.valid = false;
-	capture.adaptationSRV = nullptr;
-	if (!settings.enabled || !a_param || !globals::d3d::context ||
-		globals::state->GetTonemapOwner() != State::TonemapOwner::kVanilla)
-		return;
-
-	// ISHDR.hlsl's PerGeometry constants, as float4 slots of the pass's pixel constant group:
-	// Flags c0, TimingData c1, Param c2, Cinematic c3, Tint c4 (Fade and the blur data follow).
-	constexpr std::uint32_t kParamOffset = 8;
-	constexpr std::uint32_t kCinematicOffset = 12;
-	constexpr std::uint32_t kTintOffset = 16;
-	constexpr std::uint32_t kRequiredFloats = kTintOffset + 4;
-	if (!a_param->pixelConstantGroup || a_param->pixelConstantGroupSize < kRequiredFloats)
-		return;
-	std::copy_n(a_param->pixelConstantGroup + kParamOffset, 4, capture.param);
-	std::copy_n(a_param->pixelConstantGroup + kCinematicOffset, 4, capture.cinematic);
-	std::copy_n(a_param->pixelConstantGroup + kTintOffset, 4, capture.tint);
-
-	// Values outside what an imagespace can express mean the layout above is not what this
-	// pass carries; fall back to the plain proxy rather than grade the model's view with noise.
-	const auto within = [](float value, float low, float high) {
-		return std::isfinite(value) && value >= low && value <= high;
-	};
-	const bool plausible = within(capture.param[1], 0.0f, 1000.0f) &&
-	                       within(capture.cinematic[0], 0.0f, 4.0f) &&
-	                       within(capture.cinematic[2], 0.1f, 4.0f) &&
-	                       within(capture.cinematic[3], 0.1f, 4.0f) &&
-	                       within(capture.tint[0], 0.0f, 4.0f) && within(capture.tint[1], 0.0f, 4.0f) &&
-	                       within(capture.tint[2], 0.0f, 4.0f) && within(capture.tint[3], 0.0f, 1.0f);
-	if (!plausible) {
-		if (!displayCaptureLogged) {
-			displayCaptureLogged = true;
-			logger::warn(
-				"[NeuralRendering] Display transform: implausible ISHDR constants "
-				"(white {:.3f}, saturation {:.3f}, contrast {:.3f}, brightness {:.3f}, tint amount {:.3f}); "
-				"using the plain proxy",
-				capture.param[1], capture.cinematic[0], capture.cinematic[2], capture.cinematic[3], capture.tint[3]);
-		}
-		return;
-	}
-
-	// The vanilla pass samples its adaptation texture (AvgTex) at pixel-shader slot 2 and leaves
-	// it bound. It is a tiny, uniform target; anything larger is not the adaptation.
-	winrt::com_ptr<ID3D11ShaderResourceView> adaptationSRV;
-	globals::d3d::context->PSGetShaderResources(2, 1, adaptationSRV.put());
-	if (!adaptationSRV)
-		return;
-	winrt::com_ptr<ID3D11Resource> resource;
-	adaptationSRV->GetResource(resource.put());
-	const auto texture = resource ? resource.try_as<ID3D11Texture2D>() : nullptr;
-	if (!texture)
-		return;
-	D3D11_TEXTURE2D_DESC desc{};
-	texture->GetDesc(&desc);
-	constexpr UINT kMaxAdaptationExtent = 64;
-	if (!desc.Width || !desc.Height || desc.Width > kMaxAdaptationExtent || desc.Height > kMaxAdaptationExtent)
-		return;
-
-	capture.adaptationSRV = adaptationSRV;
-	capture.valid = true;
-	if (!displayCaptureLogged) {
-		displayCaptureLogged = true;
-		logger::info(
-			"[NeuralRendering] Display transform captured: adaptation {}x{} format {}, "
-			"white {:.3f} filmic {:.0f}, saturation {:.3f} contrast {:.3f} brightness {:.3f}, "
-			"tint ({:.3f}, {:.3f}, {:.3f}) x {:.3f}",
-			desc.Width, desc.Height, static_cast<int>(desc.Format),
-			capture.param[1], capture.param[2], capture.cinematic[0], capture.cinematic[2], capture.cinematic[3],
-			capture.tint[0], capture.tint[1], capture.tint[2], capture.tint[3]);
-	}
-}
-
 NeuralRendering::DisplayTransform NeuralRendering::MakeDisplayTransform() const
 {
 	DisplayTransform display{};
 
-	const auto& capture = displayCapture;
-	if (capture.valid && capture.adaptationSRV) {
-		display.vanillaGrading = true;
-		display.vanillaAdaptationSRV = capture.adaptationSRV.get();
-		std::copy_n(capture.param, 4, display.param);
-		std::copy_n(capture.cinematic, 4, display.cinematic);
-		std::copy_n(capture.tint, 4, display.tint);
+	RenderGraph::Engine::ImageSpace::TonemapGrade grade;
+	if (globals::state->PeekTonemapOwner() == State::TonemapOwner::kVanilla && RenderGraph::Engine::ImageSpace::SnapshotTonemapGrade(grade)) {
+		const auto within = [](float value, float low, float high) {
+			return std::isfinite(value) && value >= low && value <= high;
+		};
+		// Grading the model's view with values no imagespace should hold would only add noise.
+		const bool plausible = within(grade.param[1], 0.0f, 1000.0f) && within(grade.cinematic[0], 0.0f, 4.0f) &&
+		                       within(grade.cinematic[2], 0.1f, 4.0f) && within(grade.cinematic[3], 0.1f, 4.0f) &&
+		                       within(grade.tint[0], 0.0f, 4.0f) && within(grade.tint[1], 0.0f, 4.0f) &&
+		                       within(grade.tint[2], 0.0f, 4.0f) && within(grade.tint[3], 0.0f, 1.0f);
+		if (plausible) {
+			display.vanillaGrading = true;
+			std::ranges::copy(grade.param, display.param);
+			std::ranges::copy(grade.cinematic, display.cinematic);
+			std::ranges::copy(grade.tint, display.tint);
+		}
+		if (!std::exchange(displayTransformLogged, true))
+			logger::info(
+				"[NeuralRendering] Display transform {}: white {:.3f} filmic {:.0f}, saturation {:.3f} contrast {:.3f} brightness {:.3f}, "
+				"tint ({:.3f}, {:.3f}, {:.3f}) x {:.3f}",
+				plausible ? "used" : "implausible, using the plain proxy", grade.param[1], grade.param[2], grade.cinematic[0], grade.cinematic[2],
+				grade.cinematic[3], grade.tint[0], grade.tint[1], grade.tint[2], grade.tint[3]);
 	}
 
 	// While its pipeline runs, Post Processing's Composite applies its auto exposure downstream
@@ -2158,372 +1558,61 @@ NeuralRendering::DisplayTransform NeuralRendering::MakeDisplayTransform() const
 	if (postProcessing.loaded && postProcessing.IsPipelineRunning()) {
 		auto* autoExposure = postProcessing.GetPipelineFeature<HistogramAutoExposure>(PostProcessing::FeaturePipelineIndex::AutoExposure);
 		if (autoExposure && autoExposure->enabled) {
-			display.postProcessExposure = true;
-			const auto parameters = autoExposure->GetExposureParameters();
-			display.postProcessExposureScale = parameters.ExposureTarget * std::exp2(parameters.CompensationEV) / std::max(globals::state->preExposure, 1e-6f);
-			display.postProcessAdaptationRange[0] = parameters.LuminanceRange.x;
-			display.postProcessAdaptationRange[1] = parameters.LuminanceRange.y;
+			const auto frame = static_cast<int64_t>(globals::state->frameCount);
+			autoExposure->exposureReadbackRequestFrame = frame;
+			// The readback is a few frames late. An older value is from before the exposure was last requested.
+			constexpr int64_t kReadbackFrames = 8;
+			if (autoExposure->adaptationReadbackFrame >= 0 && autoExposure->adaptationReadbackFrame + kReadbackFrames >= frame) {
+				display.postProcessExposure = true;
+				const auto parameters = autoExposure->GetExposureParameters();
+				display.postProcessExposureScale = parameters.ExposureTarget * std::exp2(parameters.CompensationEV) / std::max(globals::state->preExposure, 1e-6f);
+				display.postProcessAdaptedLuminance = autoExposure->adaptationValue;
+				display.postProcessAdaptationRange[0] = parameters.LuminanceRange.x;
+				display.postProcessAdaptationRange[1] = parameters.LuminanceRange.y;
+			}
 		}
 	}
 	return display;
 }
-// Finished Image
 
-bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11ShaderResourceView* a_colorInSRV,
-	ID3D11Texture2D* a_colorOut)
+void NeuralRendering::PlaceOptions(Options& a_options, Placement a_placement) const
 {
-	if (!settings.enabled || !IsPlacement(Placement::kFinishedImage))
-		return false;
-
-	// Log resource failures once Finished Image is active.
-	if (!IsDLSSActive()) {
-		logger::debug("[NeuralRendering] Finished Image skipped: upscale method is not DLSS");
-		return false;
-	}
-	if (!IsAvailable()) {
-		logger::debug("[NeuralRendering] Finished Image skipped: backend unavailable");
-		return false;
-	}
-	if (!a_colorIn || !a_colorInSRV || !a_colorOut) {
-		logger::debug("[NeuralRendering] Finished Image skipped: missing colour input or output texture");
-		return false;
-	}
-
-	auto renderer = globals::game::renderer;
-	// Consume guides once per upscaled frame; repeated evaluations on different targets would reset
-	// history.
-	if (!finishedImageGuidesReady || !finishedImageDepthSnapshot) {
-		logger::debug("[NeuralRendering] Finished Image skipped: no guides captured for this frame");
-		return false;
-	}
-	finishedImageGuidesReady = false;
-
-	auto* depthTexture = finishedImageDepthSnapshot->resource.get();
-	auto* depthSRV = finishedImageDepthSnapshot->srv.get();
-	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-	if (!depthTexture || !depthSRV || !REX::W32::AsReal(motionVector.texture) || !REX::W32::AsReal(motionVector.SRV)) {
-		logger::debug(
-			"[NeuralRendering] Finished Image skipped: depth or motion-vector guide missing "
-			"(depthSnapshot={} depthSnapshotSRV={} motionVector.texture={} motionVector.SRV={})",
-			(void*)depthTexture, (void*)depthSRV, (void*)REX::W32::AsReal(motionVector.texture), (void*)REX::W32::AsReal(motionVector.SRV));
-		return false;
-	}
-
-	// Use active screen dimensions, not potentially padded texture allocations. Guide extents were
-	// captured separately.
-	const uint32_t nativeWidth = static_cast<uint32_t>(globals::game::graphicsState->screenWidth);
-	const uint32_t nativeHeight = static_cast<uint32_t>(globals::game::graphicsState->screenHeight);
-	if (!nativeWidth || !nativeHeight) {
-		logger::debug("[NeuralRendering] Finished Image skipped: zero screen size ({}x{})", nativeWidth, nativeHeight);
-		return false;
-	}
-
-	// The category snapshot, not the live Masks2 (see CaptureCategories).
-	auto* materialCategoriesSRV = materialCategoriesSnapshot ? materialCategoriesSnapshot->srv.get() : nullptr;
-
-	// Color is resolved at display resolution; depth, motion, and categories remain jittered at render
-	// resolution.
 	const auto& jitter = globals::features::upscaling.jitter;
-	Options options = MakeOptions();
-	options.guideWidth = finishedImageGuideWidth;
-	options.guideHeight = finishedImageGuideHeight;
-	options.guideJitterOffsetX = -jitter.x;
-	options.guideJitterOffsetY = -jitter.y;
-
-	// Match HDROutputCS: the HDR redirect may hold linear color when Linear Lighting or Post Processing
-	// owns the output.
-	const auto& hdrDisplay = globals::features::hdrDisplay;
-	const bool sceneLinear = hdrDisplay.loaded && hdrDisplay.IsHDREnabledForFrame() &&
-	                         ((IsLinearLightingActive() && !globals::features::effects11.ReplacedTonemapperThisFrame()) ||
-								 globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing);
-	options.colorDomain = sceneLinear ? ColorDomain::kSceneLinear : ColorDomain::kDisplayGamma;
-	// Finished Image uses an identity display transform regardless of the stored proxy curve.
-	options.proxyCurve = ProxyCurve::kDisplayMatched;
-	// The tonemap target switches between the framebuffer and an imagespace temp target as
-	// post-tonemap effects come and go; the image is the same, so keep history. Frame Hold
-	// requests its own resets on capture and release.
-	options.continuousColorSource = true;
-
-	// Frame Hold: evaluate one captured frame every frame instead of the live one. The live
-	// guides were still consumed above, so the one-evaluation-per-frame contract holds.
-	ID3D11Resource* colorIn = a_colorIn;
-	if (compareView.frameHold) {
-		D3D11_TEXTURE2D_DESC liveDesc{};
-		a_colorIn->GetDesc(&liveDesc);
-		const bool heldMatches = heldColor && heldColor->desc.Width == liveDesc.Width &&
-		                         heldColor->desc.Height == liveDesc.Height && heldColor->desc.Format == liveDesc.Format;
-		if (heldColor && !heldMatches)
-			ReleaseFrameHold();
-		if (!heldColor && CaptureFrameHold(a_colorIn, finishedImageDepthSnapshot->resource.get(),
-							  finishedImageDepthSnapshot->srv.get())) {
-			heldGuideWidth = finishedImageGuideWidth;
-			heldGuideHeight = finishedImageGuideHeight;
-			heldGuideJitterX = options.guideJitterOffsetX;
-			heldGuideJitterY = options.guideJitterOffsetY;
-			options.reset = true;
-		}
-		if (heldColor) {
-			colorIn = heldColor->resource.get();
-			depthTexture = heldDepth->resource.get();
-			depthSRV = heldDepth->srv.get();
-			materialCategoriesSRV = heldCategories->srv.get();
-			options.guideWidth = heldGuideWidth;
-			options.guideHeight = heldGuideHeight;
-			options.guideJitterOffsetX = heldGuideJitterX;
-			options.guideJitterOffsetY = heldGuideJitterY;
-			options.staticMotion = true;
-		}
+	if (a_placement == Placement::kFinishedImage) {
+		// Match HDROutputCS: the HDR redirect may hold linear color when Linear Lighting or Post Processing
+		// owns the output.
+		const auto& hdrDisplay = globals::features::hdrDisplay;
+		const bool hdr = hdrDisplay.loaded && hdrDisplay.IsHDREnabledForFrame();
+		const bool sceneLinear = hdr && ((IsLinearLightingActive() && !globals::features::effects11.ReplacedTonemapperThisFrame()) ||
+											globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing);
+		a_options.colorDomain = sceneLinear ? ColorDomain::kSceneLinear : ColorDomain::kDisplayGamma;
+		// Finished Image uses an identity display transform regardless of the stored proxy curve.
+		a_options.proxyCurve = ProxyCurve::kDisplayMatched;
+		// HDR gamma output uses 1.0 at paper white. Supply the display peak for highlight rolloff.
+		if (hdr && !sceneLinear && hdrDisplay.settings.hdrPaperWhite > 0)
+			a_options.highlightWhite = static_cast<float>(hdrDisplay.settings.hdrPeakNits) / static_cast<float>(hdrDisplay.settings.hdrPaperWhite);
+	} else {
+		// Pre-tonemap: show the model the frame exposed and graded as it will be displayed.
+		a_options.display = MakeDisplayTransform();
+		a_options.colorDomain = SceneColorDomain(a_options.proxyCurve);
 	}
-	// HDR gamma output uses 1.0 at paper white. Supply the display peak for highlight rolloff.
-	if (!sceneLinear && hdrDisplay.loaded && hdrDisplay.IsHDREnabledForFrame() && hdrDisplay.settings.hdrPaperWhite > 0)
-		options.highlightWhite = static_cast<float>(hdrDisplay.settings.hdrPeakNits) / static_cast<float>(hdrDisplay.settings.hdrPaperWhite);
-
-	resourcesActive = true;
-	globals::profiler->BeginPass("NeuralRendering::Generate");
-	const bool evaluated = Evaluate(colorIn, a_colorOut,
-		depthTexture, depthSRV, materialCategoriesSRV, REX::W32::AsReal(motionVector.texture), REX::W32::AsReal(motionVector.SRV),
-		nativeWidth, nativeHeight, options);
-	globals::profiler->EndPass();
-	if (!evaluated) {
-		logger::debug(
-			"[NeuralRendering] Finished Image skipped: Evaluate() returned false "
-			"(see preceding [NeuralRendering] log lines for the reason)");
-		return false;
+	if (a_placement == Placement::kBeforeUpscaling || a_placement == Placement::kSeparateUpscaling) {
+		// The colour is the jittered raster DLSS is about to resolve.
+		a_options.jitterOffsetX = -jitter.x;
+		a_options.jitterOffsetY = -jitter.y;
+	} else {
+		// The guides keep the render jitter that DLSS resolved in the colour.
+		a_options.guideJitterOffsetX = -jitter.x;
+		a_options.guideJitterOffsetY = -jitter.y;
 	}
-
-	return true;
 }
 
-bool NeuralRendering::CaptureFrameHold(ID3D11Texture2D* a_colorIn, ID3D11Texture2D* a_depth,
-	ID3D11ShaderResourceView* a_depthSRV)
-{
-	if (!a_colorIn || !a_depth || !a_depthSRV || !materialCategoriesSnapshot || !materialCategoriesSnapshot->srv)
-		return false;
+// Comparison capture
 
-	// Mirror source descriptions, including depth bind flags, to keep CopyResource valid.
-	const auto makeCopy = [](const D3D11_TEXTURE2D_DESC& a_desc, ID3D11ShaderResourceView* a_sourceSRV,
-							  const char* a_name) -> Texture2D* {
-		try {
-			auto* copy = new Texture2D(a_desc, a_name);
-			if (a_sourceSRV) {
-				D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-				a_sourceSRV->GetDesc(&srvDesc);
-				copy->CreateSRV(srvDesc);
-			}
-			return copy;
-		} catch (const std::exception& e) {
-			logger::warn("[NeuralRendering] Frame Hold: {} creation failed ({})", a_name, e.what());
-			return nullptr;
-		}
-	};
-
-	D3D11_TEXTURE2D_DESC colorDesc{};
-	a_colorIn->GetDesc(&colorDesc);
-	colorDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	colorDesc.Usage = D3D11_USAGE_DEFAULT;
-	colorDesc.CPUAccessFlags = 0;
-	colorDesc.MiscFlags = 0;
-
-	D3D11_TEXTURE2D_DESC depthDesc{};
-	a_depth->GetDesc(&depthDesc);
-
-	heldColor = makeCopy(colorDesc, nullptr, "NeuralRendering::HeldColor");
-	heldDepth = makeCopy(depthDesc, a_depthSRV, "NeuralRendering::HeldDepth");
-	heldCategories = makeCopy(materialCategoriesSnapshot->desc, materialCategoriesSnapshot->srv.get(), "NeuralRendering::HeldCategories");
-	if (!heldColor || !heldDepth || !heldCategories) {
-		ReleaseTexture(heldColor);
-		ReleaseTexture(heldDepth);
-		ReleaseTexture(heldCategories);
-		return false;
-	}
-
-	auto* context = globals::d3d::context;
-	context->CopyResource(heldColor->resource.get(), a_colorIn);
-	context->CopyResource(heldDepth->resource.get(), a_depth);
-	context->CopyResource(heldCategories->resource.get(), materialCategoriesSnapshot->resource.get());
-	heldPlacement = settings.placement;
-	return true;
-}
-
-void NeuralRendering::ReleaseFrameHold()
-{
-	const bool wasHeld = heldColor != nullptr;
-	ReleaseTexture(heldColor);
-	ReleaseTexture(heldDepth);
-	ReleaseTexture(heldCategories);
-	heldPlacement = UINT_MAX;
-	// The model's history is of the held frame; the live frame it returns to is unrelated.
-	if (wasHeld)
-		RequestHistoryReset();
-}
-
-void NeuralRendering::CaptureFinishedImageGuides()
-{
-	finishedImageGuidesReady = false;
-	if (!IsDLSSActive() || !settings.enabled || !IsPlacement(Placement::kFinishedImage) || !IsAvailable())
-		return;
-
-	auto& depth = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	if (!REX::W32::AsReal(depth.texture) || !REX::W32::AsReal(depth.depthSRV))
-		return;
-
-	D3D11_TEXTURE2D_DESC depthDesc{};
-	REX::W32::AsReal(depth.texture)->GetDesc(&depthDesc);
-	auto*& snapshot = finishedImageDepthSnapshot;
-	if (snapshot && (snapshot->desc.Width != depthDesc.Width || snapshot->desc.Height != depthDesc.Height ||
-						snapshot->desc.Format != depthDesc.Format)) {
-		ReleaseTexture(snapshot);
-	}
-	if (!snapshot) {
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		REX::W32::AsReal(depth.depthSRV)->GetDesc(&srvDesc);
-		try {
-			// The source's own description, bind flags included, the same way kMAIN_COPY's depth
-			// mirrors kMAIN's, so the whole-resource copy below is valid for a depth-stencil source.
-			snapshot = new Texture2D(depthDesc, "NeuralRendering::FinishedImageDepth");
-			snapshot->CreateSRV(srvDesc);
-		} catch (const std::exception& e) {
-			static bool loggedFailure = false;
-			if (!loggedFailure) {
-				loggedFailure = true;
-				logger::warn("[NeuralRendering] Finished Image disabled: depth snapshot creation failed ({})", e.what());
-			}
-			ReleaseTexture(snapshot);
-			return;
-		}
-	}
-
-	globals::d3d::context->CopyResource(snapshot->resource.get(), REX::W32::AsReal(depth.texture));
-
-	// The same render-resolution extent the After Upscaling placement passes, computed at the
-	// same point in the frame - before dynamicResolutionLock turns dynamic resolution off.
-	const auto guideSize = Util::RenderSize();
-	finishedImageGuideWidth = static_cast<uint32_t>(guideSize.x);
-	finishedImageGuideHeight = static_cast<uint32_t>(guideSize.y);
-	finishedImageGuidesReady = true;
-}
-
-Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DESC& a_targetDesc)
-{
-	for (std::size_t slot = 0; slot < finishedImageTextures.size(); ++slot) {
-		const auto* cached = finishedImageTextures[slot];
-		if (cached && cached->desc.Width == a_targetDesc.Width && cached->desc.Height == a_targetDesc.Height &&
-			cached->desc.Format == a_targetDesc.Format && cached->desc.SampleDesc.Count == a_targetDesc.SampleDesc.Count) {
-			finishedImageLastSlot = slot;
-			return finishedImageTextures[slot];
-		}
-	}
-
-	// Require a single-sample typed UAV format compatible with CopyResource. Checked before a slot
-	// is picked so a rejected format never evicts the other target's texture.
-	auto device = globals::d3d::device;
-	D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support2{ a_targetDesc.Format, 0 };
-	const bool uavCapable = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &support2, sizeof(support2))) &&
-	                        (support2.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE);
-	if (!uavCapable || a_targetDesc.SampleDesc.Count != 1) {
-		if (finishedImageRejectedFormat != a_targetDesc.Format) {
-			finishedImageRejectedFormat = a_targetDesc.Format;
-			logger::warn(
-				"[NeuralRendering] Finished Image disabled: tonemap output format {} (samples {}) "
-				"cannot be written through a UAV",
-				static_cast<int>(a_targetDesc.Format), a_targetDesc.SampleDesc.Count);
-		}
-		return nullptr;
-	}
-
-	// Fill an empty slot first; otherwise replace the one not used last (a stale size after a
-	// resolution change, or a third format).
-	std::size_t replaceSlot = (finishedImageLastSlot + 1) % finishedImageTextures.size();
-	for (std::size_t slot = 0; slot < finishedImageTextures.size(); ++slot) {
-		if (!finishedImageTextures[slot]) {
-			replaceSlot = slot;
-			break;
-		}
-	}
-	auto*& texture = finishedImageTextures[replaceSlot];
-	ReleaseTexture(texture);
-
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = a_targetDesc.Width;
-	desc.Height = a_targetDesc.Height;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = a_targetDesc.Format;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-	try {
-		// Only the resource is needed: the backend creates and caches its own UAV over it.
-		texture = new Texture2D(desc, "NeuralRendering::FinishedImageTexture");
-	} catch (const std::exception& e) {
-		logger::warn("[NeuralRendering] Finished Image disabled: output texture creation failed ({})", e.what());
-		texture = nullptr;
-		return nullptr;
-	}
-
-	finishedImageLastSlot = replaceSlot;
-	logger::debug("[NeuralRendering] Finished Image output allocated {}x{} format {} (slot {})",
-		desc.Width, desc.Height, static_cast<int>(desc.Format), replaceSlot);
-	return texture;
-}
-
-void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
-{
-	if (!loaded || !settings.enabled || idle || !IsPlacement(Placement::kFinishedImage) || !IsAvailable())
-		return;
-	// Matches every pipeline pass's own DisableInMainLoadingMenu()-style guard - nothing should
-	// be editing the main menu background or a loading screen.
-	if (globals::state->IsMainOrLoadingMenuOpen()) {
-		logger::debug("[NeuralRendering] Finished Image skipped: main menu or loading screen open");
-		return;
-	}
-
-	auto& targetRT = globals::game::renderer->GetRuntimeData().renderTargets[a_target];
-	if (!REX::W32::AsReal(targetRT.SRV)) {
-		logger::debug("[NeuralRendering] Finished Image skipped: render target {} has no SRV",
-			static_cast<int>(a_target));
-		return;
-	}
-
-	// kFRAMEBUFFER on flat can alias the swap-chain backbuffer through its views alone, with a
-	// null texture pointer (see ScreenshotFeature's ResolveSlotTexture); recover it from the SRV.
-	winrt::com_ptr<ID3D11Texture2D> targetTextureHolder;
-	ID3D11Texture2D* targetTexture = REX::W32::AsReal(targetRT.texture);
-	if (!targetTexture) {
-		winrt::com_ptr<ID3D11Resource> resource;
-		REX::W32::AsReal(targetRT.SRV)->GetResource(resource.put());
-		if (resource)
-			targetTextureHolder = resource.try_as<ID3D11Texture2D>();
-		targetTexture = targetTextureHolder.get();
-	}
-	if (!targetTexture) {
-		logger::debug("[NeuralRendering] Finished Image skipped: render target {} has no 2D texture",
-			static_cast<int>(a_target));
-		return;
-	}
-
-	// Match the tonemap target format; kMAIN may differ and cannot be copied back into it.
-	D3D11_TEXTURE2D_DESC targetDesc{};
-	targetTexture->GetDesc(&targetDesc);
-	auto* finishedImage = EnsureFinishedImageTexture(targetDesc);
-	if (!finishedImage)
-		return;
-
-	if (!EvaluateFinishedImage(targetTexture, REX::W32::AsReal(targetRT.SRV), finishedImage->resource.get()))
-		return;
-
-	globals::d3d::context->CopyResource(targetTexture, finishedImage->resource.get());
-}
-
-// Frame bracket and comparison capture
-
-// Four-frame comparison: reset and warm up with NR off, capture off, reset and warm up with NR on,
-// then capture on and restore settings. Both captures precede the HUD.
 void NeuralRendering::ServiceComparison(bool a_framePhaseStart)
 {
 	if (a_framePhaseStart) {
-		if (compareStep == 0 && comparePending.exchange(false, std::memory_order_acq_rel)) {
+		if (compareStep == CompareStep::kNone && comparePending.exchange(false, std::memory_order_acq_rel)) {
 			const bool canCompare = IsDLSSActive() &&
 			                        !globals::features::upscaling.IsFrameGenerationActive() &&
 			                        IsAvailable() &&
@@ -2538,59 +1627,61 @@ void NeuralRendering::ServiceComparison(bool a_framePhaseStart)
 			GetLocalTime(&st);
 			compareStamp = std::format("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}_{:03}",
 				st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-			compareUserSetting = settings.enabled;
-
-			compareStep = 1;
-			settings.enabled = false;  // frame 1: OFF, warm-up
+			compareStep = CompareStep::kOffWarmUp;
+			compareFrames = 0;
 			RequestHistoryReset();
 		}
 		return;
 	}
 
-	// Capture before the HUD, then advance the comparison sequence.
+	constexpr uint32_t kWarmUpFrames = 2;
+	// The screenshot is a copy of a later frame's present, so its image is held this long.
+	constexpr uint32_t kCaptureFrames = 3;
+	// The model's first use builds its programs, textures and network.
+	constexpr uint32_t kTimeoutFrames = 600;
+	const auto capture = [&](const char* a_suffix) {
+		globals::features::screenshotFeature.RequestCapture(std::filesystem::path("Data/DLSS 5 Screenshots") / ("CS_" + compareStamp + a_suffix));
+	};
+	const auto next = [&](CompareStep a_step) {
+		compareStep = a_step;
+		compareFrames = 0;
+	};
+	if (compareStep != CompareStep::kNone)
+		++compareFrames;
 	switch (compareStep) {
-	case 1:
-		compareStep = 2;
-		settings.enabled = false;  // frame 2: OFF, capture
+	case CompareStep::kOffWarmUp:
+		if (compareFrames < kWarmUpFrames)
+			break;
+		capture("_NR-off");
+		next(CompareStep::kOffCaptured);
 		break;
-	case 2:
-		globals::features::screenshotFeature.RequestCapture(std::filesystem::path("Data/DLSS 5 Screenshots") / ("CS_" + compareStamp + "_NR-off"));
-		compareStep = 3;
-		settings.enabled = true;  // frame 3: ON, warm-up
+	case CompareStep::kOffCaptured:
+		if (compareFrames < kCaptureFrames)
+			break;
+		next(CompareStep::kOnWarmUp);
 		RequestHistoryReset();
 		break;
-	case 3:
-		compareStep = 4;
-		settings.enabled = true;  // frame 4: ON, capture
+	case CompareStep::kOnWarmUp:
+		if (ORGNeuralRendering::Get().AppliedFrames() >= kWarmUpFrames) {
+			capture("_NR-on");
+			next(CompareStep::kOnCaptured);
+		} else if (compareFrames >= kTimeoutFrames || ORGNeuralRendering::Get().HasFailed()) {
+			logger::warn("[NeuralRendering] The comparison stopped: Neural Rendering did not run");
+			next(CompareStep::kNone);
+			RequestHistoryReset();
+		}
 		break;
-	case 4:
-		globals::features::screenshotFeature.RequestCapture(std::filesystem::path("Data/DLSS 5 Screenshots") / ("CS_" + compareStamp + "_NR-on"));
-		settings.enabled = compareUserSetting;  // restore
+	case CompareStep::kOnCaptured:
+		if (compareFrames < kCaptureFrames)
+			break;
+		next(CompareStep::kNone);
 		RequestHistoryReset();
-		compareStep = 0;
 		ShowHUDMessageDeferred(T("feature.neural_rendering.comparison_saved",
 			"Saved Neural Rendering comparison to Data/DLSS 5 Screenshots"));
 		break;
 	default:
 		break;
 	}
-}
-
-void NeuralRendering::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32_t a3, RE::RENDER_TARGET a_target, void* a_4, bool a_5)
-{
-	auto& neuralRendering = globals::features::neuralRendering;
-
-	// World and first-person geometry are done; take the categories the forward
-	// lighting draws added before anything below reads the snapshot.
-	neuralRendering.FinishCategoryCapture();
-	neuralRendering.ServiceComparison(/*framePhaseStart=*/true);
-	neuralRendering.BeginFrame();
-
-	// Upscaling's own pass: upscaling (with the PrepareUpscaleInput / ResolveUpscaledFrame
-	// seam calls), sharpening, then the game's imagespace chain including the tonemap.
-	func(a_this, a3, a_target, a_4, a_5);
-
-	neuralRendering.ServiceComparison(/*framePhaseStart=*/false);
 }
 
 RE::BSEventNotifyControl NeuralRendering::MenuOpenCloseEventHandler::ProcessEvent(
@@ -2610,7 +1701,7 @@ bool NeuralRendering::MenuOpenCloseEventHandler::Register()
 	if (registered)
 		return true;
 
-	auto* ui = globals::game::ui;
+	auto* ui = globals::game::ui;  // engine-read: DataLoaded, on the main thread
 	if (!ui)
 		return false;
 	auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>();

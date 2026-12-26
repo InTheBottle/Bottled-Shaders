@@ -30,8 +30,10 @@ struct Includes : ID3DInclude
 {
 	HRESULT Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override
 	{
-		for (const auto* root : { "features/Neural Rendering/Shaders/", "package/Shaders/" }) {
-			std::ifstream stream(std::string(root) + name, std::ios::binary | std::ios::ate);
+		const std::string services = "ORGModuleServices/", file = name;
+		const bool shared = file.rfind(services, 0) == 0;
+		for (const auto* root : { "features/Neural Rendering/Shaders/", "package/Shaders/", "extern/ORGModuleServices/shaders/" }) {
+			std::ifstream stream(root + (shared ? file.substr(services.size()) : file), std::ios::binary | std::ios::ate);
 			if (!stream)
 				continue;
 			*bytes = static_cast<UINT>(stream.tellg());
@@ -169,7 +171,7 @@ struct Harness
 		return image;
 	}
 
-	// CategoryPresenceCS: the code bits it ORs into its one-element buffer. Its Extent is params[0..1].
+	// CategoryPresenceCS: the code bits it ORs into its one-element buffer. Its extent is GuideSize, params[8..9].
 	unsigned RunPresence(ID3D11ComputeShader* shader, ID3D11ShaderResourceView* categories)
 	{
 		D3D11_BUFFER_DESC desc{};
@@ -364,17 +366,17 @@ struct Harness
 		SetFloat(kCategoryLocalTone, 2.0f);  // Everything Else: 1.5 x 2 clamps to 2
 		Expect("mask tone clamps to two", maskPixel()[1], 2.0f);
 
-		// Category presence: one bit per code at material | group << 3, inside Extent only.
+		// Category presence: one bit per code at material | group << 3, inside the extent only.
 		auto presence = Compile(L"features/Neural Rendering/Shaders/NeuralRendering/CategoryPresenceCS.hlsl", reverse);
-		params[0] = params[1] = kSize - 1;
+		params[8] = params[9] = kSize - 1;
 		categories.fill({ 1.0f / 65535.0f, 0, 0, 0 });                       // Skin, Everything Else: bit 1
 		categories[2 * kSize + 3] = { (2.0f + 16.0f) / 65535.0f, 0, 0, 0 };  // Hair, NPC: bit 18
 		categories[5 * kSize + 1] = { (7.0f + 8.0f) / 65535.0f, 0, 0, 0 };   // Invalid material, Player: bit 8
-		categories[7 * kSize + 7] = { (3.0f + 24.0f) / 65535.0f, 0, 0, 0 };  // Eyes, Creature: outside Extent
+		categories[7 * kSize + 7] = { (3.0f + 24.0f) / 65535.0f, 0, 0, 0 };  // Eyes, Creature: outside the extent
 		auto presenceCats = MakeTexture(categories);
 		ExpectBits("presence reports each code once", RunPresence(presence.Get(), presenceCats.srv.Get()),
 			(1u << 1) | (1u << 18) | (1u << 8));
-		params[0] = params[1] = kSize;
+		params[8] = params[9] = kSize;
 		ExpectBits("presence covers the whole extent", RunPresence(presence.Get(), presenceCats.srv.Get()),
 			(1u << 1) | (1u << 18) | (1u << 8) | (1u << 27));
 	}

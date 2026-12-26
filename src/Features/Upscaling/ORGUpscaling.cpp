@@ -70,6 +70,9 @@ namespace
 	constexpr const char* kEncodeShader = "Upscaling/EncodeTexturesCS.hlsl";
 	constexpr const char* kSharpenShader = "Upscaling/RCAS/RCAS.hlsl";
 	constexpr std::int32_t kOrderBase = 100;
+	// After the evaluate, with room for the passes that edit its output (Neural Rendering's).
+	constexpr std::int32_t kSharpenOrder = kOrderBase + 100;
+	constexpr std::int32_t kDisplayOrder = kSharpenOrder + 10;
 
 	// What a frame queues for the Upscale anchor. kUpscaled: the evaluate writes the display pair's colour.
 	constexpr std::uint32_t kUpscaled = 1u << 0;
@@ -239,6 +242,7 @@ struct ORGUpscaling::Impl
 	// Render thread.
 	std::uint32_t queued = 0;
 	std::uint64_t ranFrame = ~0ull;  // the render frame whose Upscale anchor ran
+	std::uint64_t upscaledFrame = ~0ull;  // the last render frame an SDK upscaler wrote
 	Upscaling::JitterCB jitter{};
 	// Each run's evaluate, stored by the commit.
 	std::shared_ptr<const EvaluateShared> evaluateShared;
@@ -631,7 +635,7 @@ namespace
 			};
 		}
 		if (a_key.sharpen) {
-			Builder sharpen(FrameAnchors::Anchor::Upscale, kEvaluateClientId, kOrderBase + 1, impl.evaluateLatch, impl.evaluateGate);
+			Builder sharpen(FrameAnchors::Anchor::Upscale, kEvaluateClientId, kSharpenOrder, impl.evaluateLatch, impl.evaluateGate);
 			sharpen.Add(Dispatch{ .name = "sharpen",
 				.program = impl.sharpenProgram.Get(),
 				.bindings = { Bind::Srv(*impl.sharpenSource), Bind::Uav(output), Bind::Latch(0) },
@@ -718,12 +722,12 @@ namespace
 			return false;
 		}
 		if (a_fill == DisplayFill::Copy) {
-			Targets::DisplayFill::Add(a_client, kDisplayClientId, kOrderBase + 10, true);
+			Targets::DisplayFill::Add(a_client, kDisplayClientId, kDisplayOrder, true);
 			a_client.commit = [](const FrameAnchors::Point&) { Targets::DisplayFill::Commit(); };
 			return true;
 		}
 		const bool copyDepth = a_fill == DisplayFill::CopyMain;
-		RenderGraph::AnchorPasses::Builder builder(FrameAnchors::Anchor::Upscale, kDisplayClientId, kOrderBase + 10, impl.latch, impl.displayGate);
+		RenderGraph::AnchorPasses::Builder builder(FrameAnchors::Anchor::Upscale, kDisplayClientId, kDisplayOrder, impl.latch, impl.displayGate);
 		switch (a_fill) {
 		case DisplayFill::Copy:
 			break;
@@ -750,7 +754,7 @@ namespace
 			a_client.passes.push_back(std::move(pass));
 		a_client.gates = { impl.displayGate };
 		if (copyDepth)
-			Targets::DisplayFill::Add(a_client, kDisplayClientId, kOrderBase + 11, false);
+			Targets::DisplayFill::Add(a_client, kDisplayClientId, kDisplayOrder + 1, false);
 		const std::weak_ptr<Impl> weak = a_impl;
 		a_client.commit = [weak, copyDepth](const FrameAnchors::Point&) {
 			const auto impl = weak.lock();
@@ -1151,6 +1155,31 @@ void ORGUpscaling::RunUpscale()
 	impl->queued = 0;
 	impl->evaluate.reset();
 	impl->ranFrame = RenderGraph::Frame::Driver::Current().frame;
+	if (result && (queued & kUpscaled))
+		impl->upscaledFrame = impl->ranFrame;
+}
+
+bool ORGUpscaling::EvaluateQueued() const
+{
+	return impl && (impl->queued & kEvaluate) != 0;
+}
+
+bool ORGUpscaling::UpscaledThisFrame() const
+{
+	return impl && impl->upscaledFrame == RenderGraph::Frame::Driver::Current().frame;
+}
+
+FrameAnchors::Texture ORGUpscaling::UpscaledColour(const RenderGraph::Frame::Inputs& a_in) const
+{
+	if (!impl)
+		return {};
+	const bool sharpens = a_in.Get(Vars::UpscaleMethod()) == Vars::Upscaler::DLSS && a_in.Get(globals::features::upscaling.settings.sharpnessEnabledDLSS);
+	return sharpens ? SlotOf(impl->sharpenSource) : impl->output;
+}
+
+FrameAnchors::Texture ORGUpscaling::DilatedMotion() const
+{
+	return impl ? SlotOf(impl->dilatedMotion) : FrameAnchors::Texture{};
 }
 
 bool ORGUpscaling::RunDisplay()

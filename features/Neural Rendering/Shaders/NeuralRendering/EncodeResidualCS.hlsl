@@ -1,13 +1,17 @@
 // Encode signed scene-linear NR residuals around neutral gray for private DLSS-SR. Skyrim uses unit
 // pre-exposure. Carrier encoding follows wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass (GPL-3.0).
 
-Texture2D<float4> OriginalColor : register(t0);
-Texture2D<float4> EditedColor : register(t1);
-RWTexture2D<float4> ResidualCarrier : register(u0);
+#include "Common/OrgResources.hlsli"
 
-[numthreads(8, 8, 1)]
-void main(uint3 dispatchThreadID : SV_DispatchThreadID)
-{
+#define NEURAL_RESOURCES(X)                     \
+	X(SRV, Texture2D<float4>, OriginalColor, 0) \
+	X(SRV, Texture2D<float4>, EditedColor, 1)   \
+	X(UAV, RWTexture2D<float4>, ResidualCarrier, 0)
+
+ORG_PUSH_BLOCK(NEURAL_RESOURCES(ORG_HANDLE))
+NEURAL_RESOURCES(ORG_RESOURCE)
+
+[numthreads(8, 8, 1)] void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 	uint width;
 	uint height;
 	ResidualCarrier.GetDimensions(width, height);

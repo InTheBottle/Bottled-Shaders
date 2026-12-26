@@ -29,6 +29,7 @@
 #include "SceneRenderer/EngineAccess/HookSites.h"
 #include "SceneRenderer/EngineAccess/RenderThreadBudget.h"
 #include "SceneRenderer/EngineAccess/ShellState.h"
+#include "SceneRenderer/Extensions/CategoryTarget.h"
 #include "SceneRenderer/Extensions/MeshOverrides.h"
 #include "SceneRenderer/Extensions/Registry.h"
 #include "SceneRenderer/Extensions/ShadowViews.h"
@@ -57,6 +58,7 @@
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LocalShadowViews.h"
 #include "Features/DrawcallLimitFix/Integrations/SnowDeformation/SnowDeformation.h"
 #include "Features/DrawcallLimitFix/Schedule/Schedule.h"
+#include "Features/NeuralRendering.h"
 #include "Features/Skylighting.h"
 #include "HangWatchdog.h"
 #include "I18n/I18n.h"
@@ -336,6 +338,7 @@ void DrawcallLimitFix::PostPostLoad()
 	(void)SceneRenderer::MaterialSources::FrameVSFloats();
 	SceneRenderer::EntryOwnership::Get().Install();
 	// The features' extension points and engine hooks, then the integrations'. Registered before DCLF's threads start and read-only after.
+	SceneRenderer::Extensions::SetCategoryTarget(globals::features::neuralRendering.loaded);
 	SceneRenderer::Extensions::InstallFeatures(DCLF::Features::List(), DCLF::Integrations::List(), DCLF::Schedule::Frame());
 	// DCLF's scene is a fragment source of the frame revision, like any other client. Its segments become lane-only build epochs
 	// when the render graph initializes.

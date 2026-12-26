@@ -13,6 +13,16 @@
 #include <string>
 #include <string_view>
 
+namespace FrameAnchors
+{
+	class Texture;
+}
+
+namespace RenderGraph::Frame
+{
+	class Inputs;
+}
+
 /**
 * @brief Upscaling's own passes on the render graph.
 *
@@ -93,6 +103,21 @@ public:
 
 	/** @brief After an evaluate was queued: it writes the display pair's colour, which the display client then leaves alone. */
 	bool NoteEvaluated();
+
+	/** @brief Whether this Upscale run evaluates an SDK upscaler: a client's active callback at that anchor. */
+	bool EvaluateQueued() const;
+
+	/** @brief Whether an SDK upscaler wrote the current render frame's image. */
+	bool UpscaledThisFrame() const;
+
+	/**
+	* @brief What the evaluate writes under a_in: the display pair's colour, or the sharpening's source, which follows the upscale method
+	* and sharpnessEnabledDLSS. A client between the two orders may edit it in place.
+	*/
+	FrameAnchors::Texture UpscaledColour(const RenderGraph::Frame::Inputs& a_in) const;
+
+	/** @brief DLSS's dilated motion vectors at the render size, written before the evaluate. */
+	FrameAnchors::Texture DilatedMotion() const;
 
 	/** @brief The jitter the display client's depth pass samples kMAIN's depth with. */
 	void QueueDisplayDepth(float2 a_jitter);

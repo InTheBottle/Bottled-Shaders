@@ -1085,10 +1085,15 @@ struct PS_OUTPUT
 {
 	float4 Diffuse: SV_Target0;
 	float4 MotionVectors: SV_Target1;
+#	if defined(NEURAL_RENDERING) && defined(FIRST_PERSON_CATEGORIES)
+	float4 Masks2: SV_Target2;
+	float4 NormalGlossiness: SV_Target3;
+#	else
 	float4 NormalGlossiness: SV_Target2;
-#	if defined(NEURAL_RENDERING)
-	// Neural Rendering material category; bound only for forward lighting draws after the deferred pass.
+#		if defined(NEURAL_RENDERING)
+	// Neural Rendering's material category, bound for the forward draws after the deferred pass.
 	float4 Masks2: SV_Target7;
+#		endif
 #	endif
 };
 #endif
@@ -6125,7 +6130,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(NEURAL_RENDERING)
 	// Material category and object group, packed into the low bits of Masks2 next to vertex AO (stored as 1 - vertexAO so
 	// the cleared 0 means no occlusion). Runs for every lighting draw: forward-sorted geometry such as
-	// hair writes it through the Masks2 binding set up by NeuralRendering.
+	// hair writes it through the forward pass's Masks2 attachment.
 	uint neuralRenderingCategory = NeuralRenderingCategories::EverythingElse;
 #			if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
 	neuralRenderingCategory = NeuralRenderingCategories::Skin;
@@ -6141,10 +6146,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Most eyes render through ENVMAP rather than EYE and are only identifiable at runtime.
 	if (IsEyeMaterial()) {
 		neuralRenderingCategory = NeuralRenderingCategories::Eyes;
-	} else if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHumanoidActor) {
+	} else if (BottledObject::NeuralHumanoid()) {
 		// Whatever a humanoid actor's earlier branches did not claim is Equipment: armor, clothing and
-		// weapons, including rigid (non-SKINNED) ones. IsHumanoidActor is set by
-		// NeuralRendering::SetupGeometryCategory.
+		// weapons, including rigid (non-SKINNED) ones.
 		neuralRenderingCategory = NeuralRenderingCategories::Equipment;
 	}
 #				if defined(SKINNED)
@@ -6155,9 +6159,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 #			if !defined(HAIR)
 	// Hairlines, braids and strands are often not authored with the hair-tint shader type, and wigs carry
-	// it without a head part. NeuralRendering resolves both at runtime (SetupGeometryCategory) and that
-	// wins over the technique above.
-	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHair)
+	// it without a head part. The object's code covers both and wins over the technique above.
+	if (BottledObject::NeuralHair())
 		neuralRenderingCategory = NeuralRenderingCategories::Hair;
 #			endif
 	// Masks2 follows the draw's alpha blend, and lerping packed values scrambles the category bits. Write
@@ -6172,8 +6175,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float masks2Noise = (Random::pcg3d(uint3(uint2(input.Position.xy), asuint(input.Position.z) ^ SharedData::FrameCount)).x >> 8) * (1.0 / 16777216.0);
 	float masks2Coverage = !masks2Additive && masks2Noise < psout.Diffuse.w ? 1.0 : 0.0;
 	// Object group (everything else, player, NPC, creature) is independent of the material above.
-	uint neuralRenderingGroup = ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupLow) ? 1u : 0u) |
-	                            ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupHigh) ? 2u : 0u);
+	uint neuralRenderingGroup = BottledObject::NeuralGroup();
 	float neuralRenderingAO = vertexAO;
 #			if defined(DEFERRED)
 	neuralRenderingAO = masks2AO;

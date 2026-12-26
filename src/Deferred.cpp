@@ -40,7 +40,6 @@
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/LightSet.h"
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/NativeCasters.h"
 #include "Features/CapsuleShadows.h"
-#include "Features/NeuralRendering.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
 #include "Features/SnowDeformation.h"
@@ -503,10 +502,6 @@ void Deferred::EndDeferred()
 	context->OMSetRenderTargets(0, nullptr, nullptr);  // Unbind all bound render targets
 
 	DeferredPasses();  // Perform deferred passes and composite forward buffers
-
-	// The composite has consumed the decal-blended AO; restore Masks2 for forward lighting categories.
-	if (globals::features::neuralRendering.loaded)
-		globals::features::neuralRendering.RestoreCategories();
 
 	if (shadowState)
 		CS_ENGINE_READ(ShadowState, RecordTime, globals::game::shadowState)->GetRuntimeData().stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);  // Run OMSetRenderTargets again
@@ -976,10 +971,6 @@ void Deferred::WorldOpaqueEnd(const std::function<void()>* a_decals)
 		auto& terrainBlending = globals::features::terrainBlending;
 		if (terrainBlending.loaded && (terrainBlending.FrameEnabled() || terrainBlending.useTerrainVT))
 			terrainBlending.RestoreDepthTable();
-
-		// Snapshot Masks2 categories before the blended decals alpha-blend into them.
-		if (globals::features::neuralRendering.loaded)
-			globals::features::neuralRendering.CaptureCategories();
 	}
 
 	// Deferred blended decals
