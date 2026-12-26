@@ -396,7 +396,7 @@ bool Streamline::Initialize()
 	if (Switches::On("CS_SL_VERBOSE"))
 		pref.logLevel = sl::LogLevel::eVerbose;
 	else
-		pref.logLevel = sl::LogLevel::eDefault;
+		pref.logLevel = static_cast<sl::LogLevel>(std::min(globals::features::upscaling.settings.streamlineLogLevel, 2u));
 	pref.logMessageCallback = &LogCallback;
 
 	const sl::Result res = g_sl.slInit(pref, sl::kSDKVersion);

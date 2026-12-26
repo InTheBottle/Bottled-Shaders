@@ -60,6 +60,8 @@ public:
 		CS::Setting<uint> upscaleMethodNoDLSS = (uint)UpscaleMethod::kFSR;
 		CS::Setting<uint> qualityMode = 1;
 		float sharpnessFSR = 0.0f;
+		CS::Setting<bool> sharpnessEnabledDLSS = false;
+		float sharpnessDLSS = 0.0f;
 		uint presetDLSS = 0;  // 0=Default, 1=J, 2=K, 3=L, 4=M
 		bool reflexEnabled = false;
 		bool reflexBoost = false;
@@ -70,6 +72,8 @@ public:
 		CS::Setting<uint> frameGenMethod = (uint)FrameGenMethod::kDLSSG;
 		CS::Setting<uint> frameGenMultiplier = 2;
 		bool dlssgDynamic = false;
+		bool frameGenerationAllowInMenus = false;
+		uint streamlineLogLevel = 1;  // 0=Off, 1=Default, 2=Verbose
 		bool fgShowOnlyGenerated = false;
 		bool fgDebugView = false;
 		bool fgDebugTearLines = false;
@@ -79,6 +83,9 @@ public:
 		bool vsync = false;
 		// Zero disables the cap; positive values divide the monitor refresh rate.
 		int frameRateLimitDivisor = 0;
+		// A cap at any frame rate, in place of the divisor.
+		bool reflexUseFPSLimit = false;
+		float reflexFPSLimit = 60.0f;
 	};
 
 	Settings settings;
@@ -150,6 +157,8 @@ public:
 
 	// Feature interface overrides
 	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
 	virtual void SaveSettings(json& o_json) override;
 	/** @brief Writes the game's TAA setting to its prefs INI. Called when the user's settings are saved. */
 	void WriteGameIniSettings();
@@ -196,6 +205,8 @@ public:
 	/// the current refresh rate is clamped in GetTargetFrameRate, so a setting saved against a
 	/// faster display cannot silently cap the game.
 	static constexpr int kMinTargetFps = 30;
+	static constexpr float kMinFpsLimit = 20.0f;
+	static constexpr float kMaxFpsLimit = 240.0f;
 
 	/// Divisors the settings stepper offers at a given refresh rate, "Unlocked" (0) last.
 	static std::vector<int> FrameRateDivisorOptions(int a_refresh);

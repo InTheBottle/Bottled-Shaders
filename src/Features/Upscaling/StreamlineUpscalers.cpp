@@ -165,8 +165,8 @@ namespace StreamlineDetail
 	/**
  * @brief The evaluate as the post stage's pass: the frame's constants now, then the tags and the evaluate as the evaluate pass at the
  * Upscale anchor (ORGUpscaling::QueueEvaluate), which records them on its own command list in the post stage, on the thread that
- * records it. The images are the pass's: kMAIN in, kMAIN's depth and the motion vectors, each in the common state, and out the
- * display colour. The result is known only when the pass records: an evaluate the SDK refuses is logged there, and this frame's
+ * records it. The images are the pass's: kMAIN in, kMAIN's depth, the motion vectors and DLSS's masks, each in the common state, and out the
+ * display colour or the sharpening's source. The result is known only when the pass records: an evaluate the SDK refuses is logged there, and this frame's
  * output is the previous one.
  */
 	sl::Result cs_EvaluateFeatureAsPass(sl::Feature a_feature, const sl::ViewportHandle& a_viewport,
@@ -221,8 +221,8 @@ namespace StreamlineDetail
 					return false;
 				}
 			}
-			std::array<sl::Resource, 4> resources{};
-			std::array<sl::SubresourceRange, 4> ranges{};
+			std::array<sl::Resource, 6> resources{};
+			std::array<sl::SubresourceRange, 6> ranges{};
 			for (std::size_t i = 0; i < a_infos.size() && i < resources.size(); ++i) {
 				const auto& info = a_infos[i];
 				if (d3d12) {
@@ -245,14 +245,18 @@ namespace StreamlineDetail
 			}
 			sl::Extent renderExtent{ 0, 0, a_renderWidth, a_renderHeight };
 			sl::Extent outputExtent{ 0, 0, a_outputWidth, a_outputHeight };
-			std::array<sl::ResourceTag, 4> tags{
+			std::array<sl::ResourceTag, 6> tags{
 				sl::ResourceTag{ &resources[0], sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent },
 				sl::ResourceTag{ &resources[1], sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &outputExtent },
 				sl::ResourceTag{ &resources[2], sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent },
-				sl::ResourceTag{ &resources[3], sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent }
+				sl::ResourceTag{ &resources[3], sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent },
+				sl::ResourceTag{ &resources[4], sl::kBufferTypeBiasCurrentColorHint, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent },
+				sl::ResourceTag{ &resources[5], sl::kBufferTypeTransparencyHint, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent }
 			};
+			// Only DLSS has the masks.
+			const auto tagCount = static_cast<uint32_t>(std::min(a_infos.size(), tags.size()));
 			auto* commandBuffer = static_cast<sl::CommandBuffer*>(a_list);
-			if (const sl::Result tagRes = g_sl.slSetTagForFrame(*token, viewport, tags.data(), static_cast<uint32_t>(tags.size()), commandBuffer); tagRes != sl::Result::eOk) {
+			if (const sl::Result tagRes = g_sl.slSetTagForFrame(*token, viewport, tags.data(), tagCount, commandBuffer); tagRes != sl::Result::eOk) {
 				logger::error("[Streamline] slSetTagForFrame failed for feature {} viewport {} (result {})", static_cast<uint32_t>(a_feature), static_cast<uint32_t>(viewport),
 					static_cast<int>(tagRes));
 				return false;

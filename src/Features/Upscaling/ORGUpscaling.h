@@ -17,7 +17,8 @@
 * @brief Upscaling's own passes on the render graph.
 *
 * Streamline's evaluate is the Upscale anchor's first pass. It records the SDK's tags and evaluate on the pass's own command list and
-* writes the display pair's colour. The display client then fills what the evaluate did not write: the colour in frames without it, and
+* writes the display pair's colour. DLSS gets masks and dilated motion vectors made just before it, and its output can be sharpened
+* on the way there. The display client then fills what the evaluate did not write: the colour in frames without it, and
 * the depth.
 * Frame generation's hudless colour is copied at the UI stage's FrameGeneration step, and its inputs (FSR-FG's prepare) are a pass
 * of the same step after the copy.
@@ -70,7 +71,7 @@ public:
 
 	/**
 	* @brief Records the SDK's commands on the native list, a VkCommandBuffer or ID3D12GraphicsCommandList.
-	* Images in order: colour in (kMAIN), colour out, depth, motion vectors. False when the SDK refused, which is logged once a label.
+	* Images in order: colour in (kMAIN), colour out, depth, motion vectors, and for DLSS the reactive and transparency masks. False when the SDK refused, which is logged once a label.
 	*/
 	using EvaluateRecord = std::function<bool(void* a_nativeList, std::span<const RenderGraph::Engine::Native::ExternalImageInfo> a_images)>;
 

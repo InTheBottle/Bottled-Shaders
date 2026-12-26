@@ -25,8 +25,12 @@ namespace ExternalLimits
 	*/
 	double RenderedFrameRateLimit();
 
+	/** @brief CS's own rendered frame-rate cap for WaitAtPresent to hold where Reflex cannot pace, 0 for none. Main thread. */
+	void HoldAtPresent(double a_fps);
+
 	/**
-	* @brief The engine lock's wait, while CS holds it in place of bLockFramerate (Reflex cannot pace): returns once 1/61 s has
+	* @brief The wait for the caps CS holds itself (Reflex cannot pace): the engine lock's 1/61 s in place of bLockFramerate, and
+	* HoldAtPresent's. Returns once the tighter one's interval has
 	* passed since the previous call returned, so the interval covers the whole frame, CS's present work included. A frame already
 	* late returns at once and starts the interval again rather than catching up. Returns the time waited. The presenting thread, at
 	* the Present hook's entry.

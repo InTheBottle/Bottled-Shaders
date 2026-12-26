@@ -137,6 +137,10 @@ double Upscaling::GetTargetFrameRate() const
 {
 	if (!loaded)
 		return 0.0;
+	if (settings.reflexUseFPSLimit) {
+		const double limit = std::clamp(settings.reflexFPSLimit, kMinFpsLimit, kMaxFpsLimit);
+		return settings.vsync ? std::min(limit, static_cast<double>(GetMonitorRefreshRate())) : limit;
+	}
 	const int divisor = settings.frameRateLimitDivisor;
 
 	// Vertical sync is itself a cap at the refresh rate, so "unlocked" cannot mean unpaced here.

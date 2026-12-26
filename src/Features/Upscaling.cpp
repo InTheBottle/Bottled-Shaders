@@ -26,6 +26,7 @@
 #include "Upscaling/ORGUpscaling.h"
 #include "Upscaling/PresentationRevision.h"
 #include "Upscaling/Streamline.h"
+#include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/ImportCallSites.h"
 #include "Utils/NativeHooks.h"
@@ -50,6 +51,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	upscaleMethodNoDLSS,
 	qualityMode,
 	sharpnessFSR,
+	sharpnessEnabledDLSS,
+	sharpnessDLSS,
 	presetDLSS,
 	reflexEnabled,
 	reflexBoost,
@@ -59,13 +62,17 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	frameGenMethod,
 	frameGenMultiplier,
 	dlssgDynamic,
+	frameGenerationAllowInMenus,
+	streamlineLogLevel,
 	fgShowOnlyGenerated,
 	fgDebugView,
 	fgDebugTearLines,
 	fgDebugPacingLines,
 	hardwareDefaultsApplied,
 	vsync,
-	frameRateLimitDivisor);
+	frameRateLimitDivisor,
+	reflexUseFPSLimit,
+	reflexFPSLimit);
 
 HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 	IDXGIAdapter* pAdapter,
@@ -121,6 +128,7 @@ Upscaling::Upscaling()
 	settings.upscaleMethod.Bind(CS::SettingRegistry::Declare("Upscaling.upscaleMethod"));
 	settings.upscaleMethodNoDLSS.Bind(CS::SettingRegistry::Declare("Upscaling.upscaleMethodNoDLSS"));
 	settings.qualityMode.Bind(CS::SettingRegistry::Declare("Upscaling.qualityMode"));
+	settings.sharpnessEnabledDLSS.Bind(CS::SettingRegistry::Declare("Upscaling.sharpnessEnabledDLSS"));
 	settings.frameGeneration.Bind(CS::SettingRegistry::Declare("Upscaling.frameGeneration"));
 	settings.frameGenMethod.Bind(CS::SettingRegistry::Declare("Upscaling.frameGenMethod"));
 	settings.frameGenMultiplier.Bind(CS::SettingRegistry::Declare("Upscaling.frameGenMultiplier"));
@@ -211,8 +219,20 @@ void Upscaling::DrawSettings()
 			if (divisorOptions[i] == effective)
 				sel = i;
 		}
-		DrawStepper(T(TKEY("frame_rate"), "Frame Rate"), &sel, fpsLabels);
-		settings.frameRateLimitDivisor = divisorOptions[std::clamp(sel, 0, maxSel)];
+		DrawStepper(T(TKEY("frame_rate"), "Frame Rate"), &sel, fpsLabels, settings.reflexUseFPSLimit);
+		if (!settings.reflexUseFPSLimit)
+			settings.frameRateLimitDivisor = divisorOptions[std::clamp(sel, 0, maxSel)];
+
+		ImGui::Checkbox(T(TKEY("use_fps_limit"), "Use FPS Limit"), &settings.reflexUseFPSLimit);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("use_fps_limit_tooltip"), "Caps the frame rate at any value instead of a fraction of the refresh rate.\nReflex holds the cap where it is available."));
+		if (settings.reflexUseFPSLimit) {
+			ImGui::SliderFloat(T(TKEY("fps_limit"), "FPS Limit"), &settings.reflexFPSLimit, kMinFpsLimit, kMaxFpsLimit, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted(T(TKEY("fps_limit_tooltip_1"), "Set your frame cap target."));
+				ImGui::TextUnformatted(T(TKEY("fps_limit_tooltip_2"), "Start about 2-3 FPS below refresh rate (e.g. 117 for 120 Hz)."));
+			}
+		}
 	}
 
 	ImGui::SeparatorText(T(TKEY("upscaling_header"), "Upscaling"));
@@ -261,6 +281,15 @@ void Upscaling::DrawSettings()
 				ImGui::SliderFloat(T(TKEY("sharpness"), "Sharpness"), &settings.sharpnessFSR, 0.0f, 1.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
 
 			if (cur == UpscaleMethod::kDLSS) {
+				Util::Checkbox(T(TKEY("enable_sharpening"), "Enable Sharpening"), settings.sharpnessEnabledDLSS);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("%s", T(TKEY("enable_sharpening_tooltip"),
+										  "Applies RCAS sharpening to the DLSS output.\n"
+										  "Off by default; DLSS already resolves a sharp image."));
+				}
+				if (settings.sharpnessEnabledDLSS.Get())
+					ImGui::SliderFloat(T(TKEY("sharpness"), "Sharpness"), &settings.sharpnessDLSS, 0.0f, 1.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+
 				const std::vector<const char*> modelPresets = {
 					T(TKEY("dlss_model_preset_default"), "Default"),
 					T(TKEY("dlss_model_preset_j"), "Preset J"),
@@ -327,6 +356,14 @@ void Upscaling::DrawSettings()
 			ImGui::TextWrapped("%s", T(TKEY("fg_fsr_queues_note"),
 				"FSR frame generation is not available: this graphics driver offers too few graphics queues for it. Upscaling is not affected."));
 
+		if (settings.frameGeneration) {
+			ImGui::Checkbox(T(TKEY("frame_generation_in_menus"), "Frame Generation in Menus"), &settings.frameGenerationAllowInMenus);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted(T(TKEY("frame_generation_in_menus_tooltip_1"), "Keeps frame generation active while game menus are open."));
+				ImGui::TextUnformatted(T(TKEY("frame_generation_in_menus_tooltip_2"), "May feel smoother, but increases menu input latency."));
+			}
+		}
+
 		if (settings.frameGeneration && GetFrameGenMethod() == FrameGenMethod::kDLSSG && dlssgAvailable) {
 			const uint32_t maxFrames = streamline->GetDLSSGMaxFramesToGenerate();
 			const uint     maxMultiplier = std::clamp<uint>(maxFrames > 0u ? maxFrames + 1u : 2u, 2u, 6u);
@@ -369,6 +406,31 @@ void Upscaling::DrawSettings()
 				settings.reflexBoost = (idx == 2);
 			}
 		}
+	}
+}
+
+void Upscaling::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+
+	const char* logLevels[] = {
+		T(TKEY("streamline_logging_off"), "Off"),
+		T(TKEY("streamline_logging_default"), "Default"),
+		T(TKEY("streamline_logging_verbose"), "Verbose")
+	};
+	int logLevel = static_cast<int>(settings.streamlineLogLevel);
+	if (ImGui::Combo(T(TKEY("streamline_logging"), "Streamline Logging"), &logLevel, logLevels, IM_ARRAYSIZE(logLevels)))
+		settings.streamlineLogLevel = static_cast<uint>(logLevel);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("streamline_logging_tooltip"), "Streamline logging controls the verbosity of NVIDIA Streamline backend logs. Useful for debugging issues with DLSS/DLSS-G."));
+	ImGui::TextUnformatted(T(TKEY("streamline_logging_restart_note"), "Changing this requires a restart to take effect."));
+
+	if (const auto& directory = Streamline::GetSingleton()->PluginDirectory(); !directory.empty()) {
+		static const auto s_versions = Util::EnumerateDllVersions(directory);
+		ImGui::Separator();
+		Util::DrawDllVersionTable(T(TKEY("upscaling_dlls_title"), "Upscaling DLLs (click to open folder)"), directory.c_str(), s_versions, "upscaling_dll_versions");
 	}
 }
 
@@ -420,6 +482,9 @@ void Upscaling::LoadSettings(json& o_json)
 		settings.presetDLSS = 0;
 	}
 	settings.sharpnessFSR = std::isfinite(settings.sharpnessFSR) ? std::clamp(settings.sharpnessFSR, 0.0f, 1.0f) : 0.0f;
+	settings.sharpnessDLSS = std::isfinite(settings.sharpnessDLSS) ? std::clamp(settings.sharpnessDLSS, 0.0f, 1.0f) : 0.0f;
+	settings.reflexFPSLimit = std::isfinite(settings.reflexFPSLimit) ? std::clamp(settings.reflexFPSLimit, kMinFpsLimit, kMaxFpsLimit) : 60.0f;
+	settings.streamlineLogLevel = std::min(settings.streamlineLogLevel, 2u);
 	auto iniSettingCollection = CS_ENGINE_READ(Ini, Other, globals::game::iniPrefSettingCollection);
 	if (iniSettingCollection) {
 		auto setting = iniSettingCollection->GetSetting("bUseTAA:Display");

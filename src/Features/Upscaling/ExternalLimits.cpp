@@ -19,6 +19,8 @@ namespace ExternalLimits
 
 		// CS holds the engine lock's interval at the present (WaitAtPresent): bLockFramerate was on and Reflex cannot pace.
 		std::atomic<bool> g_csHoldsLock{ false };
+		// CS's own cap, held at the present as well (HoldAtPresent).
+		std::atomic<double> g_heldFps{ 0.0 };
 
 		/** @brief [Render] FramerateLimit in a_file, or a_fallback when the file or the key is missing or not a number. */
 		double DisplayTweaksLimitIn(const std::filesystem::path& a_file, double a_fallback)
@@ -100,18 +102,27 @@ namespace ExternalLimits
 		return s_limits.rendered;
 	}
 
+	void HoldAtPresent(double a_fps)
+	{
+		g_heldFps.store(a_fps, std::memory_order_release);
+	}
+
 	std::chrono::steady_clock::duration WaitAtPresent()
 	{
 		using clock = std::chrono::steady_clock;
 		static clock::time_point s_next{};
-		if (!g_csHoldsLock.load(std::memory_order_acquire)) {
+		const double fps = Tighter(g_csHoldsLock.load(std::memory_order_acquire) ? kEngineLockFps : 0.0, g_heldFps.load(std::memory_order_acquire));
+		if (fps <= 0.0) {
 			s_next = {};
 			return {};
 		}
-		constexpr auto kPeriod = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::milli>(kEngineLockMs));
+		const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / fps));
 		const auto start = clock::now();
+		// A raised cap shortens the interval already running.
+		if (s_next - start > period)
+			s_next = start + period;
 		if (s_next == clock::time_point{} || start >= s_next) {
-			s_next = start + kPeriod;
+			s_next = start + period;
 			return {};
 		}
 		ZoneScopedN("CS.Present.EngineLock");
@@ -130,7 +141,7 @@ namespace ExternalLimits
 		while (clock::now() < s_next)
 			YieldProcessor();
 		// The next interval starts at this one's deadline, so a late wake-up does not lengthen the average period.
-		s_next += kPeriod;
+		s_next += period;
 		return clock::now() - start;
 	}
 
