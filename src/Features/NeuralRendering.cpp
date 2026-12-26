@@ -469,6 +469,11 @@ bool NeuralRendering::IsFeatureAvailable() const
 	return backend->IsFeatureAvailable();
 }
 
+bool NeuralRendering::ShowsRawModelOutput() const
+{
+	return settings.rawModelOutput && IsPlacement(Placement::kFinishedImage);
+}
+
 NeuralRendering::DebugReadback NeuralRendering::GetDebugReadback() const
 {
 	const auto readback = backend->GetDebugReadback();
@@ -1586,7 +1591,7 @@ void NeuralRendering::UpdateIdle()
 	const bool wasIdle = idle;
 	idle = false;
 	// Diagnostic views and comparisons show the model's work, however little there is.
-	const bool showingModel = settings.debugCategoryView || settings.rawModelOutput || compareView.wipe ||
+	const bool showingModel = settings.debugCategoryView || ShowsRawModelOutput() || compareView.wipe ||
 	                          compareView.frameHold || debugState.guardClampView || debugState.broadBandView ||
 	                          debugState.detailBandView || debugState.measurePeak || compareStep != 0;
 	if (!settings.enabled || !IsDLSSActive() || !IsAvailable() || showingModel) {
@@ -2016,7 +2021,7 @@ NeuralRendering::Options NeuralRendering::MakeOptions() const
 	options.skinStructureStrength = settings.skinStructureStrength;
 	options.automaticMask = settings.automaticMask;
 	options.debugCategoryView = settings.debugCategoryView;
-	options.rawModelOutput = settings.rawModelOutput;
+	options.rawModelOutput = ShowsRawModelOutput();
 	options.proxyCurve = ResolveProxyCurve();
 	// The band views are only meaningful once the two strengths actually separate the bands,
 	// and they are mutually exclusive; Broad wins if both are ticked.
