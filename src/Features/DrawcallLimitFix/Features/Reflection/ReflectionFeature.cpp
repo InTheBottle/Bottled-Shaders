@@ -34,6 +34,7 @@ namespace DCLF::Features::Reflection
 		{
 			return { .phase = kSetReflection,
 				.membership = Api::ViewMembership::LodTechniques,
+				.keys = { .pixelDefine = "CUBEMAP_REFLECTIONS" },
 				.shape = { .faces = kFaces,
 					.trees = true,
 					.viewBits = kViewReflection,

@@ -40,7 +40,6 @@ These parts of a running feature have no port yet.
 | Interior Sun | Its own depth slices for interior volumetric light |
 | Soft Body | Curved triangles, which need a tessellation stage the renderer's RHI doesn't have; vertex buffers a plugin keeps on the GPU (it gets "not ready" and has to send them from the CPU); refraction draws and the ray scene use the undeformed shape |
 | Fur Shells | Fur on models in menus, such as the inventory |
-| Lighting shader | The cheaper lite and reflections variants |
 
 Screen Space GI stands down while Radiance Cascades is installed. Procedural Aurora steps aside while Procedural Night Sky draws its own aurora.
 
