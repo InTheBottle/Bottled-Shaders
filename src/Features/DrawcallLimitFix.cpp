@@ -47,9 +47,12 @@
 #include "Features/DrawcallLimitFix/Features/MenuViews/MenuScenes.h"
 #include "Features/DrawcallLimitFix/Features/MenuViews/MenuViews.h"
 #include "Features/DrawcallLimitFix/Features/RayScene/RayScene.h"
+#include "Features/DrawcallLimitFix/Features/Shadows/Native/LightSet.h"
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/NativeCasters.h"
 #include "Features/DrawcallLimitFix/Features/Water/Port/WaterPort.h"
 #include "Features/DrawcallLimitFix/Integrations/IntegrationList.h"
+#include "Features/DrawcallLimitFix/Integrations/InteriorSun/WindowEntries.h"
+#include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LocalShadowViews.h"
 #include "Features/DrawcallLimitFix/Integrations/SnowDeformation/SnowDeformation.h"
 #include "Features/DrawcallLimitFix/Schedule/Schedule.h"
 #include "Features/Skylighting.h"
@@ -972,6 +975,46 @@ void DrawcallLimitFix::SetGeometryMesh(const RE::BSGeometry& a_geometry, const G
 bool DrawcallLimitFix::SnowDeformationMaps(std::array<std::uint32_t, 3>& a_out)
 {
 	return DCLF::Integrations::SnowDeformation::MapIndices(a_out);
+}
+
+void DrawcallLimitFix::DrawnSpotShadowMaps(std::vector<SpotShadowMap>& a_out)
+{
+	namespace Shadows = DCLF::Features::Shadows::Native;
+	a_out.clear();
+	const auto* set = Shadows::RenderSet();
+	if (!set)
+		return;
+	static std::vector<DCLF::Integrations::LightLimitFix::LocalShadowView> views;
+	DCLF::Integrations::LightLimitFix::DrawnLocalShadowViews(views);
+	for (const auto& view : views) {
+		const auto* found = view.target == static_cast<std::uint32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS) ? set->Find(view.light) : nullptr;
+		if (found && found->kind == Shadows::LightKind::Frustum && !found->descriptors.empty())
+			a_out.push_back({ view.light, view.slice, found->biasScale, found->descriptors[0].lightTransform });
+	}
+}
+
+DrawcallLimitFix::SunWindowMaps DrawcallLimitFix::DrawnSunWindowMaps()
+{
+	namespace Entries = DCLF::Integrations::InteriorSun::WindowEntries;
+	static_assert(SunWindowMaps::kCascades == Entries::kCascades);
+	SunWindowMaps maps;
+	const auto* set = DCLF::Features::Shadows::Native::RenderSet();
+	if (!set || !set->sun.light || !Entries::DrewThisFrame())
+		return maps;
+	const auto count = std::min({ static_cast<std::size_t>(set->sun.maps), set->sun.descriptors.size(), maps.transforms.size() });
+	for (std::size_t i = 0; i < count; ++i) {
+		maps.transforms[i] = set->sun.descriptors[i].lightTransform;
+		maps.cascades |= 1u << i;
+	}
+	return maps;
+}
+
+std::span<const std::string_view> DrawcallLimitFix::SunWindowMapIds()
+{
+	namespace Entries = DCLF::Integrations::InteriorSun::WindowEntries;
+	if (!Entries::Declared())
+		return {};
+	return Entries::kEntryIds;
 }
 
 namespace

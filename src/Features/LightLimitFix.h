@@ -153,6 +153,8 @@ struct LightLimitFix : OverlayFeature
 		float contactRestScale = 1.0f;  // from the captured fade to its average
 		RE::NiPoint3 contactRest{};     // the rest position of a light that jitters (contactPinned)
 		bool contactPinned = false;
+		// A frustum light's camera: forward and the cone's falloff, right and 1 / semi width, up and 1 / semi height. Zero for others.
+		std::array<std::array<float, 4>, 3> cone{};
 	};
 
 	/** @brief An actor the local shadow cache's caster tracking weighs lights by: the player or a high process actor with 3D. */

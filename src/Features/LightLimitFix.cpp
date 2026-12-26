@@ -674,6 +674,12 @@ void LightLimitFix::ReadLights(RE::ShadowSceneNode* a_node, std::vector<Captured
 			light.frustum = shadowLight->GetIsFrustumLight();
 			light.maskIndex = GetShadowMaskIndex(shadowLight);
 			light.shadowMapRendered = IsShadowMapRendered(a_node, shadowLight);
+			// The camera takes the light's world rotation (BSShadowFrustumLight::UpdateCamera se 0x132d1d0 / ae 0x151ac50 / 1.7.104 0x1587bc0).
+			if (light.frustum) {
+				const auto& frustum = static_cast<RE::BSShadowFrustumLight*>(shadowLight)->GetShadowFrustumLightRuntimeData();
+				const auto& r = niLight->world.rotate.entry;
+				light.cone = { { { r[0][0], r[1][0], r[2][0], frustum.falloff }, { r[0][2], r[1][2], r[2][2], 1.0f / frustum.semiWidth }, { r[0][1], r[1][1], r[2][1], 1.0f / frustum.semiHeight } } };
+			}
 		}
 	};
 	for (auto& e : a_node->GetRuntimeData().activeLights)

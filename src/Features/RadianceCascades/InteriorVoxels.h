@@ -28,7 +28,7 @@ public:
 	~InteriorVoxels();
 
 	static constexpr std::uint32_t kLatchBytes = 512;
-	static constexpr std::uint32_t kGateEntries = 1;
+	static constexpr std::uint32_t kGateEntries = 13;
 
 	void SetupResources();
 
@@ -39,18 +39,20 @@ public:
 		float fade = 0.0f;
 	};
 
-	struct Frame
+	struct Input
 	{
 		bool halfRate = true;
 		bool sunOn = false;
 		float multiBounce = 0.0f;
 	};
 
+	/** @brief Once a frame, ahead of the commits: takes the scene's voxels, places the grid round the camera and sizes its buffers. */
+	void Update(bool a_active);
 	/** @brief Its passes, ahead of the cascades; the constants sit at a_latch, its gate entries from a_gate. */
-	void AddPasses(RenderGraph::AnchorPasses::Builder& a_builder, std::uint32_t a_latch, std::uint32_t a_gate) const;
+	void AddPasses(RenderGraph::AnchorPasses::Builder& a_builder, std::shared_ptr<const org::LatchBlock> a_latchBlock, std::uint32_t a_latch, std::uint32_t a_gate) const;
 	void Register(org::RenderGraph& a_graph) const;
 	/** @brief Writes the frame's constants and opens its passes; false while there is no grid. */
-	bool Commit(org::LatchBlock& a_latchBlock, RenderGraph::RunGate& a_gateBlock, std::uint32_t a_latch, std::uint32_t a_gate, const Frame& a_frame);
+	bool Commit(org::LatchBlock& a_latchBlock, RenderGraph::RunGate& a_gateBlock, std::uint32_t a_latch, std::uint32_t a_gate, const Input& a_input);
 	void Executed();
 
 	/** @brief Whether this cell cannot have a grid. */
@@ -89,7 +91,6 @@ public:
 		uint triangles = 0;
 		uint pendingTextures = 0;
 		uint taken = 0;
-		uint hidden = 0;
 		uint outside = 0;
 		uint dropped = 0;
 		std::vector<LightStat> lights;

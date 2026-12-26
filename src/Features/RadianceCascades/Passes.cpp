@@ -540,7 +540,7 @@ bool RadianceCascades::Pass::Make(const ClientKey& a_key, FrameAnchors::ClientDe
 	Builder builder(FrameAnchors::Anchor::DeferredPasses, kClientId, kOrder, latch, gate);
 	AddNear(builder, a_key);
 	if (a_key.shape.interior)
-		voxels.AddPasses(builder, kVoxelOffset, kEntries);
+		voxels.AddPasses(builder, latch, kVoxelOffset, kEntries);
 	AddCascades(builder, count);
 	AddOutput(builder, a_key);
 	const auto key = std::make_shared<const ClientKey>(a_key);
@@ -785,7 +785,9 @@ void RadianceCascades::Prepass()
 	const auto main = globals::deferred ? static_cast<std::uint32_t>(globals::deferred->forwardRenderTargets[0]) : 0u;
 	if (!pass || !main)
 		return;
-	if (!settings.Enabled || globals::state->isMapMenuOpen) {
+	const bool runs = settings.Enabled && !globals::state->isMapMenuOpen;
+	interiorVoxels.Update(runs && InteriorLayerActive());
+	if (!runs) {
 		pass->shape.Observe(std::nullopt);
 		pass->hasHistory = false;
 		return;

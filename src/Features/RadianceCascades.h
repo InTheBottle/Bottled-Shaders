@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Features/RadianceCascades/InteriorScene.h"
 #include "Features/RadianceCascades/InteriorVoxels.h"
 
 #include <memory>
@@ -62,6 +63,9 @@ struct RadianceCascades : public Feature
 		float farSky = 0.0f;
 	};
 	ProbeSources GetProbeSources() const;
+
+	/** @brief The interior's meshes and surfaces as the game side collects them. */
+	InteriorScene& GetInteriorScene() { return interiorScene; }
 
 	/// Mirrors SharedData::RadianceCascadesSettings.
 	struct CommonBufferData
@@ -293,5 +297,6 @@ private:
 
 	std::unique_ptr<Pass> pass;
 	std::optional<bool> gameSAO;  ///< The game's own SSAO switch as first seen; restored while this does not light the scene.
+	InteriorScene interiorScene;
 	InteriorVoxels interiorVoxels;
 };

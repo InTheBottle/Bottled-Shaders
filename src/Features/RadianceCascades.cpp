@@ -335,7 +335,7 @@ void RadianceCascades::DrawVoxelStats()
 		ImGui::Text(T(TKEY("voxel_window"), "The grid follows the camera in a cell of %u x %u x %u bricks and lights %.0f units round it"), voxels.cell[0], voxels.cell[1], voxels.cell[2], voxels.reach);
 	ImGui::Text(T(TKEY("voxel_cells"), "Surface bricks: %u of %u, surface cells: %u, default colour: %u, no direct light: %u"), voxels.bricks, voxels.brickCap, voxels.surfaceCells, voxels.defaultAlbedo, voxels.unlitCells);
 	ImGui::Text(T(TKEY("voxel_meshes"), "Meshes: %u, triangles: %u, textures waiting: %u"), voxels.meshes, voxels.triangles, voxels.pendingTextures);
-	ImGui::Text(T(TKEY("voxel_lights"), "Lights: %u taken, %u hidden, %u outside the grid, %u dropped, brick light slots full: %u"), voxels.taken, voxels.hidden, voxels.outside, voxels.dropped, voxels.claimFails);
+	ImGui::Text(T(TKEY("voxel_light_counts"), "Lights: %u taken, %u outside the grid, %u dropped, brick light slots full: %u"), voxels.taken, voxels.outside, voxels.dropped, voxels.claimFails);
 	if (!ImGui::BeginTable("##voxelLights", 9, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
 		return;
 	}
@@ -375,6 +375,12 @@ void RadianceCascades::DrawVoxelStats()
 
 void RadianceCascades::PostPostLoad()
 {
+	interiorScene.RegisterHolders();
+	Snapshot::RegisterCapture([](Snapshot::Builder& a_builder) {
+		auto& self = globals::features::radianceCascades;
+		const auto& settings = self.settings;
+		self.interiorScene.Capture(a_builder, self.loaded && settings.Enabled && settings.InteriorLayer && globals::features::lightLimitFix.loaded);
+	});
 	auto& ssgi = globals::features::screenSpaceGI;
 	if (!ssgi.loaded)
 		return;
@@ -385,6 +391,7 @@ void RadianceCascades::PostPostLoad()
 
 void RadianceCascades::DataLoaded()
 {
+	interiorScene.RegisterEvents();
 	// Before the first frame reads the toggle, or the INI's value would make the SAO's textures for the main menu.
 	ApplyVanillaSSAO();
 }

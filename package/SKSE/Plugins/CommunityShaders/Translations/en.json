@@ -4839,7 +4839,7 @@
     "feature.radiance_cascades.voxel_kind_point": "point",
     "feature.radiance_cascades.voxel_kind_shadow": "shadow",
     "feature.radiance_cascades.voxel_kind_spot": "spot",
-    "feature.radiance_cascades.voxel_lights": "Lights: %u taken, %u hidden, %u outside the grid, %u dropped, brick light slots full: %u",
+    "feature.radiance_cascades.voxel_light_counts": "Lights: %u taken, %u outside the grid, %u dropped, brick light slots full: %u",
     "feature.radiance_cascades.voxel_meshes": "Meshes: %u, triangles: %u, textures waiting: %u",
     "feature.radiance_cascades.voxel_window": "The grid follows the camera in a cell of %u x %u x %u bricks and lights %.0f units round it",
     "feature.radiance_reflections.denoiser": "Denoiser",

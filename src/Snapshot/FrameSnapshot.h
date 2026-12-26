@@ -214,6 +214,7 @@ namespace Snapshot
 		SnowCover,               // Features/SnowCover.h, SnowCover::Block
 		SnowDeformation,         // Features/SnowDeformation.h, SnowDeformation::Block
 		CapsuleShadows,          // Features/CapsuleShadows.h, CapsuleShadows::Block
+		RadianceCascades,        // Features/RadianceCascades/InteriorScene.h, InteriorScene::Block
 		HeatHaze,                // Features/HeatHaze.h, HeatHaze::Block
 		Rainbows,                // Features/Rainbows.h, Rainbows::Block
 		ProceduralLightning,     // Features/ProceduralLightning.h, ProceduralLightning::Block

@@ -42,7 +42,6 @@ These parts of a running feature have no port yet.
 | Exponential Height Fog | Valley mist, weather colour on the world map, the fog history reset when the weather jumps |
 | Snow Deformation | Decals that are their own geometry (blood pools, footprint meshes) aren't subdivided with the land, so a coarse one can sink into or float over a trail |
 | Light Limit Fix | Fire Color saturation, tint and brightness on placed fires |
-| Radiance Cascades | The interior voxel layer: indoors only the screen gives light |
 | Interior Sun | Its own depth slices for interior volumetric light |
 | TruePBR | Foliage subsurface scattering latch |
 | Deferred | Debug View |

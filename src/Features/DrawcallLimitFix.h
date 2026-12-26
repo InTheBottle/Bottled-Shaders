@@ -195,6 +195,27 @@ struct DrawcallLimitFix : Feature
 	static void SetGeometryMesh(const RE::BSGeometry& a_geometry, const GeometryMesh* a_mesh);
 	/** @brief Render thread. Heap indices of Snow Deformation's trail map, far trail map and blanket. False when one is not published. */
 	static bool SnowDeformationMaps(std::array<std::uint32_t, 3>& a_out);
+	/** @brief A spot shadow light's map as this frame's shadow epoch draws it. */
+	struct SpotShadowMap
+	{
+		const RE::BSShadowLight* light = nullptr;
+		std::uint32_t slice = 0;  // of kSHADOWMAPS
+		float biasScale = 0.0f;
+		std::array<float, 16> transform{};  // world to light space, row vectors
+	};
+	/** @brief Render thread, from EarlyPrepass to the next frame's light selection. */
+	static void DrawnSpotShadowMaps(std::vector<SpotShadowMap>& a_out);
+	/** @brief Interior Sun's window maps this frame: a bit per sun cascade that has one, and its cascade's world to light space rows. */
+	struct SunWindowMaps
+	{
+		static constexpr std::uint32_t kCascades = 3;
+		std::uint32_t cascades = 0;
+		std::array<std::array<float, 16>, kCascades> transforms{};
+	};
+	/** @brief Render thread, once the shadow epoch committed. */
+	static SunWindowMaps DrawnSunWindowMaps();
+	/** @brief The window maps' published ids by cascade, empty while none is declared. */
+	static std::span<const std::string_view> SunWindowMapIds();
 	/** @brief Calls NoteMaterialWritten when the scope ends, for in-place rewrites with early returns. */
 	struct MaterialWriteScope
 	{
