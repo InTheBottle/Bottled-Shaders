@@ -2,7 +2,7 @@
 #define __BOTTLED_OBJECTS_DEPENDENCY_HLSL__
 
 // What this fork's features ask of the object a Lighting or Effect draw shades. The bits are the scene renderer's feature object bits
-// (Features/DrawcallLimitFix/Integrations, SnowCover/SnowCover.h and NightEye/NightEye.h). A build without object records has none.
+// (Features/DrawcallLimitFix/Integrations, SnowCover, NightEye, SnowDeformation and ParticleSim). A build without object records has none.
 #include "Common/SharedData.hlsli"
 
 namespace BottledObject
@@ -20,6 +20,8 @@ namespace BottledObject
 	static const uint SnowLand = 1u << 24;
 	static const uint SnowLandDecal = 1u << 25;
 	static const uint SnowBloodPool = 1u << 26;
+	static const uint PlacedFire = 1u << 27;
+	static const uint PlacedEffect = 1u << 28;
 
 	uint Bits()
 	{

@@ -25,6 +25,7 @@ namespace DCLF::Integrations::SnowCover
 		Api::ReferenceFactId animatedFact;
 		Api::ReferenceFactId harvestableFact;
 		Api::ReferenceFactId buildingFact;
+		Api::ReferenceFactId staticFact;
 
 		const Block* Current()
 		{
@@ -77,6 +78,12 @@ namespace DCLF::Integrations::SnowCover
 
 		bool IsHarvestable(const RE::TESObjectREFR& a_reference) { return Util::IsHarvestableFlora(&const_cast<RE::TESObjectREFR&>(a_reference)); }
 
+		bool IsStatic(const RE::TESObjectREFR& a_reference)
+		{
+			const auto* base = const_cast<RE::TESObjectREFR&>(a_reference).GetBaseObject();
+			return base && (base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Static));
+		}
+
 		struct Listing
 		{
 			bool white = false;
@@ -113,6 +120,8 @@ namespace DCLF::Integrations::SnowCover
 
 		bool Rooftop(const Api::LightingJoinView& a_view) { return HasReference(a_view) && a_view.Fact(buildingFact); }
 
+		bool PlacedEffect(const Api::LightingJoinView& a_view) { return HasReference(a_view) && !a_view.property.lighting && a_view.Fact(staticFact); }
+
 		bool LodTree(const Api::LightingJoinView& a_view)
 		{
 			const bool twoSided = (a_view.PropertyFlags() & static_cast<std::uint64_t>(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided)) != 0;
@@ -125,11 +134,13 @@ namespace DCLF::Integrations::SnowCover
 			animatedFact = a_context.RegisterReferenceFact({ .name = "animated object", .none = false, .sample = &IsAnimated });
 			harvestableFact = a_context.RegisterReferenceFact({ .name = "harvestable flora", .none = false, .sample = &IsHarvestable });
 			buildingFact = a_context.RegisterReferenceFact({ .name = "building", .none = false, .sample = &::SnowCover::IsBuilding });
+			staticFact = a_context.RegisterReferenceFact({ .name = "static", .none = false, .sample = &IsStatic });
 			a_context.RegisterFeatureObjectBit({ .bit = kNoSnow, .applies = &NoSnow });
 			a_context.RegisterFeatureObjectBit({ .bit = kMovable, .applies = &Movable });
 			a_context.RegisterFeatureObjectBit({ .bit = kHarvestable, .applies = &Harvestable });
 			a_context.RegisterFeatureObjectBit({ .bit = kRooftop, .applies = &Rooftop });
 			a_context.RegisterFeatureObjectBit({ .bit = kLodTree, .applies = &LodTree });
+			a_context.RegisterFeatureObjectBit({ .bit = kPlacedEffect, .applies = &PlacedEffect, .ports = true });
 
 			const auto material = [&]<std::size_t Texture>(std::string_view a_name) {
 				a_context.RegisterFrameTexture({ .name = a_name, .textureRegister = kMaterialRegisters[Texture], .view = &MaterialView<Texture>,

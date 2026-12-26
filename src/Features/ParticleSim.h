@@ -344,8 +344,8 @@ struct ParticleSim : Feature
 	virtual void Prepass() override;
 	virtual void PostPostLoad() override;
 	virtual void DataLoaded() override;
-	/** @brief True when a placed fire with this base object gets the fire colour grade in the effect shader. */
-	bool IsGradedFire(RE::FormID a_base) const;
+	/** @brief Whether a base object is a fire, whose flames take the fire grade in the effect shader. Any thread. */
+	bool IsFireBase(RE::FormID a_base) const;
 	/** @brief Writes the fire colour grade for the effect and ember shaders; neutral while the feature is off. */
 	void GetFireGrade(float& o_brightness, float& o_saturation, float4& o_tint) const;
 	/** @brief Requests a particle clear: the GPU buffer is only aged by the simulate pass, so particles from the session being left would otherwise replay after a load. */

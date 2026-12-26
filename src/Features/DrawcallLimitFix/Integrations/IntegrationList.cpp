@@ -17,6 +17,7 @@
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LightLimitFix.h"
 #include "Features/DrawcallLimitFix/Integrations/LinearLighting/LinearLighting.h"
 #include "Features/DrawcallLimitFix/Integrations/NightEye/NightEye.h"
+#include "Features/DrawcallLimitFix/Integrations/ParticleSim/ParticleSim.h"
 #include "Features/DrawcallLimitFix/Integrations/PhysicalSky/PhysicalSky.h"
 #include "Features/DrawcallLimitFix/Integrations/ScreenSpaceShadows/ScreenSpaceShadows.h"
 #include "Features/DrawcallLimitFix/Integrations/Skylighting/Skylighting.h"
@@ -73,6 +74,7 @@ namespace DCLF::Integrations
 			SnowDeformation::Integration(),
 			FurShells::Integration(),
 			SoftBody::Integration(),
+			ParticleSim::Integration(),
 		};
 		return kIntegrations;
 	}

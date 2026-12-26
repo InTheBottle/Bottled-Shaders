@@ -969,14 +969,9 @@ void ParticleSim::PostPostLoad()
 	logger::info("[ParticleSim] Installed hooks");
 }
 
-bool ParticleSim::IsGradedFire(RE::FormID a_base) const
+bool ParticleSim::IsFireBase(RE::FormID a_base) const
 {
-	if (!loaded || !settings.Enabled || !fireBasesReady.load(std::memory_order_acquire))
-		return false;
-	const auto& tint = settings.FireTint;
-	if (settings.FireBrightness == 1.0f && settings.FireSaturation == 1.0f && tint.x == 1.0f && tint.y == 1.0f && tint.z == 1.0f)
-		return false;
-	return fireBaseIds.contains(a_base);
+	return loaded && fireBasesReady.load(std::memory_order_acquire) && fireBaseIds.contains(a_base);
 }
 
 void ParticleSim::GetFireGrade(float& o_brightness, float& o_saturation, float4& o_tint) const

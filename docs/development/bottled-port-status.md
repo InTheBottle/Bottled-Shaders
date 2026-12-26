@@ -38,11 +38,9 @@ These parts of a running feature have no port yet.
 | Upscaling | DLSS sharpening, motion vector dilation and reactive masks; the runtime FSR 4 choice; the Reflex FPS cap at any value; frame generation options for menus, low refresh rates and VRR; the Debug section |
 | Exponential Height Fog | Valley mist, weather colour on the world map, the fog history reset when the weather jumps |
 | Snow Deformation | Decals that are their own geometry (blood pools, footprint meshes) aren't subdivided with the land, so a coarse one can sink into or float over a trail |
-| Light Limit Fix | Fire Color saturation, tint and brightness on placed fires |
 | Interior Sun | Its own depth slices for interior volumetric light |
 | Soft Body | Curved triangles, which need a tessellation stage the renderer's RHI doesn't have; vertex buffers a plugin keeps on the GPU (it gets "not ready" and has to send them from the CPU); refraction draws and the ray scene use the undeformed shape |
 | Fur Shells | Fur on models in menus, such as the inventory |
-| TruePBR | Foliage subsurface scattering latch |
 | Deferred | Debug View |
 | Lighting shader | The cheaper lite and reflections variants |
 

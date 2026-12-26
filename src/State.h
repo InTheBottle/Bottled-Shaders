@@ -485,12 +485,8 @@ public:
 
 		IsStarField = 1 << 19,
 		IsGalaxyLayer = 1 << 20,
-		PlacedEffect = 1 << 26,
-		PlacedFire = 1 << 27,  ///< Shares bit 27 with NeuralObjectGroupHigh (Effect draws only)
 		// Two-bit Neural Rendering object group (bit 28 low, bit 27 high), set by
-		// NeuralRendering::SetupGeometryCategory. Bit 27 is shared with PlacedFire: the group
-		// is set and read only for Lighting draws, PlacedFire only for Effect draws, and
-		// each hook clears the bit before setting it.
+		// NeuralRendering::SetupGeometryCategory.
 		NeuralObjectGroupLow = 1u << 28,
 		NeuralObjectGroupHigh = 1u << 27,
 		// Hair or facial-hair head part, set by NeuralRendering::SetupGeometryCategory.

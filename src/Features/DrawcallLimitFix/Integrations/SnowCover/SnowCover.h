@@ -25,6 +25,7 @@ namespace DCLF::Integrations::SnowCover
 	inline constexpr std::uint32_t kHarvestable = 1u << 12;  // harvestable flora, which takes the seasonal tint only with its setting
 	inline constexpr std::uint32_t kRooftop = 1u << 13;      // buildings
 	inline constexpr std::uint32_t kLodTree = 1u << 14;      // trees in object LOD
+	inline constexpr std::uint32_t kPlacedEffect = 1u << 28;  // effects a static places, which the ice covers
 
 	Api::Feature Integration();
 }

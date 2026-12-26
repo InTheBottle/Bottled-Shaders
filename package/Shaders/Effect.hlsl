@@ -103,6 +103,7 @@ static const uint DCLFObjectIndex = EffectDraw.ObjectRows.z;
 #endif
 #include "Common/DCLFObjects.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/BottledObjects.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/MotionBlur.hlsli"
@@ -1705,7 +1706,7 @@ PS_OUTPUT main(PS_INPUT input)
 		baseColor.xyz = lerp(baseColor.xyz, matchedFire, fireColorPreservation);
 	}
 #		if defined(ADDBLEND)
-	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::PlacedFire)
+	[branch] if (BottledObject::Has(BottledObject::PlacedFire))
 	{
 		const float fireLuminance = Color::RGBToLuminance(baseColor.xyz);
 		baseColor.xyz = max(lerp(fireLuminance.xxx, baseColor.xyz, SharedData::fireColorSettings.Saturation), 0.0) * SharedData::fireColorSettings.Tint.xyz * SharedData::fireColorSettings.Brightness;
@@ -1980,7 +1981,7 @@ PS_OUTPUT main(PS_INPUT input)
 	finalColor *= composeMedium ? 1.0 : fogMul;
 #	endif
 #		if defined(SNOW_COVER) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::PlacedEffect)
+	[branch] if (BottledObject::Has(BottledObject::PlacedEffect))
 	{
 		finalColor *= 1.0 - IceCover::GetCover(input.WorldPosition.xyz);
 	}
