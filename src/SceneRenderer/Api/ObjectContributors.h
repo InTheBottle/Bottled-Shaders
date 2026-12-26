@@ -483,8 +483,8 @@ namespace SceneRenderer::Api
 	struct PropertyBits
 	{
 		std::string_view name;
-		std::uint16_t bits = 0;
-		std::uint16_t (*capture)(const RE::BSShaderProperty& a_property) = nullptr;
+		std::uint32_t bits = 0;
+		std::uint32_t (*capture)(const RE::BSShaderProperty& a_property) = nullptr;
 		bool ports = false;  // also for the properties a material port draws, such as the Effect shader's
 	};
 

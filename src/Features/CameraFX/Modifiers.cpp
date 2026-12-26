@@ -2,6 +2,7 @@
 
 #include "Features/ImageSpaceModifiers.h"
 #include "I18n/I18n.h"
+#include "Snapshot/EngineReads.h"
 #include "Utils/MathUtils.h"
 
 #include <algorithm>
@@ -83,7 +84,7 @@ namespace CameraFXModifiers
 
 	void ResolveForms()
 	{
-		auto* dataHandler = RE::TESDataHandler::GetSingleton();
+		auto* dataHandler = CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton());
 		if (!dataHandler)
 			return;
 

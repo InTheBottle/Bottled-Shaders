@@ -1,3 +1,13 @@
+#if defined(BAKE_DIRT)
+#	define CAMERA_FX_RESOURCES(X)                \
+		X(UAV, RWTexture2D<float>, DirtOutput, 0) \
+		X(CBUFFER, CameraFXFrame, Frame, 0)
+#else
+#	define CAMERA_FX_RESOURCES(X)                  \
+		X(UAV, RWTexture2D<float4>, FrostOutput, 0) \
+		X(CBUFFER, CameraFXFrame, Frame, 0)
+#endif
+
 #include "CameraFX/Common.hlsli"
 
 float2 Wrap(float2 cell, float2 period)
@@ -36,8 +46,6 @@ float PeriodicFbm(float2 p, float2 period, uint octaves)
 }
 
 #if defined(BAKE_DIRT)
-
-RWTexture2D<unorm float> DirtOutput : register(u0);
 
 float Discs(float2 uv, float period, float density, float2 radii, float softness, float ring, float salt)
 {
@@ -117,13 +125,11 @@ float Fibres(float2 uv, float period, float salt)
 
 #elif defined(BAKE_FROST)
 
-RWTexture2D<unorm float4> FrostOutput : register(u0);
-
 // The screen's aspect at bake time, from the frame constants; the CPU re-bakes the mask when it changes. A fixed 16:9
 // stretched the ferns and bubbles on ultrawide screens and squashed them on 4:3 and 16:10.
 float FrostAspect()
 {
-	return CameraFX::Resolution.x * CameraFX::Resolution.w;
+	return ORG_CB(Frame).Resolution.x * ORG_CB(Frame).Resolution.w;
 }
 
 float BakedArrival(float2 uv)

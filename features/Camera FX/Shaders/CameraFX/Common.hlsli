@@ -1,11 +1,54 @@
 #ifndef __CAMERA_FX_COMMON_HLSLI__
 #define __CAMERA_FX_COMMON_HLSLI__
 
+// A shader defines CAMERA_FX_RESOURCES before it includes this, with X(CBUFFER, CameraFXFrame, Frame, 0) in it.
+#include "Common/OrgResources.hlsli"
+
+static const uint CameraFXMaxSplats = 24;
+
+struct CameraFXFrame
+{
+	float4 Resolution;
+	float4 Grade;
+	float4 TintColor;
+	float4 FadeColor;
+	float4 Blur;
+	float4 Radial;
+	float4 Radial2;
+	float4 DepthOfField;
+	float4 DepthParams;
+	float4 CameraData;
+	float4 Themes;
+	float4 ThemeParams;
+	float4 Lens;
+	float4 SunScreen;
+	float4 SunColor;
+	float4 MoonScreen[2];
+	float4 Output;
+	float4 Weather;
+	float4 Weather2;
+	float4 Weather3;
+	float4 Wind;
+	float4 Combat;
+	float4 Combat2;
+	float4 Combat3;
+	float4 Combat4;
+	float4 LensLook;
+	float4 HitBlur;
+	float4 Blurs;
+	float4 Transform;
+	float4 Splats[CameraFXMaxSplats * 2];
+};
+
+ORG_PUSH_BLOCK(CAMERA_FX_RESOURCES(ORG_HANDLE))
+
 #include "Common/TransferFunctions.hlsli"
+
+CAMERA_FX_RESOURCES(ORG_RESOURCE)
 
 namespace CameraFX
 {
-	static const uint MaxSplats = 24;
+	static const uint MaxSplats = CameraFXMaxSplats;
 
 	static const float3x3 BT709ToBT2020 = {
 		0.627403914928436279296875f, 0.3292830288410186767578125f, 0.0433130674064159393310546875f,
@@ -17,40 +60,6 @@ namespace CameraFX
 		1.66049098968505859375f, -0.58764111995697021484375f, -0.072849862277507781982421875f,
 		-0.12455047667026519775390625f, 1.13289988040924072265625f, -0.0083494223654270172119140625f,
 		-0.01815076358616352081298828125f, -0.100578896701335906982421875f, 1.11872971057891845703125f
-	};
-
-	cbuffer CameraFXFrame : register(b0)
-	{
-		float4 Resolution;
-		float4 Grade;
-		float4 TintColor;
-		float4 FadeColor;
-		float4 Blur;
-		float4 Radial;
-		float4 Radial2;
-		float4 DepthOfField;
-		float4 DepthParams;
-		float4 CameraData;
-		float4 Themes;
-		float4 ThemeParams;
-		float4 Lens;
-		float4 SunScreen;
-		float4 SunColor;
-		float4 MoonScreen[2];
-		float4 Output;
-		float4 Weather;
-		float4 Weather2;
-		float4 Weather3;
-		float4 Wind;
-		float4 Combat;
-		float4 Combat2;
-		float4 Combat3;
-		float4 Combat4;
-		float4 LensLook;
-		float4 HitBlur;
-		float4 Blurs;
-		float4 Transform;
-		float4 Splats[MaxSplats * 2];
 	};
 
 	struct Interpolants
@@ -66,18 +75,18 @@ namespace CameraFX
 
 	float3 ToWorking(float3 color)
 	{
-		if (Output.z > 1.5)
+		if (ORG_CB(Frame).Output.z > 1.5)
 			color = mul(BT2020ToBT709, color);
-		if (Output.z > 0.5)
+		if (ORG_CB(Frame).Output.z > 0.5)
 			color = TransferFunctions::LinearToSignedGamma22(color);
 		return color;
 	}
 
 	float3 FromWorking(float3 color)
 	{
-		if (Output.z > 0.5)
+		if (ORG_CB(Frame).Output.z > 0.5)
 			color = TransferFunctions::SignedGamma22ToLinear(color);
-		if (Output.z > 1.5)
+		if (ORG_CB(Frame).Output.z > 1.5)
 			color = mul(BT709ToBT2020, color);
 		return color;
 	}
@@ -135,8 +144,8 @@ namespace CameraFX
 
 	float EdgeDistance(float2 uv)
 	{
-		float2 centered = (uv - 0.5) * float2(Resolution.x * Resolution.w, 1.0);
-		return length(centered) / length(float2(0.5 * Resolution.x * Resolution.w, 0.5));
+		float2 centered = (uv - 0.5) * float2(ORG_CB(Frame).Resolution.x * ORG_CB(Frame).Resolution.w, 1.0);
+		return length(centered) / length(float2(0.5 * ORG_CB(Frame).Resolution.x * ORG_CB(Frame).Resolution.w, 0.5));
 	}
 
 	float SuperellipseRadius(float2 uv, float n)

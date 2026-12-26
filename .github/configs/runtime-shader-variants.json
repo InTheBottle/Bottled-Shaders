@@ -1166,18 +1166,9 @@
         ],
         "NightEye/NightEye.hlsl": [
             {
-                "profile": "vs_5_0",
-                "entry": "mainVS",
-                "defines": [
-                    "VSHADER"
-                ]
-            },
-            {
                 "profile": "ps_5_0",
                 "entry": "mainPS",
-                "defines": [
-                    "PSHADER"
-                ]
+                "defines": []
             }
         ],
         "ExponentialHeightFog/VolumetricFogMaterialCS.hlsl": [

@@ -1,12 +1,13 @@
-#include "CameraFX/Common.hlsli"
+#define CAMERA_FX_RESOURCES(X)                    \
+	X(SRV, Texture2D<float4>, SceneTexture, 0)    \
+	X(SRV, Texture2D<float>, LightVisibility, 2)  \
+	X(SRV, Texture2D<float>, LensDirtTexture, 3)  \
+	X(SRV, Texture2D<float4>, FrostTexture, 4)    \
+	X(SAMPLER, SamplerState, LinearSampler, 0)    \
+	X(SAMPLER, SamplerState, WrapSampler, 1)      \
+	X(CBUFFER, CameraFXFrame, Frame, 0)
 
-Texture2D<float4> SceneTexture : register(t0);
-Texture2D<float> DepthTexture : register(t1);
-Texture2D<float> LightVisibility : register(t2);
-Texture2D<float> LensDirtTexture : register(t3);
-Texture2D<float4> FrostTexture : register(t4);
-SamplerState LinearSampler : register(s0);
-SamplerState WrapSampler : register(s1);
+#include "CameraFX/Common.hlsli"
 
 static const float2 LensLight = float2(-0.53, -0.848);
 static const float3 IceTint = float3(0.88, 0.94, 1.0);
@@ -42,12 +43,12 @@ struct Water
 
 float Aspect()
 {
-	return CameraFX::Resolution.x * CameraFX::Resolution.w;
+	return ORG_CB(Frame).Resolution.x * ORG_CB(Frame).Resolution.w;
 }
 
 float Time()
 {
-	return CameraFX::ThemeParams.w;
+	return ORG_CB(Frame).ThemeParams.w;
 }
 
 float2 ToUV(float2 offset)
@@ -57,12 +58,12 @@ float2 ToUV(float2 offset)
 
 float3 Scene(float2 uv, float mip)
 {
-	return CameraFX::ToWorking(SceneTexture.SampleLevel(LinearSampler, saturate(uv), clamp(mip, 0.0, CameraFX::Blur.w)).rgb);
+	return CameraFX::ToWorking(SceneTexture.SampleLevel(LinearSampler, saturate(uv), clamp(mip, 0.0, ORG_CB(Frame).Blur.w)).rgb);
 }
 
 float MipForRadius(float referencePixels)
 {
-	return log2(1.0 + max(referencePixels, 0.0) * CameraFX::Resolution.y / ReferenceHeight * 0.7);
+	return log2(1.0 + max(referencePixels, 0.0) * ORG_CB(Frame).Resolution.y / ReferenceHeight * 0.7);
 }
 
 float LightLevel(float3 color)
@@ -81,8 +82,8 @@ float Dirt(float2 q, float scale, float2 shift)
 {
 	float dirt;
 	// LensLook.z is the baked texture's size: one texel per screen pixel is mip 0, and each halving steps a level.
-	[branch] if (CameraFX::LensLook.z > 0.5)
-		dirt = LensDirtTexture.SampleLevel(WrapSampler, q * scale * 0.85 + shift, max(0.0, log2(CameraFX::LensLook.z * scale * 0.85 * CameraFX::Resolution.w)));
+	[branch] if (ORG_CB(Frame).LensLook.z > 0.5)
+		dirt = LensDirtTexture.SampleLevel(WrapSampler, q * scale * 0.85 + shift, max(0.0, log2(ORG_CB(Frame).LensLook.z * scale * 0.85 * ORG_CB(Frame).Resolution.w)));
 	else
 		dirt = smoothstep(0.55, 0.9, CameraFX::Fbm(q * scale * 9.0 + shift * 17.0, 3)) * 0.6;
 	return dirt;
@@ -189,15 +190,15 @@ float2 ApplyWater(inout Composite c, float2 uv, float2 q, out Water water)
 {
 	water = (Water)0;
 	float time = Time();
-	float rain = saturate(CameraFX::Weather.x);
-	float sheet = saturate(CameraFX::Weather.z);
-	float extra = saturate(CameraFX::Weather3.x);
-	float thaw = saturate(CameraFX::LensLook.x);
+	float rain = saturate(ORG_CB(Frame).Weather.x);
+	float sheet = saturate(ORG_CB(Frame).Weather.z);
+	float extra = saturate(ORG_CB(Frame).Weather3.x);
+	float thaw = saturate(ORG_CB(Frame).LensLook.x);
 
 	float drops = max(max(rain, extra), thaw * 0.5);
 	[branch] if (drops > 0.001)
 	{
-		float density = drops * lerp(0.75, 1.25, saturate(CameraFX::Weather.y * 0.5 + 0.5));
+		float density = drops * lerp(0.75, 1.25, saturate(ORG_CB(Frame).Weather.y * 0.5 + 0.5));
 		AddDrop(water, q, 0.09, 1.0, saturate(density * 0.27), 0.25, 9.0);
 		AddDrop(water, q + 0.37, 0.052, 2.0, saturate(density * 0.37), 0.15, 7.0);
 		AddDrop(water, q + 0.71, 0.028, 3.0, saturate(density * 0.46), 0.0, 5.0);
@@ -246,7 +247,7 @@ void ApplyDust(inout Composite c, float2 q, float edgeR, float dust)
 	float time = Time();
 	float3 dustColor = float3(0.62, 0.53, 0.42);
 	float lum = LightLevel(c.color);
-	float gust = smoothstep(0.42, 0.85, CameraFX::Fbm(float2(q.x * 1.4 - time * 0.9 - CameraFX::Wind.y * 0.3, q.y * 12.0 + sin(time * 0.3)), 4));
+	float gust = smoothstep(0.42, 0.85, CameraFX::Fbm(float2(q.x * 1.4 - time * 0.9 - ORG_CB(Frame).Wind.y * 0.3, q.y * 12.0 + sin(time * 0.3)), 4));
 	float clearCentre = 0.25 + 0.75 * smoothstep(0.2, 0.62, edgeR + (CameraFX::Fbm(q * 1.5 + time * 0.05, 3) - 0.5) * 0.15);
 	Blend(c, dustColor * (0.5 + 0.5 * lum), dust * (0.1 + 0.2 * gust) * clearCentre);
 	float grit = saturate(Dirt(q, 2.3, float2(0.47, 0.83)) * 1.5);
@@ -271,8 +272,8 @@ void ApplyAsh(inout Composite c, float2 uv, float2 q, float edgeR, float ash)
 	float film = smoothstep(0.45, 0.85, CameraFX::Fbm(q * 9.0 - float2(0.0, slide * 9.0), 3));
 	Blend(c, ashColor * (0.55 + 0.45 * lum), saturate(edge * (flakes * 0.85 + film * 0.5)) * amount * 0.5);
 
-	float2 nearDrift = float2(sin(time * 0.31) * 0.05 + sin(time * 0.07 + 1.3) * 0.08 - CameraFX::Wind.y * 0.2, -time * (0.035 + 0.11 * storm));
-	float2 farDrift = float2(sin(time * 0.23 + 2.1) * 0.03 - CameraFX::Wind.y * 0.1, -time * (0.018 + 0.06 * storm));
+	float2 nearDrift = float2(sin(time * 0.31) * 0.05 + sin(time * 0.07 + 1.3) * 0.08 - ORG_CB(Frame).Wind.y * 0.2, -time * (0.035 + 0.11 * storm));
+	float2 farDrift = float2(sin(time * 0.23 + 2.1) * 0.03 - ORG_CB(Frame).Wind.y * 0.1, -time * (0.018 + 0.06 * storm));
 	float nearFlakes = Dirt(q, 2.0, nearDrift * 2.0) * smoothstep(0.25, 0.6, CameraFX::ValueNoise(q * 90.0 + nearDrift * 40.0));
 	float farFlakes = Dirt(q, 4.2, farDrift * 4.2);
 	float airborne = saturate(pow(max(nearFlakes, 0.0), 1.4) * 1.1 + pow(max(farFlakes, 0.0), 1.4) * 0.7) * amount * (0.35 + 0.4 * storm);
@@ -288,7 +289,7 @@ float3 Embers(float2 q, float amount)
 	{
 		float scale = layer == 0 ? 7.0 : (layer == 1 ? 12.0 : 20.0);
 		float rise = 0.2 + 0.12 * layer;
-		float2 drift = float2(sin(time * 0.35 + layer * 1.7) * 0.35 + time * 0.06 - CameraFX::Wind.y * (0.4 + 0.2 * layer), -time * rise);
+		float2 drift = float2(sin(time * 0.35 + layer * 1.7) * 0.35 + time * 0.06 - ORG_CB(Frame).Wind.y * (0.4 + 0.2 * layer), -time * rise);
 		float2 g = q * scale + drift * scale * 0.5;
 		float2 cell = floor(g);
 		float pick = CameraFX::Hash12(cell + 19.0 * layer);
@@ -407,7 +408,7 @@ void ApplyFrost(inout Composite c, float2 uv, float2 q, float2 viewUV, float fro
 	float amount = saturate(frostAmount);
 	float growth = pow(amount, 1.6);
 	float n = lerp(8.0, 2.6, smoothstep(0.25, 0.9, amount));
-	bool baked = CameraFX::LensLook.y > 0.5;
+	bool baked = ORG_CB(Frame).LensLook.y > 0.5;
 	float4 tex = baked ? FrostTexture.SampleLevel(LinearSampler, uv, 0) : float4(0.0, saturate(CameraFX::FrameArrival(uv, 4.5) + (CameraFX::Fbm(q * 2.6, 4) - 0.5) * 0.24), 0.5, 0.0);
 	float arrival = lerp(tex.g, CameraFX::FrameArrival(uv, n), 0.5);
 	float lead = growth - arrival;
@@ -635,7 +636,7 @@ float BloodHeight(float2 p, float2 s, float seed, float progress, float dripSpee
 void ApplyLiquid(inout Composite c, float2 uv, float2 viewUV, float2 p, float2 s, float size, float angle, uint kind, float seed, float progress, float opacity, inout float below, inout float3 probe)
 {
 	float dripSpeed = kind == SplatOil ? 1.3 : 2.2;
-	float smudge = CameraFX::Blurs.x;
+	float smudge = ORG_CB(Frame).Blurs.x;
 	float reach = length(p * float2(0.8, 1.0));
 	[branch] if (smudge > 0.001 && reach < 1.0 && c.alpha < 0.62)
 	{
@@ -666,7 +667,7 @@ void ApplyLiquid(inout Composite c, float2 uv, float2 viewUV, float2 p, float2 s
 	float slope = length(gradient);
 
 	float3 tint = kind == SplatBlood ? float3(0.5, 0.025, 0.02) : (kind == SplatDarkBlood ? float3(0.3, 0.02, 0.03) : float3(0.05, 0.045, 0.04));
-	float smear = MipForRadius(CameraFX::Blurs.x * (3.0 + 12.0 * height));
+	float smear = MipForRadius(ORG_CB(Frame).Blurs.x * (3.0 + 12.0 * height));
 	float3 behind = lerp(Scene(viewUV + ToUV(-gradient * 0.0045 * size), smear), c.color, saturate(below * 1.6));
 	float3 fluid = behind * exp(log(max(tint, 0.004)) * height * 1.1) + tint * (0.04 + 0.1 * height);
 	fluid *= 1.0 - saturate(slope * 0.02 - 0.2) * 0.3;
@@ -702,7 +703,7 @@ void ApplyVenom(inout Composite c, float2 viewUV, float2 p, float2 s, float size
 	const float3 goo = float3(0.3, 0.5, 0.1);
 	float r = length(p);
 	float2 bulge = p / max(r, 1e-3) * core * (1.0 - r) * 0.012 * size;
-	float3 film = Scene(viewUV - ToUV(bulge), max(0.5, MipForRadius(CameraFX::Blurs.x * (3.0 + 6.0 * core)))) * goo * 1.3 + goo * 0.06;
+	float3 film = Scene(viewUV - ToUV(bulge), max(0.5, MipForRadius(ORG_CB(Frame).Blurs.x * (3.0 + 6.0 * core)))) * goo * 1.3 + goo * 0.06;
 
 	[unroll] for (int layer = 0; layer < 2; layer++)
 	{
@@ -851,13 +852,13 @@ void ApplyGrit(inout Composite c, float2 p, float seed, float opacity)
 void ApplySplats(inout Composite c, float2 uv, float2 q, float2 viewUV)
 {
 	float aspect = Aspect();
-	uint count = min((uint)(CameraFX::Combat2.w + 0.5), CameraFX::MaxSplats);
+	uint count = min((uint)(ORG_CB(Frame).Combat2.w + 0.5), CameraFX::MaxSplats);
 	float below = 0.0;
 	float3 probe = float3(0.0, 0.0, -1.0);
 	[loop] for (uint i = 0; i < count; i++)
 	{
-		float4 placement = CameraFX::Splats[i * 2];
-		float4 data = CameraFX::Splats[i * 2 + 1];
+		float4 placement = ORG_CB(Frame).Splats[i * 2];
+		float4 data = ORG_CB(Frame).Splats[i * 2 + 1];
 		float size = max(placement.z, 0.005);
 		float opacity = saturate(placement.w);
 		float2 s = (q - float2(placement.x * aspect, placement.y)) / size;
@@ -894,7 +895,7 @@ void ApplyBurn(inout Composite c, float2 q, float edgeR, float amount)
 	float burnLine = exp(-pow((front - start - 0.02) / 0.02, 2.0));
 	float heat = exp(-pow((front - start) / 0.1, 2.0));
 	// Photosensitive Safe (Combat3.w) slows the flame's flicker from about eight changes a second to two.
-	float flickerRate = CameraFX::Combat3.w > 0.5 ? 2.0 : 8.0;
+	float flickerRate = ORG_CB(Frame).Combat3.w > 0.5 ? 2.0 : 8.0;
 	float flicker = 0.7 + 0.3 * CameraFX::ValueNoise(float2(time * flickerRate, front * 30.0));
 	Blend(c, float3(0.02, 0.012, 0.008), charred * 0.35);
 	float3 flame = lerp(float3(1.0, 0.3, 0.04), float3(1.0, 0.62, 0.22), saturate(fine * 1.4 - 0.2));
@@ -1144,19 +1145,19 @@ void ApplyOverlay(inout Composite c, float2 uv, float2 q, float edgeR, bool full
 	water = (Water)0;
 	float aspect = Aspect();
 	float2 centred = float2((uv.x - 0.5) * aspect, uv.y - 0.5);
-	bool calm = CameraFX::Combat3.w > 0.5;
+	bool calm = ORG_CB(Frame).Combat3.w > 0.5;
 
-	[branch] if (CameraFX::Combat2.w > 0.5)
+	[branch] if (ORG_CB(Frame).Combat2.w > 0.5)
 	{
 		[branch] if (full)
 			ApplySplats(c, uv, q, uv);
 		else
 		{
-			uint count = min((uint)(CameraFX::Combat2.w + 0.5), CameraFX::MaxSplats);
+			uint count = min((uint)(ORG_CB(Frame).Combat2.w + 0.5), CameraFX::MaxSplats);
 			[loop] for (uint i = 0; i < count; i++)
 			{
-				float4 placement = CameraFX::Splats[i * 2];
-				float4 data = CameraFX::Splats[i * 2 + 1];
+				float4 placement = ORG_CB(Frame).Splats[i * 2];
+				float4 data = ORG_CB(Frame).Splats[i * 2 + 1];
 				float2 s = (q - float2(placement.x * aspect, placement.y)) / max(placement.z, 0.005);
 				[branch] if ((uint)(data.x + 0.5) == SplatFire && placement.w > 0.001 && dot(s, s) < 9.0)
 					ApplyFireHit(c, CameraFX::Rotate(s, -data.w), data.y, saturate(data.z), saturate(placement.w));
@@ -1164,11 +1165,11 @@ void ApplyOverlay(inout Composite c, float2 uv, float2 q, float edgeR, bool full
 		}
 	}
 
-	[branch] if (CameraFX::Combat.y > 0.001 && CameraFX::Combat4.x < 1.0)
-		ApplyDischarge(c, centred, saturate(CameraFX::Combat.y), CameraFX::Combat4.x, CameraFX::Combat4.y, calm);
+	[branch] if (ORG_CB(Frame).Combat.y > 0.001 && ORG_CB(Frame).Combat4.x < 1.0)
+		ApplyDischarge(c, centred, saturate(ORG_CB(Frame).Combat.y), ORG_CB(Frame).Combat4.x, ORG_CB(Frame).Combat4.y, calm);
 
-	[branch] if (CameraFX::Combat4.z > 0.001)
-		ApplyLastingShock(c, uv, q, centred, saturate(CameraFX::Combat4.z), calm);
+	[branch] if (ORG_CB(Frame).Combat4.z > 0.001)
+		ApplyLastingShock(c, uv, q, centred, saturate(ORG_CB(Frame).Combat4.z), calm);
 }
 #else
 void ApplyOverlay(inout Composite c, float2 uv, float2 q, float edgeR, bool full, out Water water, out float frostCover)
@@ -1180,65 +1181,65 @@ void ApplyOverlay(inout Composite c, float2 uv, float2 q, float edgeR, bool full
 
 	[branch] if (full)
 	{
-		[branch] if (CameraFX::Weather.x > 0.001 || CameraFX::Weather.z > 0.001 || CameraFX::Weather3.x > 0.001 || CameraFX::LensLook.x > 0.001)
+		[branch] if (ORG_CB(Frame).Weather.x > 0.001 || ORG_CB(Frame).Weather.z > 0.001 || ORG_CB(Frame).Weather3.x > 0.001 || ORG_CB(Frame).LensLook.x > 0.001)
 			viewUV = ApplyWater(c, uv, q, water);
 
-		[branch] if (CameraFX::Weather2.z > 0.001)
-			ApplyDust(c, q, edgeR, saturate(CameraFX::Weather2.z));
+		[branch] if (ORG_CB(Frame).Weather2.z > 0.001)
+			ApplyDust(c, q, edgeR, saturate(ORG_CB(Frame).Weather2.z));
 
-		[branch] if (CameraFX::Weather2.y > 0.001)
-			ApplyAsh(c, uv, q, edgeR, CameraFX::Weather2.y);
+		[branch] if (ORG_CB(Frame).Weather2.y > 0.001)
+			ApplyAsh(c, uv, q, edgeR, ORG_CB(Frame).Weather2.y);
 
-		[branch] if (CameraFX::Weather2.x > 0.001)
-			ApplyMist(c, q, viewUV, edgeR, saturate(CameraFX::Weather2.x));
+		[branch] if (ORG_CB(Frame).Weather2.x > 0.001)
+			ApplyMist(c, q, viewUV, edgeR, saturate(ORG_CB(Frame).Weather2.x));
 
-		[branch] if (CameraFX::Weather3.y > 0.001 && CameraFX::Weather3.z < 2.8)
-			ApplyBreath(c, uv, q, viewUV, CameraFX::Weather3.y, CameraFX::Weather3.z, CameraFX::Weather3.w, CameraFX::Combat4.w);
+		[branch] if (ORG_CB(Frame).Weather3.y > 0.001 && ORG_CB(Frame).Weather3.z < 2.8)
+			ApplyBreath(c, uv, q, viewUV, ORG_CB(Frame).Weather3.y, ORG_CB(Frame).Weather3.z, ORG_CB(Frame).Weather3.w, ORG_CB(Frame).Combat4.w);
 
-		[branch] if (CameraFX::Weather.w > 0.001)
-			ApplyEntryFog(c, q, viewUV, edgeR, saturate(CameraFX::Weather.w));
+		[branch] if (ORG_CB(Frame).Weather.w > 0.001)
+			ApplyEntryFog(c, q, viewUV, edgeR, saturate(ORG_CB(Frame).Weather.w));
 
-		[branch] if (CameraFX::Lens.x > 0.001)
+		[branch] if (ORG_CB(Frame).Lens.x > 0.001)
 		{
-			float3 ambient = clamp(Scene(uv, CameraFX::Blur.w - 1.0) * 0.6 + Scene(float2(0.5, 0.5), CameraFX::Blur.w) * 0.4, 0.02, 1.2);
-			ApplyFrost(c, uv, q, viewUV, CameraFX::Lens.x, ambient, frostCover);
+			float3 ambient = clamp(Scene(uv, ORG_CB(Frame).Blur.w - 1.0) * 0.6 + Scene(float2(0.5, 0.5), ORG_CB(Frame).Blur.w) * 0.4, 0.02, 1.2);
+			ApplyFrost(c, uv, q, viewUV, ORG_CB(Frame).Lens.x, ambient, frostCover);
 		}
 
-		[branch] if (CameraFX::Combat2.x > 0.001)
-			ApplySlash(c, q, viewUV, CameraFX::Combat2.x, CameraFX::Combat2.y, float2(CameraFX::Combat3.x * aspect, CameraFX::Combat3.y));
+		[branch] if (ORG_CB(Frame).Combat2.x > 0.001)
+			ApplySlash(c, q, viewUV, ORG_CB(Frame).Combat2.x, ORG_CB(Frame).Combat2.y, float2(ORG_CB(Frame).Combat3.x * aspect, ORG_CB(Frame).Combat3.y));
 
-		[branch] if (CameraFX::Combat.w > 0.001)
+		[branch] if (ORG_CB(Frame).Combat.w > 0.001)
 		{
-			float age = CameraFX::Weather3.z;
+			float age = ORG_CB(Frame).Weather3.z;
 			float pulse = smoothstep(0.0, 0.25, age) * (1.0 - smoothstep(0.35, 1.0, age));
-			Blend(c, 0.0, CameraFX::Combat.w * pulse * smoothstep(0.45, 1.1, CameraFX::EdgeDistance(uv)) * 0.18);
+			Blend(c, 0.0, ORG_CB(Frame).Combat.w * pulse * smoothstep(0.45, 1.1, CameraFX::EdgeDistance(uv)) * 0.18);
 		}
 	}
 	else
 	{
-		[branch] if (CameraFX::Weather2.x > 0.001)
-			c.light += MistHalo(uv, saturate(CameraFX::Weather2.x));
+		[branch] if (ORG_CB(Frame).Weather2.x > 0.001)
+			c.light += MistHalo(uv, saturate(ORG_CB(Frame).Weather2.x));
 	}
 
-	[branch] if (CameraFX::Combat.z > 0.001)
-		ApplyBurn(c, q, edgeR, saturate(CameraFX::Combat.z));
+	[branch] if (ORG_CB(Frame).Combat.z > 0.001)
+		ApplyBurn(c, q, edgeR, saturate(ORG_CB(Frame).Combat.z));
 
-	[branch] if (CameraFX::Combat.x > 0.001)
-		ApplyFlash(c, q, viewUV, CameraFX::Combat.x, CameraFX::Combat3.z, float2(CameraFX::Combat3.x * aspect, CameraFX::Combat3.y), CameraFX::Combat2.z);
+	[branch] if (ORG_CB(Frame).Combat.x > 0.001)
+		ApplyFlash(c, q, viewUV, ORG_CB(Frame).Combat.x, ORG_CB(Frame).Combat3.z, float2(ORG_CB(Frame).Combat3.x * aspect, ORG_CB(Frame).Combat3.y), ORG_CB(Frame).Combat2.z);
 }
 #endif
 float3 SunLight(float2 uv, float2 q, float3 color, Water water)
 {
-	float strength = CameraFX::Lens.y * CameraFX::SunScreen.z * LightVisibility.Load(int3(0, 0, 0));
+	float strength = ORG_CB(Frame).Lens.y * ORG_CB(Frame).SunScreen.z * LightVisibility.Load(int3(0, 0, 0));
 	float3 light = 0.0;
 	[branch] if (strength > 0.001)
 	{
-		float2 toSun = float2((CameraFX::SunScreen.x - uv.x) * Aspect(), CameraFX::SunScreen.y - uv.y);
+		float2 toSun = float2((ORG_CB(Frame).SunScreen.x - uv.x) * Aspect(), ORG_CB(Frame).SunScreen.y - uv.y);
 		float d = length(toSun);
 		float near = exp(-d * d * 2.6) * 0.82 + exp(-d * 1.25) * 0.18;
-		float3 sunColor = CameraFX::SunColor.rgb;
+		float3 sunColor = ORG_CB(Frame).SunColor.rgb;
 		light += sunColor * near * strength * 0.05;
-		float dirtAmount = CameraFX::Lens.w;
+		float dirtAmount = ORG_CB(Frame).Lens.w;
 		[branch] if (dirtAmount > 0.001)
 		{
 			float dirt = Dirt(q, 1.0, 0.0);
@@ -1269,8 +1270,8 @@ float3 MoonLight(float2 uv, float2 q, float4 moon, float visibility)
 		float ghostDistance = length(float2((1.0 - moon.x - uv.x) * aspect, 1.0 - moon.y - uv.y));
 		float ghost = exp(-ghostDistance * ghostDistance / (radius * radius * 2.5)) * 0.008 + exp(-pow((ghostDistance - radius * 1.4) / (radius * 0.3), 2.0)) * 0.004;
 		light = MoonTint * (aureole + ring + ghost);
-		[branch] if (CameraFX::Lens.w > 0.001)
-			light += MoonTint * Dirt(q, 1.0, 0.0) * exp(-d * d * 8.0) * CameraFX::Lens.w * 0.12;
+		[branch] if (ORG_CB(Frame).Lens.w > 0.001)
+			light += MoonTint * Dirt(q, 1.0, 0.0) * exp(-d * d * 8.0) * ORG_CB(Frame).Lens.w * 0.12;
 		light *= strength;
 	}
 	return light;
@@ -1279,7 +1280,7 @@ float3 MoonLight(float2 uv, float2 q, float4 moon, float visibility)
 float4 main(CameraFX::Interpolants input) : SV_Target
 {
 	float2 uv = input.TexCoord;
-	float mode = CameraFX::Output.x;
+	float mode = ORG_CB(Frame).Output.x;
 	bool uiLayer = mode > 0.5 && mode < 2.5;
 	bool overlay = mode < 2.5;
 	bool lights = mode < 1.5 || mode > 2.5;
@@ -1305,11 +1306,11 @@ float4 main(CameraFX::Interpolants input) : SV_Target
 	{
 		float3 extra = 0.0;
 		extra += SunLight(uv, q, c.color, water);
-		extra += MoonLight(uv, q, CameraFX::MoonScreen[0], LightVisibility.Load(int3(1, 0, 0)));
-		extra += MoonLight(uv, q, CameraFX::MoonScreen[1], LightVisibility.Load(int3(2, 0, 0)));
+		extra += MoonLight(uv, q, ORG_CB(Frame).MoonScreen[0], LightVisibility.Load(int3(1, 0, 0)));
+		extra += MoonLight(uv, q, ORG_CB(Frame).MoonScreen[1], LightVisibility.Load(int3(2, 0, 0)));
 		c.light += extra * (1.0 - frostCover * 0.7);
-		[branch] if (CameraFX::Weather2.w > 0.001)
-			c.light += Embers(q, saturate(CameraFX::Weather2.w));
+		[branch] if (ORG_CB(Frame).Weather2.w > 0.001)
+			c.light += Embers(q, saturate(ORG_CB(Frame).Weather2.w));
 	}
 	else
 	{
@@ -1318,7 +1319,7 @@ float4 main(CameraFX::Interpolants input) : SV_Target
 #endif
 
 	// Camera FX's own fade, or the game's (LensLook.w) when the game applied the modifiers itself.
-	float visible = 1.0 - saturate(max(CameraFX::FadeColor.a, CameraFX::LensLook.w));
+	float visible = 1.0 - saturate(max(ORG_CB(Frame).FadeColor.a, ORG_CB(Frame).LensLook.w));
 	float alpha = overlay ? saturate(c.alpha) : 0.0;
 	float3 premultiplied = overlay ? (c.color - base * (1.0 - alpha)) * visible : float3(0.0, 0.0, 0.0);
 	alpha *= visible;
@@ -1327,10 +1328,10 @@ float4 main(CameraFX::Interpolants input) : SV_Target
 	float4 output;
 	[branch] if (uiLayer)
 	{
-		float gain = max(CameraFX::Output.w, 1e-3);
+		float gain = max(ORG_CB(Frame).Output.w, 1e-3);
 		output = float4((premultiplied + light) / gain, alpha);
 	}
-	else if (CameraFX::Output.z > 0.5)
+	else if (ORG_CB(Frame).Output.z > 0.5)
 	{
 		float3 sceneLinear = SceneTexture.SampleLevel(LinearSampler, uv, 0.0).rgb;
 		float3 composite = premultiplied + base * (1.0 - alpha) + light;

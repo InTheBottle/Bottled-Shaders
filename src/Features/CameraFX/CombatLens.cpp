@@ -1,6 +1,7 @@
 #include "CombatLens.h"
 
 #include "Globals.h"
+#include "Snapshot/EngineReads.h"
 #include "Utils/MathUtils.h"
 
 #include <algorithm>
@@ -65,7 +66,7 @@ namespace CameraFXLens
 
 		bool ProjectPoint(const RE::NiPoint3& a_world, float& o_u, float& o_v)
 		{
-			auto* camera = RE::Main::WorldRootCamera();
+			auto* camera = CS_ENGINE_READ(Camera, Other, RE::Main::WorldRootCamera());
 			float x = 0.0f;
 			float y = 0.0f;
 			float z = 0.0f;
@@ -271,7 +272,7 @@ namespace CameraFXLens
 
 	void CombatLens::OnHit(const RE::TESHitEvent& a_event)
 	{
-		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* player = CS_ENGINE_READ(Player, Other, RE::PlayerCharacter::GetSingleton());
 		auto* target = a_event.target.get();
 		auto* cause = a_event.cause.get();
 		if (!player || !target || !cause)
@@ -509,7 +510,7 @@ namespace CameraFXLens
 	void CombatLens::ScanActiveEffects()
 	{
 		persistentFire = persistentFrost = persistentShock = 0.0f;
-		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* player = CS_ENGINE_READ(Player, CapturePoint, RE::PlayerCharacter::GetSingleton());
 		auto* magicTarget = player ? player->AsMagicTarget() : nullptr;
 		auto* effects = magicTarget ? magicTarget->GetActiveEffectList() : nullptr;
 		if (!effects)
@@ -541,7 +542,7 @@ namespace CameraFXLens
 
 	void CombatLens::UpdateBreathing(float a_step)
 	{
-		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* player = CS_ENGINE_READ(Player, CapturePoint, RE::PlayerCharacter::GetSingleton());
 		float exertion = 0.0f;
 		float staminaFraction = 1.0f;
 		if (player) {
@@ -592,7 +593,7 @@ namespace CameraFXLens
 			}
 		}
 
-		auto* camera = RE::PlayerCamera::GetSingleton();
+		auto* camera = CS_ENGINE_READ(Camera, CapturePoint, RE::PlayerCamera::GetSingleton());
 		state.firstPerson = camera && camera->IsInFirstPerson();
 		UpdateBreathing(a_step);
 		if (!enabled)

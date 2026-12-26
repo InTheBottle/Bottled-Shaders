@@ -1,10 +1,9 @@
 #include "WeatherLens.h"
 
-#include "Features/HeatHaze.h"
 #include "Globals.h"
+#include "Snapshot/EngineReads.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
-#include "Wind.h"
 
 #include "RE/B/bhkPickData.h"
 
@@ -94,7 +93,7 @@ namespace CameraFXLens
 
 	void WeatherLens::ResolveForms()
 	{
-		auto* dataHandler = RE::TESDataHandler::GetSingleton();
+		auto* dataHandler = CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton());
 		if (!dataHandler)
 			return;
 		knownWeathers.clear();
@@ -152,8 +151,8 @@ namespace CameraFXLens
 
 	float WeatherLens::SampleExposure()
 	{
-		auto* tes = RE::TES::GetSingleton();
-		auto* camera = RE::Main::WorldRootCamera();
+		auto* tes = CS_ENGINE_READ(TES, CapturePoint, RE::TES::GetSingleton());
+		auto* camera = CS_ENGINE_READ(Camera, CapturePoint, RE::Main::WorldRootCamera());
 		if (!tes || !camera)
 			return 1.0f;
 		const RE::NiPoint3 origin = camera->world.translate;
@@ -176,26 +175,26 @@ namespace CameraFXLens
 	void WeatherLens::Query(const WeatherOptions& a_options)
 	{
 		targets = {};
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		auto* sky = globals::game::sky;
+		auto* player = CS_ENGINE_READ(Player, CapturePoint, RE::PlayerCharacter::GetSingleton());
+		auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
 		auto* cell = player ? player->GetParentCell() : nullptr;
 		if (!player || !cell)
 			return;
 
 		state.exterior = !cell->IsInteriorCell() && sky && sky->mode.get() == RE::Sky::Mode::kFull;
-		auto* water = RE::TESWaterSystem::GetSingleton();
+		auto* water = CS_ENGINE_READ(Water, CapturePoint, RE::TESWaterSystem::GetSingleton());
 		state.underwater = water && water->playerUnderwater;
 		auto* actorState = player->AsActorState();
 		state.swimming = actorState && actorState->IsSwimming();
 
-		if (auto* camera = RE::Main::WorldRootCamera()) {
+		if (auto* camera = CS_ENGINE_READ(Camera, CapturePoint, RE::Main::WorldRootCamera())) {
 			const auto& rotate = camera->world.rotate;
 			state.lookUp = std::isfinite(rotate.entry[2][0]) ? std::clamp(rotate.entry[2][0], -1.0f, 1.0f) : 0.0f;
 			if (sky) {
 				const RE::NiPoint3 right{ rotate.entry[0][2], rotate.entry[1][2], rotate.entry[2][2] };
-				const auto& ambientWind = Wind::Get();
-				const RE::NiPoint3 wind{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
-				state.wind = float2{ wind.Dot(right) * ambientWind.speed, 0.0f };
+				const auto& surroundings = a_options.surroundings;
+				const RE::NiPoint3 wind{ surroundings.windDirection.x, surroundings.windDirection.y, 0.0f };
+				state.wind = float2{ wind.Dot(right) * surroundings.windSpeed, 0.0f };
 				state.windSpeed = std::clamp(sky->windSpeed, 0.0f, 1.0f);
 			}
 		}
@@ -254,7 +253,7 @@ namespace CameraFXLens
 		if (!exposureWanted)
 			exposureTimer = 0.0f;
 
-		targets.heat = 1.0f - Util::Smoothstep(kHeatNear, kHeatFar, globals::features::heatHaze.GetNearestFireDistance());
+		targets.heat = 1.0f - Util::Smoothstep(kHeatNear, kHeatFar, a_options.surroundings.fireDistance);
 
 		if (a_options.coldBreath || a_options.entryFog)
 			targets.breathCold = state.exterior ? std::max(snow * 0.85f, a_options.coldTheme) : a_options.coldTheme;

@@ -27,8 +27,6 @@
 		float nightEyeFacingSquared = nightEyeFacing * nightEyeFacing;
 		float nightEyeFacingFourth = nightEyeFacingSquared * nightEyeFacingSquared;
 		float nightEyeFacingEighth = nightEyeFacingFourth * nightEyeFacingFourth;
-		float nightEyeMask = 1.0;
-		[branch] if (NightEye::HasFlag(Permutation::ExtraFlags::NightEyeMask))
-			nightEyeMask = NightEye::EyeshineMask.SampleLevel(SampColorSampler, uvOriginal, 0.0);
+		float nightEyeMask = NightEye::GetEyeshineMask(SampColorSampler, uvOriginal);
 		specularColor += NightEye::GetEyeshine() * (nightEyeMask * nightEyeFacingEighth);
 	}

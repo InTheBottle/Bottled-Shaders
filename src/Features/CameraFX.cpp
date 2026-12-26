@@ -1,22 +1,32 @@
+// volk must precede every Vulkan header in this translation unit.
+#include <rhi_interop_vulkan.h>
+
 #include "CameraFX.h"
 
-#include "Features/Effects11.h"
-#include "Features/HDRDisplay.h"
+#include "EnginePorts/Targets/DisplayFill.h"
+#include "Features/FinishedScene.h"
+#include "Features/HeatHaze.h"
 #include "Features/ImageSpaceModifiers.h"
-#include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
-#include "Features/ReverseZ.h"
 #include "Features/SkySync.h"
-#include "Features/Upscaling.h"
 #include "Globals.h"
-#include "State.h"
-#include "Utils/D3D.h"
+#include "RenderGraph/Fatal.h"
+#include "RenderGraph/Frame/Variables.h"
+#include "RenderGraph/GraphResources.h"
+#include "RenderGraph/ProgramService.h"
+#include "RenderGraph/RunGate.h"
+#include "RenderGraph/ShaderBindings.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/Moon.h"
 #include "Utils/Sun.h"
 #include "Utils/UI.h"
+#include "Wind.h"
+
+#include <Render/LatchBlock.h>
 
 #define I18N_KEY_PREFIX "feature.camera_fx."
 
@@ -85,12 +95,7 @@ namespace
 	constexpr float kVisibilityFallRate = 30.0f;
 	constexpr float kThemeRiseRate = 1.5f;
 	constexpr float kThemeFallRate = 0.75f;
-	constexpr uint32_t kMaxFramesSinceDraw = 2;
 	constexpr float kMinBlurRadius = 0.01f;
-	constexpr float kLensModeScene = 0.0f;
-	constexpr float kLensModeUI = 1.0f;
-	constexpr float kLensModeUIOverlay = 2.0f;
-	constexpr float kLensModeSceneAdditive = 3.0f;
 	constexpr float kCelestialDistance = 100000.0f;
 	constexpr float kScreenMargin = 0.15f;
 	constexpr float kReferenceHeight = 1080.0f;
@@ -99,18 +104,14 @@ namespace
 	constexpr float kMasserRadius = 0.035f;
 	constexpr float kSecundaRadius = 0.022f;
 	constexpr float kSecundaLensScale = 0.6f;
-	constexpr float kSceneCopyIdleSeconds = 10.0f;
 	constexpr float kContrastPivot = 0.5f;
-	constexpr float kFrostIdleSeconds = 30.0f;
 	constexpr float kClockPeriod = 3600.0f;
 	constexpr float kWindOffsetPeriod = 1000.0f;
-	constexpr UINT kLensResourceCount = 5;
-	constexpr UINT kLensSamplerCount = 2;
+	constexpr std::uint64_t kMaxSnapshotsSinceDraw = 8;
 	constexpr UINT kDirtSize = 1024;
+	constexpr uint32_t kDirtMipLevels = 11;
 	constexpr UINT kFrostHeight = 1152;
 	constexpr UINT kMaxFrostWidth = 4096;
-	constexpr float kFrostAspectTolerance = 0.01f;
-	constexpr UINT kBakeGroupSize = 8;
 	constexpr float kSwimDropsFromSheet = 0.8f;
 	constexpr float kThawStart = 0.05f;
 	constexpr float kBeastRiseRate = 8.0f;
@@ -139,142 +140,55 @@ namespace
 		return a_setting && a_setting->GetType() == RE::Setting::Type::kFloat ? Util::ClampFinite(a_setting->GetFloat(), a_default, a_min, a_max) : a_default;
 	}
 
-	struct MenuManager_DrawInterfaceStart
+	constexpr const char* kClientId = "cs.camera-fx";
+	constexpr std::uint32_t kVisibilityOffset = 1280;
+	static_assert(sizeof(CameraFX::FrameData) <= kVisibilityOffset && kVisibilityOffset % 256 == 0);
+
+	enum GateEntry : std::uint32_t
 	{
-		static void thunk(int64_t a1)
-		{
-			globals::features::cameraFX.DrawBeforeInterface();
-			func(a1);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
+		kVisibilityEntry,
+		kDirtEntry,  // and one per mip below it
+		kFrostEntry = kDirtEntry + kDirtMipLevels,
+		kSceneCopyEntry,
+		kSceneEntry = kSceneCopyEntry + kSceneMipLevels,
+		kLensCopyEntry,
+		kWeatherEntry = kLensCopyEntry + kSceneMipLevels,
+		kCombatEntry,
+		kGateEntries
 	};
 
-	// The world's post-processing call, which Upscaling and HDR Display also hook (each wraps the call it finds, so the
-	// order doesn't matter). It writes kFRAMEBUFFER only on frames the world is drawn. Behind a freeze-frame menu (the
-	// Tween menu, the Journal) the engine draws the world once into kMENUBG and then only copies that into the SDR
-	// framebuffer each frame, so the HDR scene and the frame-generation swap chain are left holding last frame's output.
-	struct Main_PostProcessing
+	// Each block follows its shader's resource list.
+	struct SceneBlock
 	{
-		static void thunk(RE::ImageSpaceManager* a_this, uint32_t a3, RE::RENDER_TARGET a_target, void* a_4, bool a_5)
-		{
-			func(a_this, a3, a_target, a_4, a_5);
-			if (a_target == RE::RENDER_TARGET::kFRAMEBUFFER)
-				globals::features::cameraFX.MarkWorldPostProcessed();
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
+		ShaderBindings::Handle scene, depth, linearSampler, frame;
+	};
+	struct LensBlock
+	{
+		ShaderBindings::Handle scene, visibility, dirt, frost, linearSampler, wrapSampler, frame;
+	};
+	struct BakeBlock
+	{
+		ShaderBindings::Handle output, frame;
+	};
+	struct VisibilityBlock
+	{
+		ShaderBindings::Handle depth, output, parameters;
 	};
 
-	template <class T>
-	void SafeRelease(T*& a_object)
+	struct ClientKey
 	{
-		if (a_object) {
-			a_object->Release();
-			a_object = nullptr;
-		}
+		std::shared_ptr<const RasterProgram> scene, weather, combat;
+		FinishedScene::Target target;
+		bool worldAtDisplaySize = false;
+
+		bool operator==(const ClientKey&) const = default;
+	};
+
+	UINT FrostWidth(RenderGraph::Frame::Vars::Extent2D a_display)
+	{
+		const float aspect = static_cast<float>(a_display.width) / static_cast<float>(std::max(a_display.height, 1u));
+		return static_cast<UINT>(std::clamp(std::round(kFrostHeight * aspect), static_cast<float>(kFrostHeight), static_cast<float>(kMaxFrostWidth)));
 	}
-
-	class StateBackup
-	{
-	public:
-		explicit StateBackup(ID3D11DeviceContext* a_context) :
-			context(a_context)
-		{
-			context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, renderTargets, &depthStencilView);
-			context->OMGetBlendState(&blendState, blendFactor, &sampleMask);
-			context->OMGetDepthStencilState(&depthStencilState, &stencilRef);
-			context->RSGetState(&rasterizerState);
-			context->RSGetViewports(&viewportCount, viewports);
-			context->IAGetInputLayout(&inputLayout);
-			context->IAGetPrimitiveTopology(&topology);
-			context->VSGetShader(&vertexShader, nullptr, nullptr);
-			context->HSGetShader(&hullShader, nullptr, nullptr);
-			context->DSGetShader(&domainShader, nullptr, nullptr);
-			context->GSGetShader(&geometryShader, nullptr, nullptr);
-			context->PSGetShader(&pixelShader, nullptr, nullptr);
-			context->PSGetConstantBuffers(0, 1, &psBuffer);
-			context->PSGetShaderResources(0, kLensResourceCount, psResources);
-			context->PSGetSamplers(0, kLensSamplerCount, psSamplers);
-			context->CSGetShader(&computeShader, nullptr, nullptr);
-			context->CSGetConstantBuffers(0, 1, &csBuffer);
-			context->CSGetShaderResources(0, 1, &csResource);
-			context->CSGetUnorderedAccessViews(0, 1, &csUAV);
-		}
-
-		StateBackup(const StateBackup&) = delete;
-		StateBackup& operator=(const StateBackup&) = delete;
-
-		~StateBackup()
-		{
-			context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, renderTargets, depthStencilView);
-			context->OMSetBlendState(blendState, blendFactor, sampleMask);
-			context->OMSetDepthStencilState(depthStencilState, stencilRef);
-			context->RSSetState(rasterizerState);
-			context->RSSetViewports(viewportCount, viewports);
-			context->IASetInputLayout(inputLayout);
-			context->IASetPrimitiveTopology(topology);
-			context->VSSetShader(vertexShader, nullptr, 0);
-			context->HSSetShader(hullShader, nullptr, 0);
-			context->DSSetShader(domainShader, nullptr, 0);
-			context->GSSetShader(geometryShader, nullptr, 0);
-			context->PSSetShader(pixelShader, nullptr, 0);
-			context->PSSetConstantBuffers(0, 1, &psBuffer);
-			context->PSSetShaderResources(0, kLensResourceCount, psResources);
-			context->PSSetSamplers(0, kLensSamplerCount, psSamplers);
-			context->CSSetShader(computeShader, nullptr, 0);
-			context->CSSetConstantBuffers(0, 1, &csBuffer);
-			context->CSSetShaderResources(0, 1, &csResource);
-			context->CSSetUnorderedAccessViews(0, 1, &csUAV, nullptr);
-
-			for (auto*& view : renderTargets)
-				SafeRelease(view);
-			SafeRelease(depthStencilView);
-			SafeRelease(blendState);
-			SafeRelease(depthStencilState);
-			SafeRelease(rasterizerState);
-			SafeRelease(inputLayout);
-			SafeRelease(vertexShader);
-			SafeRelease(hullShader);
-			SafeRelease(domainShader);
-			SafeRelease(geometryShader);
-			SafeRelease(pixelShader);
-			SafeRelease(psBuffer);
-			for (auto*& view : psResources)
-				SafeRelease(view);
-			for (auto*& sampler : psSamplers)
-				SafeRelease(sampler);
-			SafeRelease(computeShader);
-			SafeRelease(csBuffer);
-			SafeRelease(csResource);
-			SafeRelease(csUAV);
-		}
-
-	private:
-		ID3D11DeviceContext* context;
-		ID3D11RenderTargetView* renderTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
-		ID3D11DepthStencilView* depthStencilView = nullptr;
-		ID3D11BlendState* blendState = nullptr;
-		FLOAT blendFactor[4] = {};
-		UINT sampleMask = 0;
-		ID3D11DepthStencilState* depthStencilState = nullptr;
-		UINT stencilRef = 0;
-		ID3D11RasterizerState* rasterizerState = nullptr;
-		UINT viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-		D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
-		ID3D11InputLayout* inputLayout = nullptr;
-		D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-		ID3D11VertexShader* vertexShader = nullptr;
-		ID3D11HullShader* hullShader = nullptr;
-		ID3D11DomainShader* domainShader = nullptr;
-		ID3D11GeometryShader* geometryShader = nullptr;
-		ID3D11PixelShader* pixelShader = nullptr;
-		ID3D11Buffer* psBuffer = nullptr;
-		ID3D11ShaderResourceView* psResources[kLensResourceCount] = {};
-		ID3D11SamplerState* psSamplers[kLensSamplerCount] = {};
-		ID3D11ComputeShader* computeShader = nullptr;
-		ID3D11Buffer* csBuffer = nullptr;
-		ID3D11ShaderResourceView* csResource = nullptr;
-		ID3D11UnorderedAccessView* csUAV = nullptr;
-	};
 
 	class IndentScope
 	{
@@ -284,31 +198,6 @@ namespace
 		IndentScope(const IndentScope&) = delete;
 		IndentScope& operator=(const IndentScope&) = delete;
 	};
-
-	DXGI_FORMAT GetTypedFormat(DXGI_FORMAT a_format)
-	{
-		switch (a_format) {
-		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-			return DXGI_FORMAT_R8G8B8A8_UNORM;
-		case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-			return DXGI_FORMAT_B8G8R8A8_UNORM;
-		case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-			return DXGI_FORMAT_R10G10B10A2_UNORM;
-		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-			return DXGI_FORMAT_R16G16B16A16_FLOAT;
-		default:
-			return a_format;
-		}
-	}
-
-	bool ViewsResource(ID3D11View* a_view, ID3D11Resource* a_resource)
-	{
-		if (!a_view || !a_resource)
-			return false;
-		winrt::com_ptr<ID3D11Resource> resource;
-		a_view->GetResource(resource.put());
-		return resource.get() == a_resource;
-	}
 
 	float Ease(float a_current, float a_target, float a_rate, float a_deltaTime)
 	{
@@ -372,7 +261,7 @@ namespace
 	{
 		o_uv = float2{ 0.5f, 0.5f };
 		o_onScreen = 0.0f;
-		auto* camera = RE::Main::WorldRootCamera();
+		auto* camera = CS_ENGINE_READ(Camera, CapturePoint, RE::Main::WorldRootCamera());
 		if (!camera)
 			return false;
 		const RE::NiPoint3 point = camera->world.translate + a_direction * kCelestialDistance;
@@ -388,177 +277,201 @@ namespace
 	}
 }
 
-void CameraFX::SetupResources()
-{
-	auto device = globals::d3d::device;
-	auto context = globals::d3d::context;
-
-	frameConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FrameData>(), "CameraFX::FrameData");
-	visibilityConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VisibilityData>(), "CameraFX::VisibilityData");
-
-	{
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = 3;
-		desc.Height = 1;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = DXGI_FORMAT_R32_FLOAT;
-		desc.SampleDesc = { 1, 0 };
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = desc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = desc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-
-		visibility = eastl::make_unique<Texture2D>(desc, "CameraFX::LightVisibility");
-		visibility->CreateSRV(srvDesc);
-		visibility->CreateUAV(uavDesc);
-		const float zero[4] = {};
-		context->ClearUnorderedAccessViewFloat(visibility->uav.get(), zero);
-	}
-
-	{
-		D3D11_SAMPLER_DESC samplerDesc{};
-		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-		Util::SetResourceName(linearSampler.get(), "CameraFX::LinearSampler");
-
-		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
-		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
-		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, wrapSampler.put()));
-		Util::SetResourceName(wrapSampler.get(), "CameraFX::WrapSampler");
-	}
-
-	{
-		D3D11_BLEND_DESC blendDesc{};
-		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, opaqueBlend.put()));
-		Util::SetResourceName(opaqueBlend.get(), "CameraFX::OpaqueBlend");
-	}
-
-	{
-		D3D11_BLEND_DESC blendDesc{};
-		auto& target = blendDesc.RenderTarget[0];
-		target.BlendEnable = TRUE;
-		target.SrcBlend = D3D11_BLEND_ONE;
-		target.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-		target.BlendOp = D3D11_BLEND_OP_ADD;
-		target.SrcBlendAlpha = D3D11_BLEND_ZERO;
-		target.DestBlendAlpha = D3D11_BLEND_ONE;
-		target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, lensSceneBlend.put()));
-		Util::SetResourceName(lensSceneBlend.get(), "CameraFX::LensSceneBlend");
-
-		target.SrcBlendAlpha = D3D11_BLEND_ONE;
-		target.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, lensUIBlend.put()));
-		Util::SetResourceName(lensUIBlend.get(), "CameraFX::LensUIBlend");
-	}
-
-	{
-		D3D11_RASTERIZER_DESC rasterizerDesc{};
-		rasterizerDesc.FillMode = D3D11_FILL_SOLID;
-		rasterizerDesc.CullMode = D3D11_CULL_NONE;
-		rasterizerDesc.DepthClipEnable = TRUE;
-		DX::ThrowIfFailed(device->CreateRasterizerState(&rasterizerDesc, rasterizerState.put()));
-		Util::SetResourceName(rasterizerState.get(), "CameraFX::RasterizerState");
-	}
-
-	{
-		D3D11_DEPTH_STENCIL_DESC depthDesc{};
-		depthDesc.DepthEnable = FALSE;
-		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-		depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
-		DX::ThrowIfFailed(device->CreateDepthStencilState(&depthDesc, depthStencilState.put()));
-		Util::SetResourceName(depthStencilState.get(), "CameraFX::DepthStencilState");
-	}
-
-	EnsurePipeline();
-}
-
-void CameraFX::ClearShaderCache()
-{
-	shaders.Cancel();
-	shadersQueued = false;
-	vertexShader = nullptr;
-	scenePixelShader = nullptr;
-	lensPixelShader = nullptr;
-	combatLensPixelShader = nullptr;
-	visibilityShader = nullptr;
-	dirtBakeShader = nullptr;
-	frostBakeShader = nullptr;
-	dirtBakeFailed = false;
-	frostBakeFailed = false;
-	lensDirt.reset();
-	frostMask.reset();
-	pipelineReady = false;
-	pipelineFailureLogged = false;
-	sceneCopyFailed = false;
-}
-
-bool CameraFX::EnsurePipeline()
-{
-	if (!shadersQueued) {
-		shadersQueued = true;
-		shaders.Add(vertexShader, L"Data\\Shaders\\CameraFX\\FullscreenVS.hlsl");
-		shaders.Add(scenePixelShader, L"Data\\Shaders\\CameraFX\\ScenePS.hlsl");
-		shaders.Add(lensPixelShader, L"Data\\Shaders\\CameraFX\\LensPS.hlsl");
-		shaders.Add(combatLensPixelShader, L"Data\\Shaders\\CameraFX\\LensPS.hlsl", { { "COMBAT_PASS", "" } });
-		shaders.Add(visibilityShader, L"Data\\Shaders\\CameraFX\\LightVisibilityCS.hlsl");
-		shaders.Add(dirtBakeShader, L"Data\\Shaders\\CameraFX\\LensBakeCS.hlsl", { { "BAKE_DIRT", "" } });
-		shaders.Add(frostBakeShader, L"Data\\Shaders\\CameraFX\\LensBakeCS.hlsl", { { "BAKE_FROST", "" } });
-	}
-	shaders.Publish();
-	if (shaders.Pending())
-		return false;
-	pipelineReady = vertexShader && scenePixelShader && lensPixelShader;
-	if (!pipelineReady && !pipelineFailureLogged) {
-		pipelineFailureLogged = true;
-		logger::error("[CameraFX] Shaders failed to compile, leaving screen effects to the game");
-	}
-	return pipelineReady;
-}
-
-void CameraFX::Load()
-{
-	// The passes draw one mono fullscreen image, which would smear across VR's side-by-side eyes, and the modifier
-	// takeover isn't installed in VR either.
-	if (REL::Module::IsVR()) {
-		logger::info("[CameraFX] Not supported in VR, interface hook not installed");
-		return;
-	}
-	stl::detour_thunk<MenuManager_DrawInterfaceStart>(REL::RelocationID(79947, 82084));
-	logger::info("[CameraFX] Installed interface hook");
-}
-
 void CameraFX::PostPostLoad()
 {
 	ImageSpaceModifiers::Install();
-	if (!REL::Module::IsVR()) {
-		stl::write_thunk_call<Main_PostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7));
-		logger::info("[CameraFX] Hooked world post-processing");
-	}
+	Snapshot::RegisterCapture(&CameraFX::Capture);
 }
 
-void CameraFX::MarkWorldPostProcessed()
+void CameraFX::SetupResources()
 {
-	if (auto state = globals::state) {
-		worldPostProcessedFrame = state->frameCount;
-		worldPostProcessSeen = true;
-	}
+	using namespace RenderGraph::Frame;
+	using GraphResources::Lifetime;
+	namespace DisplayFill = RenderGraph::Engine::Targets::DisplayFill;
+
+	enabled = std::make_unique<Observed<bool>>("CameraFX.Enabled");
+	const auto whenEnabled = [this] {
+		return ExistsWhen(DependsOn(enabled->Var()), [this](const Inputs& a_in) {
+			const auto* on = enabled->Get(a_in);
+			return on && *on;
+		});
+	};
+	const auto persistent = [&](const char* a_name, UINT a_width, UINT a_height, UINT a_mips, DXGI_FORMAT a_format) {
+		return DeclareTexture2D(a_name,
+			SizedDesc2D{ {}, [=](const Inputs&) {
+							return D3D11_TEXTURE2D_DESC{ .Width = a_width, .Height = a_height, .MipLevels = a_mips, .ArraySize = 1, .Format = a_format, .SampleDesc = { .Count = 1 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS };
+						} },
+			GraphResources::Options{ .lifetime = Lifetime::Persistent, .birth = Birth::Zero() });
+	};
+	visibility = persistent("CameraFX::LightVisibility", 3, 1, 1, DXGI_FORMAT_R32_FLOAT);
+	lensDirt = persistent("CameraFX::LensDirt", kDirtSize, kDirtSize, kDirtMipLevels, DXGI_FORMAT_R8_UNORM);
+	frostMask = DeclareTexture2D("CameraFX::FrostMask",
+		SizedDesc2D{ DependsOn(Vars::DisplaySize()),
+			[](const Inputs& a_in) {
+				return D3D11_TEXTURE2D_DESC{ .Width = FrostWidth(a_in.Get(Vars::DisplaySize())), .Height = kFrostHeight, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = { .Count = 1 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS };
+			} },
+		GraphResources::Options{ .lifetime = Lifetime::Persistent, .birth = Birth::Zero() }, whenEnabled());
+	sceneCopy = FinishedScene::DeclareSceneCopy("CameraFX::SceneCopy", kSceneMipLevels);
+
+	using ProgramDefines = std::vector<std::pair<std::wstring, std::wstring>>;
+	const auto raster = [](const char* a_name, const char* a_source, std::uint32_t a_words, ProgramDefines a_defines, rhi::BlendAttachment a_blend) {
+		return FinishedScene::DeclareRaster(a_name, [=](rhi::Format a_format) {
+			return RasterProgram::Desc{ .pixelSource = a_source, .constantWords = a_words, .defines = a_defines, .targets = { { .format = a_format, .blend = a_blend } } };
+		});
+	};
+	const rhi::BlendAttachment over{ .enable = true,
+		.srcColor = rhi::BlendFactor::One,
+		.dstColor = rhi::BlendFactor::InvSrcAlpha,
+		.srcAlpha = rhi::BlendFactor::Zero,
+		.dstAlpha = rhi::BlendFactor::One };
+	sceneProgram = raster("CameraFX.Scene", "CameraFX/ScenePS.hlsl", ShaderBindings::Words<SceneBlock>(), {}, {});
+	weatherProgram = raster("CameraFX.WeatherLens", "CameraFX/LensPS.hlsl", ShaderBindings::Words<LensBlock>(), {}, over);
+	combatProgram = raster("CameraFX.CombatLens", "CameraFX/LensPS.hlsl", ShaderBindings::Words<LensBlock>(), { { L"COMBAT_PASS", L"" } }, over);
+
+	const auto compute = [](const char* a_source, std::uint32_t a_words, ProgramDefines a_defines) {
+		return RenderGraph::Programs::Queue("Camera FX", ComputeProgram::Desc{ .source = a_source, .constantWords = a_words, .defines = std::move(a_defines) });
+	};
+	const auto visibilityProgram = compute("CameraFX/LightVisibilityCS.hlsl", ShaderBindings::Words<VisibilityBlock>(), {});
+	const auto dirtProgram = compute("CameraFX/LensBakeCS.hlsl", ShaderBindings::Words<BakeBlock>(), { { L"BAKE_DIRT", L"" } });
+	const auto frostProgram = compute("CameraFX/LensBakeCS.hlsl", ShaderBindings::Words<BakeBlock>(), { { L"BAKE_FROST", L"" } });
+
+	const auto copier = FinishedScene::Copier::Create("Camera FX");
+	const auto wrapSampler = std::make_shared<org::OwnedDescriptorBinding>(ShaderBindings::Sampler(ShaderBindings::SamplerPreset::LinearWrap));
+	const auto latch = RenderGraph::MakeLatch("cs.camera-fx.latch", kVisibilityOffset + sizeof(VisibilityData));
+	const auto gate = RenderGraph::RunGate::Create("cs.camera-fx.gate", kGateEntries);
+	client = DeclareClient<ClientKey>(
+		kClientId, FinishedScene::TargetDependencies(DependsOn(enabled->Var(), Vars::RenderSize())),
+		[this](const Inputs& a_in) -> std::optional<ClientKey> {
+			const auto* on = enabled->Get(a_in);
+			if (!on || !*on)
+				return std::nullopt;
+			return ClientKey{ sceneProgram.For(a_in), weatherProgram.For(a_in), combatProgram.For(a_in), FinishedScene::At(a_in), DisplayFill::WorldAtDisplaySize(a_in) };
+		},
+		[this, visibilityProgram, dirtProgram, frostProgram, copier, wrapSampler, latch, gate](const ClientKey& a_key, FrameAnchors::ClientDesc& a_client) {
+			using namespace RenderGraph::AnchorPasses;
+			const auto& target = a_key.target.texture;
+			const auto depth = DisplayFill::SceneDepth(a_key.worldAtDisplaySize);
+			Builder builder(FrameAnchors::Anchor::EngineDraws, kClientId, FinishedScene::kCameraFX, latch, gate);
+			builder.Add(Dispatch{ .name = "visibility",
+				.program = visibilityProgram.Get(),
+				.bindings = { Bind::Srv(depth), Bind::Uav(*visibility), Bind::Constants(kVisibilityOffset) },
+				.gate = kVisibilityEntry });
+			builder.Add(Dispatch{ .name = "dirt",
+				.program = dirtProgram.Get(),
+				.bindings = { Bind::Uav(*lensDirt, 0), Bind::Constants(0) },
+				.gate = kDirtEntry });
+			copier.AddMips(builder, "dirt", *lensDirt, kDirtMipLevels, kDirtEntry + 1);
+			builder.Add(Dispatch{ .name = "frost",
+				.program = frostProgram.Get(),
+				.bindings = { Bind::Uav(*frostMask, 0), Bind::Constants(0) },
+				.gate = kFrostEntry });
+			copier.Add(builder, "scene-copy", target, *sceneCopy, kSceneMipLevels, kSceneCopyEntry);
+			builder.Add(Draw{ .name = "scene",
+				.program = a_key.scene,
+				.bindings = { Bind::Srv(*sceneCopy), Bind::Srv(depth), Bind::Handle(copier.Sampler()), Bind::Constants(0) },
+				.target = target,
+				.gate = kSceneEntry });
+			copier.Add(builder, "lens-copy", target, *sceneCopy, kSceneMipLevels, kLensCopyEntry);
+			const auto lens = [&](const char* a_name, const std::shared_ptr<const RasterProgram>& a_program, std::uint32_t a_entry) {
+				builder.Add(Draw{ .name = a_name,
+					.program = a_program,
+					.bindings = { Bind::Srv(*sceneCopy), Bind::Srv(*visibility), Bind::Srv(*lensDirt), Bind::Srv(*frostMask), Bind::Handle(copier.Sampler()),
+						Bind::Handle(wrapSampler->Index()), Bind::Constants(0) },
+					.target = target,
+					.gate = a_entry });
+			};
+			lens("weather-lens", a_key.weather, kWeatherEntry);
+			lens("combat-lens", a_key.combat, kCombatEntry);
+
+			struct Bakes
+			{
+				RenderGraph::FirstRun dirt, frost;
+				bool lit = false;
+			};
+			const auto bakes = std::make_shared<Bakes>();
+			a_client.id = kClientId;
+			a_client.passes = builder.TakeOrFatal("Camera FX");
+			a_client.gates = { gate };
+			a_client.registerResources = [held = std::array{ sceneCopy, visibility, lensDirt, frostMask }](org::RenderGraph& a_graph) {
+				for (const auto& texture : held)
+					texture->Register(a_graph);
+			};
+			a_client.active = [] { return FinishedScene::Running() && Snapshot::CurrentBlock<Block>(); };
+			a_client.executed = [bakes](const FrameAnchors::Point&) {
+				bakes->dirt.Executed();
+				bakes->frost.Executed();
+			};
+			a_client.commit = [latch, gate, bakes, size = a_key.target.size](const FrameAnchors::Point&) {
+				const auto* block = Snapshot::CurrentBlock<Block>();
+				if (!block)
+					return;
+				globals::features::cameraFX.drawnSnapshot.store(Snapshot::CurrentId(), std::memory_order_relaxed);
+				const bool lensDraws = block->weatherLens || block->combatLens;
+				if (!block->scene && !lensDraws && !bakes->lit)
+					return;
+
+				const auto run = RenderGraph::RunGate::Current();
+				const float width = static_cast<float>(size.width), height = static_cast<float>(size.height);
+				auto frame = block->frame;
+				frame.Resolution = float4{ width, height, 1.0f / width, 1.0f / height };
+				frame.SunScreen.w = width / height;
+				frame.Blur = float4{ block->blurRadius > kMinBlurRadius ? block->blurRadius * kBlurPixelsPerUnit * height / kReferenceHeight : 0.0f, block->doubleVision * kDoubleVisionUVPerUnit, block->dofStrength,
+					static_cast<float>(kSceneMipLevels - 1) };
+				frame.DepthParams = float4{ width, height, 0.0f, 1.0f };
+				frame.CameraData = Util::GetCameraData();
+				frame.Output = float4{ 0.0f, kContrastPivot, FinishedScene::Encoding(), 1.0f };
+				frame.LensLook.y = block->frost || !bakes->frost.Pending() ? 1.0f : 0.0f;
+				frame.LensLook.z = static_cast<float>(kDirtSize);
+				latch->WriteValue(run, 0, frame);
+
+				const auto openCopy = [&](RenderGraph::Frame::Vars::Extent2D a_size, std::uint32_t a_entry, std::uint32_t a_first, std::uint32_t a_end) {
+					for (std::uint32_t mip = a_first; mip < a_end; ++mip) {
+						const auto groups = FinishedScene::CopyGroups(a_size, mip);
+						gate->OpenDispatch(a_entry + mip, groups[0], groups[1]);
+					}
+				};
+				// The last run after the lights went out zeroes the texture, so the next glare eases in.
+				if (block->lightsActive || bakes->lit) {
+					VisibilityData data{};
+					for (std::size_t i = 0; i < block->lights.size(); ++i) {
+						data.Lights[i] = block->lightsActive ? block->lights[i] : float4{};
+						data.Lights[i].w = 1.0f - std::exp(-kVisibilityRate * block->deltaTime);
+					}
+					data.DepthParams = float4{ width, height, 0.0f, 1.0f - std::exp(-kVisibilityFallRate * block->deltaTime) };
+					latch->WriteValue(run, kVisibilityOffset, data);
+					gate->OpenDispatch(kVisibilityEntry, 1);
+					bakes->lit = block->lightsActive;
+				}
+				if (lensDraws) {
+					constexpr std::uint32_t kDirtGroups = kDirtSize / 8;
+					if (bakes->dirt.Pending())
+						openCopy({ kDirtSize, kDirtSize }, kDirtEntry, 1, kDirtMipLevels);
+					bakes->dirt.Open(*gate, kDirtEntry, kDirtGroups, kDirtGroups);
+					if (block->frost)
+						bakes->frost.Open(*gate, kFrostEntry, (FrostWidth(size) + 7) / 8, (kFrostHeight + 7) / 8);
+				}
+				if (block->scene) {
+					openCopy(size, kSceneCopyEntry, 0, block->sceneMips ? kSceneMipLevels : 1);
+					gate->OpenDraw(kSceneEntry);
+				}
+				if (lensDraws)
+					openCopy(size, kLensCopyEntry, 0, block->lensMips ? kSceneMipLevels : 1);
+				if (block->weatherLens)
+					gate->OpenDraw(kWeatherEntry);
+				if (block->combatLens)
+					gate->OpenDraw(kCombatEntry);
+			};
+			return true;
+		});
+}
+
+void CameraFX::Prepass()
+{
+	const auto& wind = Wind::Get();
+	RenderInputs inputs{ GetModifierBlend(), { wind.direction, wind.speed, globals::features::heatHaze.GetNearestFireDistance() } };
+	const std::scoped_lock lock(settingsLock);
+	renderInputs = inputs;
+	enabled->Observe(settings.Enabled);
 }
 
 void CameraFX::DataLoaded()
@@ -576,6 +489,7 @@ void CameraFX::DataLoaded()
 
 void CameraFX::GameLoaded()
 {
+	const std::scoped_lock lock(settingsLock);
 	ResetGameState();
 }
 
@@ -595,23 +509,13 @@ void CameraFX::ResetGameState()
 	beastVampire = false;
 }
 
-bool CameraFX::IsMenuSceneOpen()
-{
-	// State caches the menu flags after Present, a frame late: on the first frame of the map, stats, main or loading
-	// menu it still read closed, so Camera FX took over and drew the lens over that frame. Ask the UI as well.
-	auto state = globals::state;
-	auto* ui = globals::game::ui;
-	if (state && state->IsMenuSceneOpen())
-		return true;
-	return ui && (ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MapMenu::MENU_NAME) ||
-					 ui->IsMenuOpen(RE::StatsMenu::MENU_NAME));
-}
-
 bool CameraFX::TakesOverModifiers() const
 {
-	auto state = globals::state;
-	return loaded && settings.Enabled && settings.ReplaceModifiers && pipelineReady && !sceneCopyFailed && sceneTargetAvailable && state &&
-	       !IsMenuSceneOpen() && state->frameCount - lastDrawnFrame <= kMaxFramesSinceDraw;
+	if (!loaded || !takesOver.load(std::memory_order_relaxed))
+		return false;
+	auto* ui = CS_ENGINE_READ(UI, Other, globals::game::ui);
+	return ui && !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) && !ui->IsMenuOpen(RE::MapMenu::MENU_NAME) &&
+	       !ui->IsMenuOpen(RE::StatsMenu::MENU_NAME);
 }
 
 std::array<bool, CameraFXModifiers::kThemeCount> CameraFX::GetEnabledThemes() const
@@ -625,173 +529,6 @@ std::array<bool, CameraFXModifiers::kThemeCount> CameraFX::GetEnabledThemes() co
 	themes[static_cast<size_t>(Theme::kWerewolf)] = settings.Transformation;
 	themes[static_cast<size_t>(Theme::kVampireLord)] = settings.Transformation;
 	return themes;
-}
-
-CameraFX::SceneTarget CameraFX::GetSceneTarget() const
-{
-	auto& hdr = globals::features::hdrDisplay;
-	const bool hdrRequested = hdr.loaded && hdr.settings.enableHDR;
-	if (hdrRequested && hdr.hdrTexture && hdr.hdrTexture->rtv)
-		return { hdr.hdrTexture->resource.get(), hdr.hdrTexture->rtv.get(), true };
-
-	auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
-	auto* rtv = REX::W32::AsReal(framebuffer.RTV);
-	auto* texture = REX::W32::AsReal(framebuffer.texture);
-	// The DX11 swap chain's framebuffer slot has no texture, only the back buffer RTV.
-	if (!texture && rtv) {
-		winrt::com_ptr<ID3D11Resource> resource;
-		rtv->GetResource(resource.put());
-		if (auto backBuffer = resource.try_as<ID3D11Texture2D>())
-			return { backBuffer.get(), rtv };
-		return {};
-	}
-	if (!ViewsResource(rtv, texture))
-		return {};
-	return { texture, rtv };
-}
-
-ID3D11RenderTargetView* CameraFX::GetLensTarget(const SceneTarget& a_scene, bool& o_uiLayer) const
-{
-	o_uiLayer = false;
-	return a_scene.rtv;
-}
-
-bool CameraFX::EnsureSceneCopy(const D3D11_TEXTURE2D_DESC& a_desc)
-{
-	const DXGI_FORMAT format = GetTypedFormat(a_desc.Format);
-	if (sceneCopy && sceneCopy->desc.Width == a_desc.Width && sceneCopy->desc.Height == a_desc.Height && sceneCopy->desc.Format == format)
-		return true;
-	// A failed size and format is not retried until the target changes, so one failure doesn't log every frame.
-	if (sceneCopyFailed && failedCopyWidth == a_desc.Width && failedCopyHeight == a_desc.Height && failedCopyFormat == format)
-		return false;
-
-	sceneCopy.reset();
-
-	UINT support = 0;
-	const bool mipAutogen = SUCCEEDED(globals::d3d::device->CheckFormatSupport(format, &support)) && (support & D3D11_FORMAT_SUPPORT_MIP_AUTOGEN);
-
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = a_desc.Width;
-	desc.Height = a_desc.Height;
-	desc.MipLevels = mipAutogen ? kSceneMipLevels : 1;
-	desc.ArraySize = 1;
-	desc.Format = format;
-	desc.SampleDesc = { 1, 0 };
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (mipAutogen ? D3D11_BIND_RENDER_TARGET : 0);
-	desc.MiscFlags = mipAutogen ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = desc.MipLevels;
-
-	try {
-		sceneCopy = eastl::make_unique<Texture2D>(desc, "CameraFX::SceneCopy");
-		sceneCopy->CreateSRV(srvDesc);
-	} catch (const std::exception& e) {
-		logger::error("[CameraFX] Failed to create the scene copy ({}), leaving screen effects to the game", e.what());
-		sceneCopy.reset();
-		sceneCopyFailed = true;
-		failedCopyWidth = a_desc.Width;
-		failedCopyHeight = a_desc.Height;
-		failedCopyFormat = format;
-		return false;
-	}
-	// A copy made at a new size hands the modifiers back to Camera FX after an earlier failure.
-	sceneCopyFailed = false;
-	return true;
-}
-
-void CameraFX::EnsureLensTextures(bool a_needFrost, float a_deltaTime)
-{
-	auto context = globals::d3d::context;
-	// The dirt is tiled at several scales, up to four repeats per screen height, so it carries a full mip chain;
-	// sampling only its top level made the specks shimmer wherever they drift. The frost mask is stretched over the
-	// screen, never minified, and keeps one level.
-	auto bake = [&](eastl::unique_ptr<Texture2D>& a_texture, bool& a_failed, bool a_frost, UINT a_width, UINT a_height, DXGI_FORMAT a_format, const char* a_name) {
-		if (a_texture || a_failed)
-			return;
-		auto* shader = (a_frost ? frostBakeShader : dirtBakeShader).get();
-		if (!shader) {
-			a_failed = true;
-			return;
-		}
-		const bool mips = !a_frost;
-
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = a_width;
-		desc.Height = a_height;
-		desc.MipLevels = mips ? 0 : 1;
-		desc.ArraySize = 1;
-		desc.Format = a_format;
-		desc.SampleDesc = { 1, 0 };
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | (mips ? D3D11_BIND_RENDER_TARGET : 0u);
-		desc.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0u;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = a_format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = mips ? static_cast<UINT>(-1) : 1u;
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = a_format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-		uavDesc.Texture2D.MipSlice = 0;
-
-		try {
-			a_texture = eastl::make_unique<Texture2D>(desc, a_name);
-			a_texture->CreateSRV(srvDesc);
-			a_texture->CreateUAV(uavDesc);
-		} catch (const std::exception& e) {
-			logger::error("[CameraFX] Failed to create {} ({}), using the procedural fallback", a_name, e.what());
-			a_texture.reset();
-			a_failed = true;
-			return;
-		}
-
-		// The frost bake reads the screen aspect from the frame constants, so the ferns and bubbles stay round on
-		// any display rather than on 16:9 only.
-		ID3D11Buffer* frameBuffer = nullptr;
-		if (a_frost) {
-			frameConstants->Update(frameData);
-			frameBuffer = frameConstants->CB();
-		}
-		ID3D11Buffer* nullBuffer = nullptr;
-		ID3D11UnorderedAccessView* uav = a_texture->uav.get();
-		ID3D11UnorderedAccessView* nullUAV = nullptr;
-		context->CSSetShader(shader, nullptr, 0);
-		context->CSSetConstantBuffers(0, 1, a_frost ? &frameBuffer : &nullBuffer);
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		context->Dispatch((a_width + kBakeGroupSize - 1) / kBakeGroupSize, (a_height + kBakeGroupSize - 1) / kBakeGroupSize, 1);
-		context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
-		context->CSSetConstantBuffers(0, 1, &nullBuffer);
-		if (mips)
-			context->GenerateMips(a_texture->srv.get());
-	};
-
-	bake(lensDirt, dirtBakeFailed, false, kDirtSize, kDirtSize, DXGI_FORMAT_R8_UNORM, "CameraFX::LensDirt");
-
-	const float aspect = frameData.Resolution.x * frameData.Resolution.w;
-	if (frostMask && std::abs(aspect - frostAspect) > kFrostAspectTolerance)
-		frostMask.reset();
-	if (a_needFrost) {
-		frostIdleSeconds = 0.0f;
-		if (!frostMask) {
-			const UINT width = static_cast<UINT>(std::clamp(std::round(kFrostHeight * aspect), static_cast<float>(kFrostHeight), static_cast<float>(kMaxFrostWidth)));
-			bake(frostMask, frostBakeFailed, true, width, kFrostHeight, DXGI_FORMAT_R8G8B8A8_UNORM, "CameraFX::FrostMask");
-			frostAspect = aspect;
-		}
-	} else if (frostMask) {
-		frostIdleSeconds += a_deltaTime;
-		if (frostIdleSeconds > kFrostIdleSeconds)
-			frostMask.reset();
-	}
-
-	frameData.LensLook.y = frostMask ? 1.0f : 0.0f;
-	// The dirt texture's size, which also flags it as baked; the lens shader picks its mip from it.
-	frameData.LensLook.z = lensDirt ? static_cast<float>(kDirtSize) : 0.0f;
 }
 
 void CameraFX::UpdateThemeClocks(float a_deltaTime)
@@ -849,7 +586,7 @@ float CameraFX::UpdateLowHealth(float a_presence, float a_step)
 {
 	const float slow = ReadSetting(heartbeatSlowSetting, kDefaultHeartbeatSlow, 0.0f, 1.0f);
 	const float fast = std::min(ReadSetting(heartbeatFastSetting, kDefaultHeartbeatFast, 0.0f, 1.0f), slow);
-	const float health = CameraFXLens::GetHealthFraction(RE::PlayerCharacter::GetSingleton());
+	const float health = CameraFXLens::GetHealthFraction(CS_ENGINE_READ(Player, CapturePoint, RE::PlayerCharacter::GetSingleton()));
 	lowHealthSeverity = slow > fast ? 1.0f - std::clamp((health - fast) / (slow - fast), 0.0f, 1.0f) : 1.0f;
 
 	if (a_presence > kActiveEpsilon)
@@ -867,9 +604,7 @@ void CameraFX::UpdateLights(RE::Sky* a_sky)
 	frameData.SunColor = float4{};
 	frameData.MoonScreen[0] = float4{};
 	frameData.MoonScreen[1] = float4{};
-	visibilityData.Lights[0] = float4{};
-	visibilityData.Lights[1] = float4{};
-	visibilityData.Lights[2] = float4{};
+	lights = {};
 
 	if (!a_sky || a_sky->mode.get() != RE::Sky::Mode::kFull || Util::IsInterior())
 		return;
@@ -880,9 +615,8 @@ void CameraFX::UpdateLights(RE::Sky* a_sky)
 		float2 uv{};
 		float onScreen = 0.0f;
 		if (ProjectDirection(sunDirection, uv, onScreen)) {
-			const float aspect = frameData.Resolution.x / std::max(frameData.Resolution.y, 1.0f);
-			frameData.SunScreen = float4{ uv.x, uv.y, onScreen, aspect };
-			visibilityData.Lights[0] = float4{ uv.x, uv.y, 1.0f, 0.0f };
+			frameData.SunScreen = float4{ uv.x, uv.y, onScreen, 0.0f };
+			lights[0] = float4{ uv.x, uv.y, 1.0f, 0.0f };
 		}
 		const auto& sunColor = a_sky->skyColor[RE::TESWeather::ColorTypes::kSun];
 		const float peak = std::max({ sunColor.red, sunColor.green, sunColor.blue, 1e-3f });
@@ -900,17 +634,16 @@ void CameraFX::UpdateLights(RE::Sky* a_sky)
 		if (!ProjectDirection(skySync.GetCelestialDirection(a_sky, caster), uv, onScreen))
 			continue;
 		frameData.MoonScreen[i] = float4{ uv.x, uv.y, moonAmount[i] * onScreen, i == 0 ? kMasserRadius : kSecundaRadius };
-		visibilityData.Lights[i + 1] = float4{ uv.x, uv.y, 1.0f, 0.0f };
+		lights[i + 1] = float4{ uv.x, uv.y, 1.0f, 0.0f };
 	}
 }
 
-void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
+void CameraFX::UpdateFrame(float a_deltaTime, bool a_paused)
 {
-	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
-	const float step = paused ? 0.0f : a_deltaTime;
+	const float step = a_paused ? 0.0f : a_deltaTime;
 	// The clocks wrap to keep float precision, but every drop, sparkle and sway jumps when they do, so they wait for
 	// a frame with nothing on screen (last frame's state) and only force it at twice the period.
-	const bool drawing = sceneActive || lensActive;
+	const bool drawing = sceneActive || weatherLens || combatLens;
 	auto wrapClock = [drawing](float a_clock, float a_period) {
 		return std::abs(a_clock) >= a_period && (!drawing || std::abs(a_clock) >= 2.0f * a_period) ? std::fmod(a_clock, a_period) : a_clock;
 	};
@@ -920,7 +653,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 		CameraFXModifiers::Snapshot(modifierFrame);
 	else
 		modifierFrame.captures.clear();
-	resolved = CameraFXModifiers::Resolve(modifierFrame, GetEnabledThemes(), GetModifierBlend());
+	resolved = CameraFXModifiers::Resolve(modifierFrame, GetEnabledThemes(), renderInputs.blend);
 	auto& lowHealthPresence = resolved.themes[static_cast<size_t>(Theme::kLowHealth)];
 	lowHealthPresence = UpdateLowHealth(lowHealthPresence, step);
 
@@ -944,6 +677,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 	weatherOptions.atmosphere = settings.Atmosphere;
 	weatherOptions.atmosphereStrength = settings.AtmosphereStrength;
 	weatherOptions.coldTheme = coldTheme;
+	weatherOptions.surroundings = renderInputs.surroundings;
 	weather.Update(step, a_deltaTime, weatherOptions);
 
 	CameraFXLens::CombatOptions combatOptions;
@@ -989,7 +723,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 	beastLevel = Util::Approach(beastLevel, beastTarget, kBeastRiseRate, kBeastFallRate, step);
 	UpdateThemeClocks(a_deltaTime);
 
-	auto* sky = globals::game::sky;
+	auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
 	float sunTarget = 0.0f;
 	std::array<float, 2> moonTargets{};
 	if (sky && sky->mode.get() == RE::Sky::Mode::kFull && !Util::IsInterior()) {
@@ -1030,7 +764,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 	// (Replace Modifiers off, or a frame it fell back). The lens fades with it, so drops and glare don't hang over
 	// a black screen. It is zero while Camera FX takes over, since the modifiers' fade then reaches the game as zero.
 	float gameFade = 0.0f;
-	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
+	if (auto* imageSpaceManager = CS_ENGINE_READ(ImageSpace, CapturePoint, globals::game::imageSpaceManager)) {
 		const auto& data = imageSpaceManager->GetRuntimeData().data;
 		gameFade = Util::ClampFinite(data.modData.data[RE::ImageSpaceModData::kFadeAmount] * data.modAmount, 0.0f, 0.0f, 1.0f);
 	}
@@ -1039,7 +773,6 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 	frameData.Radial2 = float4{ generic.radialRampDown, generic.radialCenter.x, generic.radialCenter.y, 0.0f };
 	frameData.DepthOfField = float4{ generic.dofDistance, generic.dofRange, generic.dofMode, 0.0f };
 	frameData.Lens = float4{ frost, sunAmount, std::max(moonAmount[0], moonAmount[1]), settings.LensDirt };
-	frameData.CameraData = Util::GetCameraData();
 
 	const bool lensClear = !weatherState.underwater;
 	const float breathVisible = settings.ColdBreath && combatState.firstPerson && lensClear ? Util::Smoothstep(0.15f, 0.5f, weatherState.breathCold) : 0.0f;
@@ -1076,10 +809,7 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 	const bool hitBlurring = combatState.hitBlur > kActiveEpsilon;
 	const bool transforming = beastLevel > kActiveEpsilon;
 	sceneActive = generic.active || themesTotal > kActiveEpsilon || hitBlurring || transforming;
-	// Without the visibility pass the glare is multiplied by a visibility that stays zero, so a frame spent drawing it
-	// would show nothing.
-	const bool canOcclude = a_hasDepth && visibilityShader && visibility && visibilityConstants;
-	lightsActive = canOcclude && ((sunAmount > kActiveEpsilon && frameData.SunScreen.z > 0.0f) || frameData.MoonScreen[0].z > kActiveEpsilon || frameData.MoonScreen[1].z > kActiveEpsilon);
+	lightsActive = (sunAmount > kActiveEpsilon && frameData.SunScreen.z > 0.0f) || frameData.MoonScreen[0].z > kActiveEpsilon || frameData.MoonScreen[1].z > kActiveEpsilon;
 	if (!lightsActive) {
 		frameData.Lens.y = 0.0f;
 		frameData.Lens.z = 0.0f;
@@ -1090,275 +820,62 @@ void CameraFX::UpdateFrame(float a_deltaTime, bool a_hasDepth)
 
 	const float weatherOverlay = frost + frameData.Weather.x + frameData.Weather.z + frameData.Weather.w + frameData.Weather2.x + frameData.Weather2.y +
 	                             frameData.Weather2.z + extraDrops + thaw + combatState.slash + combatState.flash + combatState.fire;
-	weatherPass.overlay = weatherOverlay > kActiveEpsilon || breathing || staminaPulse;
-	weatherPass.additive = lightsActive || frameData.Weather2.w + frameData.Weather2.x + combatState.flash + combatState.fire > kActiveEpsilon;
+	const float weatherLight = frameData.Weather2.w + frameData.Weather2.x + combatState.flash + combatState.fire;
+	weatherLens = weatherOverlay > kActiveEpsilon || breathing || staminaPulse || lightsActive || weatherLight > kActiveEpsilon;
 	const bool discharging = combatState.shock > kActiveEpsilon && combatState.shockAge < 1.0f;
-	combatPass.overlay = splatCount > 0 || discharging || combatState.shockLasting > kActiveEpsilon;
-	combatPass.additive = combatPass.overlay;
-	lensActive = weatherPass.overlay || weatherPass.additive || combatPass.overlay;
+	combatLens = splatCount > 0 || discharging || combatState.shockLasting > kActiveEpsilon;
 	lensNeedsMips = frost > kActiveEpsilon || frameData.Weather.z > kActiveEpsilon || frameData.Weather.w > kActiveEpsilon || frameData.Weather2.x > kActiveEpsilon ||
 	                breathing || blurredSplats || (frameData.Lens.y > kActiveEpsilon && settings.LensDirt > kActiveEpsilon);
 	sceneNeedsMips = generic.blurRadius > kMinBlurRadius || generic.dofStrength > kActiveEpsilon || frameData.Themes.y > kActiveEpsilon || hitBlurring ||
 	                 transforming || (settings.HeartbeatBlur && frameData.Themes.x > kActiveEpsilon);
 }
 
-float CameraFX::GetSceneEncoding(bool a_hdrTarget) const
+CameraFX::Block CameraFX::MakeBlock(float a_deltaTime) const
 {
-	if (!a_hdrTarget)
-		return 0.0f;
-	auto state = globals::state;
-	if (state && state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing && !state->IsMainOrLoadingMenuOpen())
-		return 2.0f;
-	const bool linear = globals::features::linearLighting.IsLinearLightingActive() && !globals::features::effects11.ReplacedTonemapperThisFrame() &&
-	                    !(state && state->IsFlatWorldMapOpen());
-	return linear ? 1.0f : 0.0f;
+	const auto& generic = resolved.generic;
+	return { .frame = frameData,
+		.lights = lights,
+		.deltaTime = a_deltaTime,
+		.blurRadius = generic.blurRadius,
+		.doubleVision = generic.doubleVision,
+		.dofStrength = generic.dofStrength,
+		.scene = sceneActive,
+		.weatherLens = weatherLens,
+		.combatLens = combatLens,
+		.lightsActive = lightsActive,
+		.frost = frost > kActiveEpsilon,
+		.sceneMips = sceneNeedsMips,
+		.lensMips = lensNeedsMips };
 }
 
-void CameraFX::DrawBeforeInterface()
+void CameraFX::Capture(Snapshot::Builder& a_builder)
 {
-	if (!loaded)
+	auto& self = globals::features::cameraFX;
+	if (!self.loaded)
 		return;
-	if (!settings.Enabled) {
-		combat.Disable();
-		return;
-	}
+	const auto& built = a_builder.Built();
+	const auto& menus = built.menus;
+	const std::scoped_lock lock(self.settingsLock);
+	// A New Game from the main menu sends no load event.
+	if (menus.main && !self.clearedAtMainMenu)
+		self.ResetGameState();
+	self.clearedAtMainMenu = menus.main;
 
-	// Quitting to the main menu and starting a New Game sends no load event, so the last game's frost, water and
-	// blood would carry into the new one. Clear them once while the main menu is up.
-	auto* ui = globals::game::ui;
-	if (ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) {
-		if (!clearedAtMainMenu) {
-			ResetGameState();
-			clearedAtMainMenu = true;
-		}
-	} else {
-		clearedAtMainMenu = false;
-	}
-
-	auto state = globals::state;
-	auto context = globals::d3d::context;
-	if (!state || !context || !globals::game::renderer || IsMenuSceneOpen())
-		return;
-	if (lastDrawnFrame == state->frameCount)
-		return;
-	// No fresh world this frame (a freeze-frame menu is open): drawing would apply the effects to their own output
-	// again, every frame, which compounded the blur behind the Tween menu. The game keeps the modifiers while Camera FX
-	// is away, and the first frame back starts clean.
-	if (worldPostProcessSeen && worldPostProcessedFrame != state->frameCount)
-		return;
-	lastDrawnFrame = state->frameCount;
-
-	if (!pipelineReady && !EnsurePipeline()) {
-		combat.Disable();
+	const bool draws = self.settings.Enabled && built.kind == Snapshot::FrameKind::World && !menus.main && !menus.loading && !menus.map && !menus.stats;
+	self.takesOver.store(draws && self.settings.ReplaceModifiers && built.id <= self.drawnSnapshot.load(std::memory_order_relaxed) + kMaxSnapshotsSinceDraw, std::memory_order_relaxed);
+	if (!draws) {
+		if (!self.settings.Enabled)
+			self.combat.Disable();
 		return;
 	}
-
-	const float deltaTime = std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, 0.1f);
-	const auto target = GetSceneTarget();
-	sceneTargetAvailable = target.texture && target.rtv;
-	if (!sceneTargetAvailable) {
-		combat.Disable();
-		return;
-	}
-
-	D3D11_TEXTURE2D_DESC targetDesc{};
-	target.texture->GetDesc(&targetDesc);
-	frameData.Resolution = float4{ static_cast<float>(targetDesc.Width), static_cast<float>(targetDesc.Height), 1.0f / targetDesc.Width, 1.0f / targetDesc.Height };
-
-	auto* depthSRV = Util::GetCurrentSceneDepthSRV(false);
-	UpdateFrame(deltaTime, depthSRV != nullptr);
-
-	if (!lightsActive && !visibilityCleared && visibility) {
-		const float zero[4] = {};
-		context->ClearUnorderedAccessViewFloat(visibility->uav.get(), zero);
-		visibilityCleared = true;
-	}
-
-	if (!sceneActive && !lensActive) {
-		idleSeconds += deltaTime;
-		if (idleSeconds > kSceneCopyIdleSeconds) {
-			sceneCopy.reset();
-			frostMask.reset();
-		}
-		return;
-	}
-	idleSeconds = 0.0f;
-
-	bool uiLayer = false;
-	auto* lensTarget = lensActive ? GetLensTarget(target, uiLayer) : nullptr;
-	const float encoding = GetSceneEncoding(target.hdr);
-	auto& hdr = globals::features::hdrDisplay;
-	const bool pqUILayer = uiLayer && hdr.loaded && hdr.settings.enableHDR;
-	const float uiGain = pqUILayer ? std::pow(std::max(hdr.settings.hdrUIBrightness, 0.01f), 1.0f / 2.2f) : 1.0f;
-
-	struct PassDraw
-	{
-		ID3D11PixelShader* shader = nullptr;
-		bool overlay = false;
-		bool additive = false;
-	};
-	auto plan = [&](const LensPass& a_pass, ID3D11PixelShader* a_shader) {
-		PassDraw draw{ a_shader };
-		if (!lensTarget || !a_shader)
-			return draw;
-		draw.overlay = pqUILayer ? a_pass.overlay : (a_pass.overlay || a_pass.additive);
-		draw.additive = pqUILayer && a_pass.additive;
-		return draw;
-	};
-	const PassDraw weatherDraw = plan(weatherPass, lensPixelShader.get());
-	const PassDraw combatDraw = plan(combatPass, combatLensPixelShader.get());
-	const bool lensDraws = weatherDraw.overlay || weatherDraw.additive || combatDraw.overlay || combatDraw.additive;
-	const bool needsCopy = sceneActive || lensDraws;
-
-	if (needsCopy && !EnsureSceneCopy(targetDesc))
-		return;
-
-	StateBackup backup(context);
-	auto profiler = globals::profiler;
-	profiler->BeginPass("CameraFX");
-
-	if (lensDraws)
-		EnsureLensTextures(frost > kActiveEpsilon, deltaTime);
-
-	const auto& generic = resolved.generic;
-	const float heightScale = frameData.Resolution.y / kReferenceHeight;
-	const float lastMip = sceneCopy ? static_cast<float>(sceneCopy->desc.MipLevels - 1) : 0.0f;
-	const float blurRadius = generic.blurRadius > kMinBlurRadius ? generic.blurRadius * kBlurPixelsPerUnit * heightScale : 0.0f;
-	frameData.Blur = float4{ blurRadius, generic.doubleVision * kDoubleVisionUVPerUnit, generic.dofStrength, lastMip };
-
-	float2 depthScale{ 1.0f, 1.0f };
-	float2 depthSize{ 1.0f, 1.0f };
-	if (depthSRV) {
-		winrt::com_ptr<ID3D11Resource> depthResource;
-		depthSRV->GetResource(depthResource.put());
-		winrt::com_ptr<ID3D11Texture2D> depthTexture;
-		D3D11_TEXTURE2D_DESC depthDesc{};
-		if (depthResource && SUCCEEDED(depthResource->QueryInterface(IID_PPV_ARGS(depthTexture.put())))) {
-			depthTexture->GetDesc(&depthDesc);
-			depthSize = float2{ static_cast<float>(depthDesc.Width), static_cast<float>(depthDesc.Height) };
-			auto& upscaling = globals::features::upscaling;
-			const bool fullSize = depthDesc.Width + 1 >= targetDesc.Width;
-			if (fullSize)
-				depthScale = upscaling.loaded ? upscaling.resolutionScale : float2{ 1.0f, 1.0f };
-		}
-	}
-	const float reverseZ = globals::features::reverseZ.IsActive() ? 1.0f : 0.0f;
-	frameData.DepthParams = float4{ depthSize.x * depthScale.x, depthSize.y * depthScale.y, reverseZ, depthSRV ? 1.0f : 0.0f };
-	const float overlayMode = pqUILayer ? kLensModeUIOverlay : (uiLayer ? kLensModeUI : kLensModeScene);
-	frameData.Output = float4{ overlayMode, kContrastPivot, encoding, uiGain };
-	frameConstants->Update(frameData);
-
-	auto copyScene = [&](bool a_mips) {
-		context->OMSetRenderTargets(0, nullptr, nullptr);
-		context->CopySubresourceRegion(sceneCopy->resource.get(), 0, 0, 0, 0, target.texture, 0, nullptr);
-		if (a_mips && sceneCopy->desc.MipLevels > 1)
-			context->GenerateMips(sceneCopy->srv.get());
-	};
-
-	if (needsCopy)
-		copyScene(sceneActive ? sceneNeedsMips : lensNeedsMips);
-	else
-		context->OMSetRenderTargets(0, nullptr, nullptr);
-
-	if (lightsActive && depthSRV && visibility && visibilityConstants) {
-		if (auto cs = visibilityShader.get()) {
-			const float alpha = 1.0f - std::exp(-kVisibilityRate * deltaTime);
-			for (auto& light : visibilityData.Lights)
-				light.w = alpha;
-			visibilityData.DepthParams = float4{ depthSize.x * depthScale.x, depthSize.y * depthScale.y, reverseZ, 1.0f - std::exp(-kVisibilityFallRate * deltaTime) };
-			visibilityData.DepthSize = float4{ depthSize.x, depthSize.y, 0.0f, 0.0f };
-			visibilityConstants->Update(visibilityData);
-
-			ID3D11Buffer* buffer = visibilityConstants->CB();
-			ID3D11UnorderedAccessView* uav = visibility->uav.get();
-			context->CSSetShader(cs, nullptr, 0);
-			context->CSSetConstantBuffers(0, 1, &buffer);
-			context->CSSetShaderResources(0, 1, &depthSRV);
-			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			context->Dispatch(1, 1, 1);
-
-			ID3D11ShaderResourceView* nullSRV = nullptr;
-			ID3D11UnorderedAccessView* nullUAV = nullptr;
-			context->CSSetShaderResources(0, 1, &nullSRV);
-			context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
-			visibilityCleared = false;
-		}
-	}
-
-	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, frameData.Resolution.x, frameData.Resolution.y, 0.0f, 1.0f };
-	context->RSSetViewports(1, &viewport);
-	context->RSSetState(rasterizerState.get());
-	context->OMSetDepthStencilState(depthStencilState.get(), 0);
-	context->IASetInputLayout(nullptr);
-	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	context->VSSetShader(vertexShader.get(), nullptr, 0);
-	context->HSSetShader(nullptr, nullptr, 0);
-	context->DSSetShader(nullptr, nullptr, 0);
-	context->GSSetShader(nullptr, nullptr, 0);
-
-	ID3D11Buffer* frameBuffer = frameConstants->CB();
-	ID3D11SamplerState* samplers[kLensSamplerCount] = { linearSampler.get(), wrapSampler.get() };
-	context->PSSetConstantBuffers(0, 1, &frameBuffer);
-	context->PSSetSamplers(0, kLensSamplerCount, samplers);
-
-	ID3D11ShaderResourceView* sceneSRV = sceneCopy && needsCopy ? sceneCopy->srv.get() : nullptr;
-	if (sceneActive) {
-		ID3D11RenderTargetView* renderTarget = target.rtv;
-		context->OMSetRenderTargets(1, &renderTarget, nullptr);
-		context->OMSetBlendState(opaqueBlend.get(), nullptr, 0xFFFFFFFF);
-		ID3D11ShaderResourceView* resources[2] = { sceneSRV, depthSRV };
-		context->PSSetShaderResources(0, 2, resources);
-		context->PSSetShader(scenePixelShader.get(), nullptr, 0);
-		context->Draw(3, 0);
-	}
-
-	if (lensDraws) {
-		if (sceneActive) {
-			ID3D11ShaderResourceView* nullResources[2] = {};
-			context->PSSetShaderResources(0, 2, nullResources);
-			copyScene(lensNeedsMips);
-		}
-		ID3D11ShaderResourceView* resources[kLensResourceCount] = { sceneSRV, depthSRV, visibility ? visibility->srv.get() : nullptr,
-			lensDirt ? lensDirt->srv.get() : nullptr, frostMask ? frostMask->srv.get() : nullptr };
-		context->PSSetShaderResources(0, kLensResourceCount, resources);
-
-		float currentMode = overlayMode;
-		auto setMode = [&](float a_mode) {
-			if (currentMode != a_mode) {
-				currentMode = a_mode;
-				frameData.Output.x = a_mode;
-				frameConstants->Update(frameData);
-			}
-		};
-		auto drawLens = [&](const PassDraw& a_draw) {
-			if (!a_draw.overlay && !a_draw.additive)
-				return;
-			context->PSSetShader(a_draw.shader, nullptr, 0);
-			if (a_draw.overlay) {
-				setMode(overlayMode);
-				context->OMSetRenderTargets(1, &lensTarget, nullptr);
-				context->OMSetBlendState(uiLayer ? lensUIBlend.get() : lensSceneBlend.get(), nullptr, 0xFFFFFFFF);
-				context->Draw(3, 0);
-			}
-			if (a_draw.additive) {
-				setMode(kLensModeSceneAdditive);
-				ID3D11RenderTargetView* renderTarget = target.rtv;
-				context->OMSetRenderTargets(1, &renderTarget, nullptr);
-				context->OMSetBlendState(lensSceneBlend.get(), nullptr, 0xFFFFFFFF);
-				context->Draw(3, 0);
-			}
-		};
-		drawLens(weatherDraw);
-		drawLens(combatDraw);
-	}
-
-	ID3D11ShaderResourceView* nullResources[kLensResourceCount] = {};
-	context->PSSetShaderResources(0, kLensResourceCount, nullResources);
-	profiler->EndPass();
+	const float deltaTime = std::clamp(CS_ENGINE_READ(Timer, CapturePoint, RE::GetSecondsSinceLastFrame()), 0.0f, 0.1f);
+	self.UpdateFrame(deltaTime, menus.paused);
+	a_builder.Set(self.MakeBlock(deltaTime));
 }
 
 void CameraFX::DrawSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	auto featureDisabled = Util::DisableGuard(!settings.Enabled);
 
@@ -1547,6 +1064,7 @@ void CameraFX::DrawDebugSection()
 	Util::DebugSection section;
 	if (!section)
 		return;
+	const std::scoped_lock lock(settingsLock);
 
 	ImGui::Text(T(TKEY("debug_modifiers"), "Modifiers: %zu"), modifierFrame.captures.size());
 	if (!modifierFrame.captures.empty() && ImGui::BeginTable("##CameraFXModifiers", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
@@ -1578,7 +1096,7 @@ void CameraFX::DrawDebugSection()
 	const auto& weatherState = weather.Get();
 	const auto& combatState = combat.Get();
 	ImGui::TextWrapped(T(TKEY("debug_weather"), "Rain %.2f  Roof exposure %.2f  Sheet %.2f  Splash %.2f  Entry fog %.2f  Condensation %.2f"), weatherState.rain, weatherState.exposure, weatherState.sheet, weatherState.splash, weatherState.entryFog, weatherState.condensation);
-	ImGui::TextWrapped(T(TKEY("debug_water_state"), "Underwater %d  Swimming %d  Frost map %d  Dirt map %d"), weatherState.underwater ? 1 : 0, weatherState.swimming ? 1 : 0, frostMask ? 1 : 0, lensDirt ? 1 : 0);
+	ImGui::TextWrapped(T(TKEY("debug_water_state"), "Underwater %d  Swimming %d"), weatherState.underwater ? 1 : 0, weatherState.swimming ? 1 : 0);
 	ImGui::TextWrapped(T(TKEY("debug_atmosphere"), "Ash %.2f  Dust %.2f  Embers %.2f  Heat %.2f  Breath cold %.2f"), weatherState.ash, weatherState.dust, weatherState.embers, weatherState.heat, weatherState.breathCold);
 	ImGui::TextWrapped(T(TKEY("debug_combat"), "Splats %zu  Flash %.2f  Shock %.2f  Lasting shock %.2f  Fire %.2f  Exertion %.2f"), combatState.splats.size(), combatState.flash, combatState.shock, combatState.shockLasting, combatState.fire, combatState.exertion);
 	ImGui::TextWrapped(T(TKEY("debug_blur"), "Hit blur %.2f  Transformation %.2f (%s, %.1f s)"), combatState.hitBlur, beastLevel,
@@ -1587,6 +1105,7 @@ void CameraFX::DrawDebugSection()
 
 void CameraFX::LoadSettings(json& o_json)
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = o_json;
 	const Settings defaults{};
 	auto sanitize = [](float& a_value, float a_default, float a_min, float a_max) {
@@ -1619,6 +1138,7 @@ void CameraFX::SaveSettings(json& o_json)
 
 void CameraFX::RestoreDefaultSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = {};
 }
 

@@ -120,7 +120,7 @@ namespace SceneRenderer::SceneCapture
 	};
 
 	// The integer extra datas features may have the geometry record keep (Api::InstallContext::DeclareGeometryExtra).
-	inline constexpr std::size_t kGeometryExtraSlots = 2;
+	inline constexpr std::size_t kGeometryExtraSlots = 3;
 
 	struct GeometryRecord
 	{
@@ -172,7 +172,7 @@ namespace SceneRenderer::SceneCapture
 		winrt::com_ptr<ID3D11Buffer> altIndexHeld;
 		std::uint32_t altPrimCount = 0;
 		static constexpr std::int64_t kNoExtra = -1, kWrongExtra = -2;
-		std::array<std::int64_t, kGeometryExtraSlots> extraValues = { kNoExtra, kNoExtra };  // by GeometryExtraId::index
+		std::array<std::int64_t, kGeometryExtraSlots> extraValues = { kNoExtra, kNoExtra, kNoExtra };  // by GeometryExtraId::index
 		// materialProjection (16), materialParams (4), materialScale, normalDampener.
 		std::array<float, 22> multiParams{};
 		// Compared by triangles, since object LOD's rebuild moves run starts but not triangles.
@@ -234,7 +234,7 @@ namespace SceneRenderer::SceneCapture
 		const void* material = nullptr;
 		float materialAlpha = 1.0f;  // a material port's is 0 or 1 (Extensions::PortMaterialAlpha)
 		std::uint32_t feature = 0;
-		std::uint16_t contributorBits = 0;
+		std::uint32_t contributorBits = 0;
 		const void* diffuseView = nullptr;
 		// Held because a texture swap may free the view before the scene work binds it. Not compared.
 		winrt::com_ptr<ID3D11ShaderResourceView> diffuseHeld;

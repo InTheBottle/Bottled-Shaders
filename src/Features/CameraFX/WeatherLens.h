@@ -11,6 +11,14 @@ namespace CameraFXLens
 		float dust = 0.0f;
 	};
 
+	/** @brief What the render thread knows around the camera. */
+	struct Surroundings
+	{
+		float2 windDirection{};
+		float windSpeed = 0.0f;
+		float fireDistance = std::numeric_limits<float>::max();
+	};
+
 	struct WeatherOptions
 	{
 		bool rain = true;
@@ -24,6 +32,7 @@ namespace CameraFXLens
 		bool atmosphere = true;
 		float atmosphereStrength = 1.0f;
 		float coldTheme = 0.0f;
+		Surroundings surroundings;
 	};
 
 	struct WeatherState

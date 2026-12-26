@@ -146,7 +146,7 @@ namespace RenderGraph::Frame::Recipes::Table
 				// Shadow map clears DCLF's shadow view does not host, in frames where it draws none of them. Before the volumetric shadows read them.
 				{ .anchor = Anchor::EngineShadowClear, .clients = { "cs.engine.skeleton.shadow@pre-depth-shadows" } },
 				{ .anchor = Anchor::EarlyPrepass,
-					.clients = { "cs.cloud-shadows.layers", "cs.emat.terrain-vt.ground", "cs.grass-collision", "cs.ice-cover", "cs.llf.local-shadows", "cs.physical-sky.luts", "cs.terrain-blending.terrain-depth-clear",
+					.clients = { "cs.cloud-shadows.layers", "cs.emat.terrain-vt.ground", "cs.grass-collision", "cs.ice-cover", "cs.llf.local-shadows", "cs.night-eye.masks", "cs.physical-sky.luts", "cs.terrain-blending.terrain-depth-clear",
 						"cs.terrain-shadows", "cs.true-pbr.glints", "cs.volumetric-shadows" },
 					.whole = true },
 				{ .anchor = Anchor::EngineFrameClear, .clients = { "cs.engine.skeleton.frame@pre-depth" } },
@@ -345,6 +345,8 @@ namespace RenderGraph::Frame::Recipes::Table
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.imagespace.post.hdr" } },
 				{ .anchor = Anchor::Tonemap, .clients = { "cs.effects11", "cs.pp" } },
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.imagespace.post.final", "cs.engine.skeleton.frame@post-chain" } },
+				// The vision and lens effects over the finished scene (FinishedScene.h), before anything copies it.
+				{ .anchor = Anchor::EngineDraws, .clients = { "cs.night-eye", "cs.camera-fx" } },
 				// Upscaling::AroundEndOfFrame, after the post chain: kFRAMEBUFFER without the HUD, with the pre-exposure divided out. Then frame
 				// generation's inputs pass, which reads the hudless copy (a whole anchor's taps all reach its first step).
 				// FlickerScope's instances (test runs only) read the clean scene here too.
@@ -390,7 +392,7 @@ namespace RenderGraph::Frame::Recipes::Table
 			} },
 			.opensLast = true,
 			.switchesEverySlot = true,
-			.worldSteps = 10,
+			.worldSteps = 11,
 			.commit = "just before the present",
 			.commitSite = "the present hook, after the capture and before the present (Hooks.cpp)",
 			.epochs = { Own(StageSegment(SegmentId::Ui)) } },

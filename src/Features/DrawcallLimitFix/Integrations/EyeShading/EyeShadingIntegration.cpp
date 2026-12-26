@@ -19,13 +19,13 @@ namespace DCLF::Integrations::EyeShading
 		// Its bit in the node records' facts, set at install before any capture.
 		Api::ReferenceFactId humanEyesFact;
 
-		std::uint16_t CaptureTexture(const RE::BSShaderProperty& a_property)
+		std::uint32_t CaptureTexture(const RE::BSShaderProperty& a_property)
 		{
 			const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(a_property.material);  // lifetime-ok: the held property's own material
 			if (!material || !material->diffuseTexture)
 				return 0;
 			const std::string_view path = material->diffuseTexture->name.c_str();
-			return static_cast<std::uint16_t>((Util::EyeGeometry::IsEyeTexture(path) ? kEyeTexture : 0) | (Util::EyeGeometry::IsLashTexture(path) ? kLashTexture : 0));
+			return ((Util::EyeGeometry::IsEyeTexture(path) ? kEyeTexture : 0) | (Util::EyeGeometry::IsLashTexture(path) ? kLashTexture : 0));
 		}
 
 		bool IsEye(const Api::LightingJoinView& a_view)

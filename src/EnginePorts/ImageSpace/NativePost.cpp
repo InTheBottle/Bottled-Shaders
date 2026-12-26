@@ -8,6 +8,7 @@
 // The globals are SE/AE pairs. SE's were matched statically and are untested at runtime.
 
 #include "EnginePorts/ImageSpace/NativePost.h"
+#include "Features/FinishedScene.h"
 #include "Features/HDRDisplay.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Upscaling/LegacyRenderScale.h"
@@ -1521,7 +1522,11 @@ namespace RenderGraph::Engine::ImageSpace
 				RunLensFlares();
 			}
 			RunComposites();
-			const auto endOfFrame = [&] { Frame::PostChain::RunEndOfFrame(RE::RENDER_TARGET::kMAIN, static_cast<std::int32_t>(a_target)); };
+			const auto endOfFrame = [&] {
+				Frame::PostChain::RunEndOfFrame(RE::RENDER_TARGET::kMAIN, static_cast<std::int32_t>(a_target));
+				if (a_target == static_cast<std::uint32_t>(RE::RENDER_TARGET::kFRAMEBUFFER))
+					FinishedScene::Run();
+			};
 			if (globals::features::upscaling.loaded)
 				Upscaling::AroundEndOfFrame(endOfFrame);
 			else {

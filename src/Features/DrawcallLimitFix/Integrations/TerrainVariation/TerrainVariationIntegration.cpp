@@ -19,7 +19,7 @@ namespace DCLF::Integrations::TerrainVariation
 		constexpr std::uint64_t kExcludedFlags = static_cast<std::uint64_t>(Flag::kMultiTextureLandscape) | static_cast<std::uint64_t>(Flag::kLODLandscape) |
 		                                         static_cast<std::uint64_t>(Flag::kDecal) | static_cast<std::uint64_t>(Flag::kDynamicDecal);
 
-		std::uint16_t CaptureTexture(const RE::BSShaderProperty& a_property)
+		std::uint32_t CaptureTexture(const RE::BSShaderProperty& a_property)
 		{
 			auto& variation = globals::features::terrainVariation;
 			const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(a_property.material);
@@ -27,7 +27,7 @@ namespace DCLF::Integrations::TerrainVariation
 			if (!variation.loaded || !material || !material->diffuseTexture ||
 				material->textureClampMode != static_cast<std::int32_t>(RE::BSGraphics::TextureAddressMode::kWrapSWrapT))
 				return 0;
-			return variation.IsLandscapeDiffuseTexture(material->diffuseTexture->name) ? kLandscapeTexture : std::uint16_t(0);
+			return variation.IsLandscapeDiffuseTexture(material->diffuseTexture->name) ? kLandscapeTexture : std::uint32_t(0);
 		}
 
 		// Alpha tested meshes are foliage cards and decals, where shifting UVs would be destructive.

@@ -1,17 +1,19 @@
 #pragma once
 
-#include "Buffer.h"
 #include "CameraFX/CombatLens.h"
 #include "CameraFX/Modifiers.h"
 #include "CameraFX/WeatherLens.h"
-#include "Utils/AsyncShaderSet.h"
+#include "RenderGraph/Frame/Observed.h"
+#include "RenderGraph/RasterProgram.h"
+#include "Snapshot/FrameSnapshot.h"
+
+#include <mutex>
 
 struct CameraFX : Feature
 {
 	virtual inline std::string GetName() override { return "Camera FX"; }
 	virtual std::string GetDisplayName() override { return T("feature.camera_fx.name", "Camera FX"); }
 	virtual inline std::string GetShortName() override { return "CameraFX"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kPostProcessing; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
@@ -75,6 +77,7 @@ struct CameraFX : Feature
 		bool PhotosensitiveSafe = true;
 	};
 
+	/** @brief Common.hlsli's CameraFXFrame. The commit writes Resolution, SunScreen.w, Blur, DepthParams, CameraData, Output and LensLook.yz. */
 	struct FrameData
 	{
 		float4 Resolution;
@@ -107,6 +110,8 @@ struct CameraFX : Feature
 		float4 Blurs;
 		float4 Transform;
 		float4 Splats[CameraFXLens::kMaxSplats * 2];
+
+		bool operator==(const FrameData&) const = default;
 	};
 	static_assert(sizeof(FrameData) % 16 == 0);
 
@@ -114,15 +119,35 @@ struct CameraFX : Feature
 	{
 		float4 Lights[3];
 		float4 DepthParams;
-		float4 DepthSize;
 	};
 	static_assert(sizeof(VisibilityData) % 16 == 0);
+
+	/** @brief A world frame's effects. It is set while Camera FX is on, with or without anything to show. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::CameraFX;
+
+		FrameData frame;
+		std::array<float4, 3> lights;
+		float deltaTime = 0.0f;
+		float blurRadius = 0.0f;  // the game's units
+		float doubleVision = 0.0f;
+		float dofStrength = 0.0f;
+		bool scene = false;
+		bool weatherLens = false;
+		bool combatLens = false;
+		bool lightsActive = false;
+		bool frost = false;
+		bool sceneMips = false;
+		bool lensMips = false;
+
+		bool operator==(const Block&) const = default;
+	};
 
 	Settings settings;
 
 	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
-	virtual void Load() override;
+	virtual void Prepass() override;
 	virtual void PostPostLoad() override;
 	virtual void DataLoaded() override;
 	virtual void GameLoaded() override;
@@ -133,59 +158,42 @@ struct CameraFX : Feature
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
+	static void Capture(Snapshot::Builder& a_builder);
+	/** @brief Whether Camera FX draws the game's imagespace modifiers itself this frame. Game thread. */
 	bool TakesOverModifiers() const;
-	void DrawBeforeInterface();
-	void MarkWorldPostProcessed();
-
-	struct SceneTarget
-	{
-		ID3D11Texture2D* texture = nullptr;
-		ID3D11RenderTargetView* rtv = nullptr;
-		bool hdr = false;
-	};
-
-	/** @brief The scene the interface draws over: HDR scene, frame generation buffer or framebuffer; empty if unusable. */
-	SceneTarget GetSceneTarget() const;
-
-	/** @brief How that scene is encoded: 0 gamma, 1 linear BT.709, 2 linear BT.2020. */
-	float GetSceneEncoding(bool a_hdrTarget) const;
 
 private:
-	struct LensPass
+	/** @brief What the frame's update reads that the render thread owns, sampled in Prepass. */
+	struct RenderInputs
 	{
-		bool overlay = false;
-		bool additive = false;
+		CameraFXModifiers::Blend blend;
+		CameraFXLens::Surroundings surroundings;
 	};
 
-	ID3D11RenderTargetView* GetLensTarget(const SceneTarget& a_scene, bool& o_uiLayer) const;
-	bool EnsureSceneCopy(const D3D11_TEXTURE2D_DESC& a_desc);
-	void EnsureLensTextures(bool a_needFrost, float a_deltaTime);
-	void UpdateFrame(float a_deltaTime, bool a_hasDepth);
+	void UpdateFrame(float a_deltaTime, bool a_paused);
+	Block MakeBlock(float a_deltaTime) const;
 	void UpdateLights(RE::Sky* a_sky);
 	void UpdateThemeClocks(float a_deltaTime);
 	float UpdateLowHealth(float a_presence, float a_step);
 	void ResetGameState();
 
-	bool EnsurePipeline();
-
 	std::array<bool, CameraFXModifiers::kThemeCount> GetEnabledThemes() const;
-	static bool IsMenuSceneOpen();
 
 	CameraFXLens::WeatherLens weather;
 	CameraFXLens::CombatLens combat;
 	CameraFXModifiers::Frame modifierFrame;
 	CameraFXModifiers::Resolved resolved;
 
+	std::mutex settingsLock;
+	RenderInputs renderInputs;
 	FrameData frameData{};
-	VisibilityData visibilityData{};
+	std::array<float4, 3> lights{};
 	bool sceneActive = false;
-	bool lensActive = false;
 	bool lightsActive = false;
-	LensPass weatherPass;
-	LensPass combatPass;
+	bool weatherLens = false;
+	bool combatLens = false;
 	bool sceneNeedsMips = false;
 	bool lensNeedsMips = false;
-	bool visibilityCleared = true;
 
 	float time = 0.0f;
 	float frost = 0.0f;
@@ -206,45 +214,18 @@ private:
 	float sunAmount = 0.0f;
 	std::array<float, 2> moonAmount{};
 	std::array<float, CameraFXModifiers::kThemeCount> themeLevels{};
-	float idleSeconds = 0.0f;
-	float frostIdleSeconds = 0.0f;
-	float frostAspect = 0.0f;
 	float windOffset = 0.0f;
-	uint32_t lastDrawnFrame = UINT32_MAX;
-	uint32_t worldPostProcessedFrame = UINT32_MAX;
-	bool worldPostProcessSeen = false;
-
-	eastl::unique_ptr<Texture2D> sceneCopy;
-	eastl::unique_ptr<Texture2D> visibility;
-	eastl::unique_ptr<Texture2D> lensDirt;
-	eastl::unique_ptr<Texture2D> frostMask;
-	eastl::unique_ptr<ConstantBuffer> frameConstants;
-	eastl::unique_ptr<ConstantBuffer> visibilityConstants;
-
-	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	winrt::com_ptr<ID3D11SamplerState> wrapSampler;
-	winrt::com_ptr<ID3D11BlendState> opaqueBlend;
-	winrt::com_ptr<ID3D11BlendState> lensSceneBlend;
-	winrt::com_ptr<ID3D11BlendState> lensUIBlend;
-	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
-	winrt::com_ptr<ID3D11DepthStencilState> depthStencilState;
-	winrt::com_ptr<ID3D11VertexShader> vertexShader;
-	winrt::com_ptr<ID3D11PixelShader> scenePixelShader;
-	winrt::com_ptr<ID3D11PixelShader> lensPixelShader;
-	winrt::com_ptr<ID3D11PixelShader> combatLensPixelShader;
-	winrt::com_ptr<ID3D11ComputeShader> visibilityShader;
-	winrt::com_ptr<ID3D11ComputeShader> dirtBakeShader;
-	winrt::com_ptr<ID3D11ComputeShader> frostBakeShader;
-	Util::AsyncShaderSet shaders;
-	bool shadersQueued = false;
-	bool dirtBakeFailed = false;
-	bool frostBakeFailed = false;
-	bool pipelineReady = false;
-	bool pipelineFailureLogged = false;
-	bool sceneCopyFailed = false;
-	UINT failedCopyWidth = 0;
-	UINT failedCopyHeight = 0;
-	DXGI_FORMAT failedCopyFormat = DXGI_FORMAT_UNKNOWN;
-	bool sceneTargetAvailable = true;
 	bool clearedAtMainMenu = false;
+	std::atomic<bool> takesOver{ false };
+	std::atomic<std::uint64_t> drawnSnapshot{ 0 };
+
+	std::unique_ptr<RenderGraph::Frame::Observed<bool>> enabled;
+	RenderGraph::Frame::DeclaredTexture2D sceneCopy;
+	RenderGraph::Frame::DeclaredTexture2D visibility;
+	RenderGraph::Frame::DeclaredTexture2D lensDirt;
+	RenderGraph::Frame::DeclaredTexture2D frostMask;
+	RenderGraph::Frame::DeclaredProgram<RasterProgram> sceneProgram;
+	RenderGraph::Frame::DeclaredProgram<RasterProgram> weatherProgram;
+	RenderGraph::Frame::DeclaredProgram<RasterProgram> combatProgram;
+	RenderGraph::Frame::DeclaredClient client;
 };

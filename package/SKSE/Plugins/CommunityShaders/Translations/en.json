@@ -940,7 +940,7 @@
     "feature.camera_fx.debug_theme": "Theme",
     "feature.camera_fx.debug_themes": "Low health %.2f  Exhaustion %.2f  Hunger %.2f  Poison %.2f",
     "feature.camera_fx.debug_tint_fade": "Tint %.2f  Fade %.2f  Blur %.2f  Double vision %.2f",
-    "feature.camera_fx.debug_water_state": "Underwater %d  Swimming %d  Frost map %d  Dirt map %d",
+    "feature.camera_fx.debug_water_state": "Underwater %d  Swimming %d",
     "feature.camera_fx.debug_weather": "Rain %.2f  Roof exposure %.2f  Sheet %.2f  Splash %.2f  Entry fog %.2f  Condensation %.2f",
     "feature.camera_fx.description": "Replaces the game's screen effects with lens and camera effects that stay correct with upscaling and frame generation.",
     "feature.camera_fx.elemental": "Elemental Hits",

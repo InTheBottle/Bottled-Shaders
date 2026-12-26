@@ -16,7 +16,6 @@ feature's row here, when its port lands.
 | Radiance Reflections | Compute after Radiance Cascades | Compute passes, after Radiance Cascades |
 | Neural Rendering | Compute, `SetupGeometry`, draws in `RenderPassImmediately` | Compute passes and a per-object record value |
 | Particle Simulation | Compute and draws inside `RenderEffects` | Compute passes and a draw family |
-| Camera FX, Night Eye | Passes around `Main::PostProcessing` and the interface | Stages in Post Processing's chain |
 | Fur Shells | Repeated draws of a shape in `DrawIndexed` | A draw family |
 | Soft Body | Extra vertex data bound in `SetupGeometry` | A vertex stream in the scene renderer, in the depth, shadow and colour builds |
 

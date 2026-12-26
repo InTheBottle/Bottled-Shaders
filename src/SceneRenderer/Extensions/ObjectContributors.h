@@ -46,7 +46,7 @@ namespace SceneRenderer::Api
 		const SceneCapture::PropertyRecord& property;
 		const SceneCapture::LeafView& leaf;
 		std::uint32_t referenceFacts = 0;  // each ReferenceFactId's bits
-		std::uint16_t contributorBits = 0;
+		std::uint32_t contributorBits = 0;
 
 		std::uint64_t PropertyFlags() const { return property.flags; }  // BSShaderProperty::EShaderPropertyFlag bits
 		bool Fact(ReferenceFactId a_fact) const { return a_fact.index < 32 && ((referenceFacts >> a_fact.index) & 1u); }
@@ -267,7 +267,7 @@ namespace SceneRenderer::Extensions
 	/** @brief Most reference facts. They share the node record's 32 fact bits. Grow it before registering more. */
 	inline constexpr std::size_t kReferenceFactSlots = 16;
 	/** @brief Most property bits registrations. They share the property record's 16 contributor bits. */
-	inline constexpr std::size_t kPropertyBitsSlots = 4;
+	inline constexpr std::size_t kPropertyBitsSlots = 5;
 	/** @brief Most Lighting object flags. Grow it before registering more. */
 	inline constexpr std::size_t kLightingObjectFlagSlots = 2;
 	/** @brief Most feature object bits, one per bit of the word. */
@@ -295,7 +295,7 @@ namespace SceneRenderer::Extensions
 	struct PropertyBitsEntry
 	{
 		std::string name;
-		std::uint16_t bits = 0;
+		std::uint32_t bits = 0;
 		decltype(Api::PropertyBits::capture) capture = nullptr;
 		bool ports = false;
 	};
@@ -318,7 +318,7 @@ namespace SceneRenderer::Extensions
 		float (*projectedValue)(const Api::LightingJoinView& a_view) = nullptr;  // null means 0
 		std::array<PropertyBitsEntry, kPropertyBitsSlots> propertyBits{};
 		std::uint32_t propertyBitsCount = 0;
-		std::uint16_t propertyBitsTaken = 0;
+		std::uint32_t propertyBitsTaken = 0;
 		std::array<Api::LightingObjectFlag, kLightingObjectFlagSlots> objectFlags{};
 		std::uint32_t objectFlagCount = 0;
 		std::array<Api::FeatureObjectBit, kFeatureObjectBitSlots> featureBits{};
@@ -354,7 +354,7 @@ namespace SceneRenderer::Extensions
 		return value ? value(a_view) : 0.0f;
 	}
 	/** @brief Every property bits capture's bits of a_property. */
-	std::uint16_t CapturePropertyBits(const RE::BSShaderProperty& a_property, bool a_port);
+	std::uint32_t CapturePropertyBits(const RE::BSShaderProperty& a_property, bool a_port);
 	/** @brief Per join. The object flags whose applies holds for a_view. */
 	std::uint32_t LightingObjectFlagsOf(const Api::LightingJoinView& a_view);
 	/** @brief Per join. The feature object bits whose applies holds for a_view. */

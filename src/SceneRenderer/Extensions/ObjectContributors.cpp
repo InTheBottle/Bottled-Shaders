@@ -58,13 +58,13 @@ namespace SceneRenderer::Extensions
 		return facts;
 	}
 
-	std::uint16_t CapturePropertyBits(const RE::BSShaderProperty& a_property, bool a_port)
+	std::uint32_t CapturePropertyBits(const RE::BSShaderProperty& a_property, bool a_port)
 	{
 		const auto& rules = RegisteredLightingJoinRules();
-		std::uint16_t bits = 0;
+		std::uint32_t bits = 0;
 		for (std::uint32_t i = 0; i < rules.propertyBitsCount; ++i)
 			if (!a_port || rules.propertyBits[i].ports)
-				bits = static_cast<std::uint16_t>(bits | (rules.propertyBits[i].capture(a_property) & rules.propertyBits[i].bits));
+				bits |= rules.propertyBits[i].capture(a_property) & rules.propertyBits[i].bits;
 		return bits;
 	}
 

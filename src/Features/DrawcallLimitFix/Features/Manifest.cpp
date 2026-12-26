@@ -30,6 +30,7 @@
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/InteriorSun.h"
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/WindowEntries.h"
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LightLimitFix.h"
+#include "Features/DrawcallLimitFix/Integrations/NightEye/NightEye.h"
 #include "Features/DrawcallLimitFix/Integrations/PhysicalSky/PhysicalSky.h"
 #include "Features/DrawcallLimitFix/Integrations/ScreenSpaceShadows/ScreenSpaceShadows.h"
 #include "Features/DrawcallLimitFix/Integrations/Skylighting/Skylighting.h"
@@ -175,6 +176,7 @@ namespace DCLF::Features
 			Integrations::SnowCover::kLandVerticesRegister,
 			Integrations::SnowCover::kBreakMapRegister,
 			Integrations::SnowCover::kDetailRegister,
+			Integrations::NightEye::kMaskAtlasRegister,
 		};
 
 		constexpr bool FrameTextureRegistersValid()
@@ -197,6 +199,7 @@ namespace DCLF::Features
 		constexpr std::uint32_t kFrameDataRegisters[] = {
 			Shadows::Sun::kShadowLightRegister,
 			Integrations::SnowCover::kLandscapeRegister,
+			Integrations::NightEye::kMaskTableRegister,
 		};
 
 		// Every graph buffer register range (Api::FrameGraphBuffers). None may be Core's, a frame binding's, a frame texture's or another's.
@@ -374,14 +377,24 @@ namespace DCLF::Features
 			Integrations::SnowCover::kHarvestable,
 			Integrations::SnowCover::kRooftop,
 			Integrations::SnowCover::kLodTree,
+			Integrations::NightEye::kEyeshine,
+			Integrations::NightEye::kActor,
+			Integrations::NightEye::kEnemy,
+			Integrations::NightEye::kAlly,
+			Integrations::NightEye::kMaskObjectBit << 0,
+			Integrations::NightEye::kMaskObjectBit << 1,
+			Integrations::NightEye::kMaskObjectBit << 2,
+			Integrations::NightEye::kMaskObjectBit << 3,
+			Integrations::NightEye::kMaskObjectBit << 4,
 		};
 
 		// Every property bits registration's bits of the Lighting property record. None another's.
-		constexpr std::uint16_t kPropertyBits[] = {
+		constexpr std::uint32_t kPropertyBits[] = {
 			Integrations::TruePBR::kGlints | Integrations::TruePBR::kPbrObject | Integrations::TruePBR::kPbrLandscape,
 			Integrations::InteriorSun::kPaneRule,
 			Integrations::TerrainVariation::kLandscapeTexture,
 			Integrations::EyeShading::kEyeTexture | Integrations::EyeShading::kLashTexture,
+			Integrations::NightEye::kRelationBits | Integrations::NightEye::kMaskBits,
 		};
 
 		constexpr bool PropertyBitsValid()

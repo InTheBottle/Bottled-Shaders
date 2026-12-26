@@ -5,6 +5,12 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "FeatureCategories.h"
+#include "Features/NightEye/EyeshineMasks.h"
+#include "RenderGraph/Frame/Observed.h"
+#include "RenderGraph/RasterProgram.h"
+#include "Snapshot/FrameSnapshot.h"
+
+#include <shared_mutex>
 
 /** @brief Adjustable Night Eye vision with eyeshine and actor highlighting, ported from Truly Night Eye. */
 struct NightEye : Feature
@@ -53,10 +59,45 @@ struct NightEye : Feature
 	STATIC_ASSERT_ALIGNAS_16(GeometrySettings);
 	static_assert(sizeof(GeometrySettings) == 80);
 
+	/** @brief NightEye.hlsl's cbuffer. The commit writes the frame's size and encoding. */
+	struct alignas(16) GradeSettings
+	{
+		float4 ExposureGammaLiftStrength;
+		float4 Tint;
+		float4 VFX;
+		float4 BufferDim;
+		float4 Anaglyph;
+		float4 AnaglyphLeft;
+		float4 AnaglyphRight;
+		float4 HDRData;
+	};
+	static_assert(sizeof(GradeSettings) == 128);
+
+	/** @brief The vision while it shows. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::NightEye;
+
+		GeometrySettings geometry;
+		GradeSettings grade;
+
+		bool operator==(const Block& a_other) const { return std::memcmp(this, &a_other, sizeof(Block)) == 0; }
+	};
+
+	/** @brief What an actor is to the player. kNone is anything the actor vision leaves alone. */
+	enum class Relation : std::uint8_t
+	{
+		kNone,
+		kNeutral,
+		kEnemy,
+		kAlly
+	};
+
+	using EyeshineMasks = ::EyeshineMasks;
+
 	virtual inline std::string GetName() override { return "Night Eye"; }
 	virtual std::string GetDisplayName() override { return T("feature.night_eye.name", "Night Eye"); }
 	virtual inline std::string GetShortName() override { return "NightEye"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetShaderDefineName() override { return "NIGHT_EYE"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kPostProcessing; }
 
@@ -77,14 +118,13 @@ struct NightEye : Feature
 				T("feature.night_eye.key_feature_5", "Infrared and Predator actor vision") } };
 	}
 
-	/** @brief Creates the post-process states and compiles the Night Eye shaders. */
+	/** @brief Declares the grade's pass and program and the eyeshine mask atlas. */
 	virtual void SetupResources() override;
-	/** @brief Resolves the Night Eye magic effects and reads the eyeshine mask table. */
+	/** @brief Resolves the Night Eye magic effects and reads the eyeshine masks. */
 	virtual void DataLoaded() override;
-	/** @brief Clears the active state and actor relationships after a save loads. */
-	virtual void GameLoaded() override;
-	/** @brief Advances the Night Eye transition and schedules the active-effect query. */
-	virtual void Reset() override;
+	virtual void PostPostLoad() override;
+	/** @brief Builds the grade's program when the scene's format changed or a reload was asked for. */
+	virtual void Prepass() override;
 	/** @brief Draws the Night Eye controls. */
 	virtual void DrawSettings() override;
 	/** @brief Serializes Night Eye settings. */
@@ -95,79 +135,70 @@ struct NightEye : Feature
 	virtual void RestoreDefaultSettings() override;
 	/** @brief Recompiles the Night Eye post-process shader. */
 	virtual void ClearShaderCache() override;
-	virtual void PostPostLoad() override;
 
-	/** @brief Grades the finished scene in place, just before the interface draws, while a Night Eye effect is active. */
-	void DrawBeforeInterface();
-	/** @brief Notes that the world was post-processed this frame, so freeze-frame menus are not graded repeatedly. */
-	void MarkWorldPostProcessed();
-	/** @brief Tags a Lighting or Effect draw for eyeshine and actor vision, and binds its eyeshine mask. */
-	void SetupGeometry(RE::BSRenderPass* a_pass);
+	static void Capture(Snapshot::Builder& a_builder);
 	/** @brief Returns the per-frame eyeshine and actor vision values for the feature buffer. */
 	GeometrySettings GetCommonBufferData() const;
 
 	/** @brief Returns true while a Night Eye effect is active on the player. */
 	bool IsEffectActive() const { return active.load(std::memory_order_acquire); }
-	/** @brief Returns the current Night Eye blend, from 0 when inactive to 1 when fully faded in. */
-	float GetActivation() const { return activation; }
+	/** @brief What the actor a property belongs to is to the player, while the actor vision shows. Any thread. */
+	Relation RelationOf(const RE::BSShaderProperty* a_property) const;
+	/** @brief Whether a shape's name says it is an eye. */
+	static bool IsEyeName(std::string_view a_name);
 	bool ReplacesImageSpaceModifier(const RE::TESImageSpaceModifier* a_modifier) const;
 	bool IsVisionModifier(const RE::TESImageSpaceModifier* a_modifier) const;
 
 	Settings settings;
+	EyeshineMasks eyeshineMasks;
 
 private:
-	struct EyeshineMask
+	struct Program
 	{
-		std::string filename;
-		std::vector<RE::BSFixedString> geometryNames;
-		winrt::com_ptr<ID3D11ShaderResourceView> view;
-		bool matchLogged = false;
+		rhi::Format format = rhi::Format::Unknown;
+		std::shared_ptr<const RasterProgram> program;
+
+		bool operator==(const Program&) const = default;
 	};
+	/** @brief A build on the programs pool, which writes program and then done. */
+	struct Build
+	{
+		Program result;
+		std::atomic<bool> done{ false };
+	};
+	struct Related
+	{
+		RE::NiPointer<RE::BSShaderProperty> property;  // holder: NightEye.Relations
+		Relation relation = Relation::kNone;
 
-	using Affiliations = std::unordered_map<RE::FormID, std::uint32_t>;
+		bool operator==(const Related&) const = default;
+	};
+	using Relations = std::unordered_map<const RE::BSShaderProperty*, Related>;
 
-	void QueryGame(bool a_actorVision);
-	bool PrepareShaders();
-	bool PrepareInput(ID3D11Texture2D* a_output, ID3D11RenderTargetView* a_view);
-	void RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view, float a_encoding);
-	void LoadEyeshineMaskTable();
-	void LoadEyeshineMaskTextures();
-	bool IsEyeGeometry(RE::BSRenderPass* a_pass);
-	ID3D11ShaderResourceView* GetEyeshineMask(RE::BSRenderPass* a_pass);
+	bool QueryEffect() const;
+	Relations QueryRelations() const;
+	void SetRelations(Relations a_relations);
+	/** @brief Steps the fade. Returns whether the vision shows. */
+	bool Update(const Snapshot::MenuStates& a_menus);
 
+	std::mutex settingsLock;
 	std::vector<const RE::EffectSetting*> effects;
 	std::vector<const RE::TESImageSpaceModifier*> imageSpaceModifiers;
 	std::vector<const RE::TESImageSpaceModifier*> visionModifiers;
-	std::atomic<bool> postProcessReady{ false };
+	std::atomic<bool> replaces{ false };
 	std::atomic<bool> active{ false };
-	std::atomic<bool> queryPending{ false };
-	std::atomic<std::shared_ptr<const Affiliations>> affiliations;
-	std::shared_ptr<const Affiliations> frameAffiliations;
 	float activation = 0.0f;
 	float elapsed = 0.0f;
 	float queryElapsed = 0.0f;
-	std::uint32_t lastDrawnFrame = UINT32_MAX;
-	std::uint32_t worldPostProcessedFrame = UINT32_MAX;
-	bool worldPostProcessSeen = false;
 
-	winrt::com_ptr<ID3D11VertexShader> vertexShader;
-	winrt::com_ptr<ID3D11PixelShader> pixelShader;
-	winrt::com_ptr<ID3D11Texture2D> inputTexture;
-	winrt::com_ptr<ID3D11ShaderResourceView> inputView;
-	winrt::com_ptr<ID3D11SamplerState> sampler;
-	winrt::com_ptr<ID3D11BlendState> blendState;
-	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
-	winrt::com_ptr<ID3D11DepthStencilState> depthStencilState;
-	eastl::unique_ptr<ConstantBuffer> parameters;
-	D3D11_TEXTURE2D_DESC inputDescription{};
-	DXGI_FORMAT inputFormat = DXGI_FORMAT_UNKNOWN;
-	uint32_t lastPostProcessFrame = 0;
-	bool reloadShaders = true;
-	bool shaderCompileFailed = false;
+	mutable std::shared_mutex relationsLock;
+	Relations relations;
 
-	std::vector<EyeshineMask> eyeshineMasks;
-	std::unordered_map<std::string, std::size_t> eyeshineMaskAliases;
-	std::unordered_map<RE::BSFixedString, std::size_t, RE::BSCRC32<RE::BSFixedString>> eyeshineMaskCache;
-	std::unordered_map<RE::BSFixedString, bool, RE::BSCRC32<RE::BSFixedString>> eyeNames;
-	bool eyeshineMasksLoaded = false;
+	std::shared_ptr<Build> build;
+	rhi::Format requestedFormat = rhi::Format::Unknown;
+	std::unique_ptr<RenderGraph::Frame::Observed<Program>> program;
+	std::atomic<bool> postProcessReady{ false };
+	std::atomic<bool> reloadShaders{ true };
+	std::atomic<bool> shaderCompileFailed{ false };
+	RenderGraph::Frame::DeclaredClient client;
 };

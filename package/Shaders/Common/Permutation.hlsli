@@ -96,11 +96,6 @@ namespace Permutation
 
 		static const uint IsStarField = (1 << 19);
 		static const uint IsGalaxyLayer = (1 << 20);
-		static const uint NightEyeEyeshine = (1 << 21);
-		static const uint NightEyeMask = (1 << 22);
-		static const uint NightEyeActor = (1 << 23);
-		static const uint NightEyeEnemy = (1 << 24);
-		static const uint NightEyeAlly = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
 		static const uint PlacedFire = (1 << 27);  // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
 		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 27 high), set by

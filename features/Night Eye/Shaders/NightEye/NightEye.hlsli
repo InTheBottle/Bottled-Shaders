@@ -3,9 +3,23 @@
 #ifndef NIGHT_EYE_HLSLI
 #define NIGHT_EYE_HLSLI
 
+#include "Common/BottledObjects.hlsli"
+#include "Common/BottledRegisters.hlsli"
+
 namespace NightEye
 {
-	Texture2D<float> EyeshineMask : register(t124);
+	// Where a mask's lit part is in the atlas, in texels, with an empty border of one texel.
+	struct MaskEntry
+	{
+		float2 MaskSize;
+		float2 CropOrigin;
+		float2 CropSize;
+		float2 AtlasOrigin;
+	};
+
+	Texture2D<float> EyeshineAtlas : register(EYESHINE_ATLAS_REGISTER);
+	StructuredBuffer<MaskEntry> EyeshineMasks : register(EYESHINE_TABLE_REGISTER);
+	static const float kAtlasSize = 1024.0;
 
 	static const float kInfraredMode = 1.0;
 	static const float kPredatorMode = 2.0;
@@ -26,7 +40,21 @@ namespace NightEye
 
 	bool HasEyeshine()
 	{
-		return SharedData::nightEyeSettings.Eye.w > 0.0 && HasFlag(Permutation::ExtraFlags::NightEyeEyeshine) && IsWorld();
+		return SharedData::nightEyeSettings.Eye.w > 0.0 && BottledObject::Has(BottledObject::NightEyeEyeshine) && IsWorld();
+	}
+
+	/** @brief The mask of a creature whose eyes share a texture with its body, 1 for eye meshes. */
+	float GetEyeshineMask(SamplerState linearSampler, float2 uv)
+	{
+		uint mask = BottledObject::EyeshineMask();
+		float eyeshine = 1.0;
+		[branch] if (mask != 0)
+		{
+			MaskEntry entry = EyeshineMasks[mask];
+			float2 texel = clamp(frac(uv) * entry.MaskSize - entry.CropOrigin, 0.5, entry.CropSize - 0.5);
+			eyeshine = EyeshineAtlas.SampleLevel(linearSampler, (entry.AtlasOrigin + texel) / kAtlasSize, 0.0);
+		}
+		return eyeshine;
 	}
 
 	float3 GetEyeshine()
@@ -37,7 +65,7 @@ namespace NightEye
 	float GetActorStrength()
 	{
 		const float mode = SharedData::nightEyeSettings.Actor.x;
-		bool active = HasFlag(Permutation::ExtraFlags::NightEyeActor) && IsWorld() && (mode == kInfraredMode || mode == kPredatorMode);
+		bool active = BottledObject::Has(BottledObject::NightEyeActor) && IsWorld() && (mode == kInfraredMode || mode == kPredatorMode);
 		return active ? saturate(SharedData::nightEyeSettings.Actor.y) : 0.0;
 	}
 
@@ -54,9 +82,9 @@ namespace NightEye
 		else
 		{
 			palette = SharedData::nightEyeSettings.Neutral.rgb;
-			if (HasFlag(Permutation::ExtraFlags::NightEyeEnemy))
+			if (BottledObject::Has(BottledObject::NightEyeEnemy))
 				palette = SharedData::nightEyeSettings.Enemy.rgb;
-			else if (HasFlag(Permutation::ExtraFlags::NightEyeAlly))
+			else if (BottledObject::Has(BottledObject::NightEyeAlly))
 				palette = SharedData::nightEyeSettings.Ally.rgb;
 		}
 		return saturate(palette) * max(SharedData::nightEyeSettings.Actor.z, 0.0) * lerp(kMinimumBrightness, 1.0, detail);

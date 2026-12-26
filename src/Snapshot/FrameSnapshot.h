@@ -217,6 +217,8 @@ namespace Snapshot
 		Rainbows,                // Features/Rainbows.h, Rainbows::Block
 		ProceduralLightning,     // Features/ProceduralLightning.h, ProceduralLightning::Block
 		ProceduralNightSky,      // Features/ProceduralNightSky.h, ProceduralNightSky::Block
+		NightEye,                // Features/NightEye.h, NightEye::Block
+		CameraFX,                // Features/CameraFX.h, CameraFX::Block
 		PrecipitationOcclusion,  // Snapshot/PrecipitationOcclusion.h, Snapshot::PrecipitationOcclusion::Block
 		// The post group: post-processing, upscaling and the other non-DCLF features.
 		GrassCollision,      // Features/GrassCollision.h, GrassCollision::Block

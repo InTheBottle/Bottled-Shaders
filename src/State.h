@@ -495,11 +495,6 @@ public:
 
 		IsStarField = 1 << 19,
 		IsGalaxyLayer = 1 << 20,
-		NightEyeEyeshine = 1 << 21,
-		NightEyeMask = 1 << 22,
-		NightEyeActor = 1 << 23,
-		NightEyeEnemy = 1 << 24,
-		NightEyeAlly = 1 << 25,
 		PlacedEffect = 1 << 26,
 		PlacedFire = 1 << 27,  ///< Shares bit 27 with NeuralObjectGroupHigh (Effect draws only)
 		// Two-bit Neural Rendering object group (bit 28 low, bit 27 high), set by
