@@ -144,7 +144,8 @@ namespace ParticleSim
 		float Shade;
 		uint Kind;
 		uint LightRow;
-		float2 Pad;
+		float RoofZ;
+		float Pad;
 	};
 
 	static const uint MaxSmokeOccluders = 480;
@@ -156,7 +157,8 @@ namespace ParticleSim
 		float3 Position;
 		float Radius;
 		float Opacity;
-		float3 Pad;
+		float RoofZ;
+		float2 Pad;
 	};
 
 	static const uint MaxMovers = 16;

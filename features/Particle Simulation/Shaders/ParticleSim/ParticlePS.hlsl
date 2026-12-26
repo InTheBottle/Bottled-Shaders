@@ -733,13 +733,15 @@ float3 ShadeSmokeLight(PS_INPUT input)
 	float2 corner = float2(texel & 1u, (texel >> 1u) & 1u) * 2.0 - 1.0;
 	// 0.7 of the way out is the rim of the round puff.
 	float3 positionWS = input.WorldPosition + (input.Volume.xyz * corner.x + input.Normal * corner.y) * 0.7;
+	// A corner above the roof would bring full sun under it.
+	positionWS.z = min(positionWS.z, input.Volume.w);
 	float2 screenUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(saturate(FrameBuffer::ViewToUV(FrameBuffer::WorldToView(positionWS))));
 	float3 lighting = CloudLighting(positionWS, normalize(positionWS), texel >> 2u, GetSunShadow(positionWS, screenUV));
 	return lighting + GetPointLighting(positionWS, input.Position.xy, false) * 0.4;
 }
 #	endif
 
-/** Smoke puff: a round density worn away by two octaves of drifting noise, so it has a torn outline that keeps changing and reaches zero before the sprite's edge. */
+/** Smoke puff: a round density worn away by two octaves of drifting noise, so it has a torn outline that keeps changing and reaches zero before the sprite's edge. The same wear grows towards a roof (height Volume.w), where nothing is left. */
 float4 ShadeFireSmoke(PS_INPUT input, float2 puffDdx, float2 puffDdy)
 {
 	float2 puff = input.SphereCoord;
@@ -752,7 +754,8 @@ float4 ShadeFireSmoke(PS_INPUT input, float2 puffDdx, float2 puffDdy)
 	float coarse = MistTile.SampleGrad(MistSampler, origin + puff * coarseScale + ParticleSim::Time * float2(0.006, -0.009), puffDdx * coarseScale, puffDdy * coarseScale).a;
 	float fine = MistTile.SampleGrad(MistSampler, origin.yx + puff * fineScale + ParticleSim::Time * float2(-0.011, -0.019), puffDdx * fineScale, puffDdy * fineScale).a;
 	float noise = saturate((coarse * 0.6 + fine * 0.4 - 0.14) / 0.32);
-	float density = smoothstep(0.0, 1.0, dome * 1.5 - (1.0 - noise) * 1.2);
+	float belowRoof = smoothstep(0.0, input.Softness, input.Volume.w - input.WorldPosition.z);
+	float density = smoothstep(0.0, 1.0, dome * 1.5 - (1.0 - noise) * 1.2 - (1.0 - belowRoof) * 1.5);
 
 	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
 	density *= smoothstep(0.0, 1.0, (sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));

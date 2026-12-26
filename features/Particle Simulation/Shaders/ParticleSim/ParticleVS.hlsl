@@ -38,6 +38,7 @@ float SmokeTransmittance(float3 center)
 			continue;
 		float inFront = saturate((reach - range * range / along) / puff.Radius + 0.5);
 		float window = 1.0 - smoothstep(0.1, 0.9, miss);
+		window *= smoothstep(0.0, puff.Radius * 0.4, puff.RoofZ - FrameBuffer::CameraPosAdjust.z - ray.z * along);
 		transmittance *= exp(-puff.Opacity * SmokeNearFade(puff.Radius, range) * window * inFront * ParticleSim::SmokeCoreDensity);
 	}
 #endif
@@ -319,15 +320,17 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	float nearFade = billboard ? SmokeNearFade(cloud.HalfHeight, length(center)) : smoothstep(cloud.HalfHeight * 0.15, cloud.HalfHeight * 0.6, length(center));
 	if (cloud.Opacity * nearFade * weight <= 0.002)
 		return output;
+	float roof = cloud.RoofZ - FrameBuffer::CameraPosAdjust.z;
 	if (lightPass) {
 		output.Position = float4(corner.x, 1.0 - 2.0 * (cloud.LightRow + 0.5 - corner.y * 0.5) / ParticleSim::MaxSmokeOccluders, 0.5, 1.0);
 		output.WorldPosition = center;
-		output.Volume = float4(axisU * extent.x, 0.0);
+		output.Volume = float4(axisU * extent.x, roof - cloud.HalfHeight * 0.2);
 		output.Normal = axisV * extent.y;
 		output.Type = ParticleSim::TypeFireSmoke;
 		return output;
 	}
 	if (billboard) {
+		output.Volume.w = roof;
 		output.ThinLight = SmokeLight.Load(int3(vertexID, cloud.LightRow, 0)).rgb;
 		output.DenseLight = SmokeLight.Load(int3(vertexID + 4u, cloud.LightRow, 0)).rgb;
 	}

@@ -188,7 +188,8 @@ struct ParticleSim : Feature
 		float Shade;
 		uint32_t Kind = 0;  // 0 cloud sheet crossed planes, 1 river mist sheets, 2 camera-facing billboard
 		uint32_t LightRow = 0;  // row of this smoke puff in smokeLight
-		float Pad[2]{};
+		float RoofZ = 1.0e6f;   // roof a smoke puff thins out under, far above it when open
+		float Pad = 0.0f;
 	};
 	static_assert(sizeof(CloudSprite) == 80);
 
@@ -197,7 +198,8 @@ struct ParticleSim : Feature
 		float3 Position;
 		float Radius;
 		float Opacity;
-		float Pad[3] = {};
+		float RoofZ;
+		float Pad[2] = {};
 	};
 	static_assert(sizeof(SmokeOccluder) == 32);
 
@@ -559,6 +561,7 @@ private:
 		float opacity = 1.0f;
 		float ceilingZ = std::numeric_limits<float>::max();
 		float ceilingTimer = 0.0f;
+		float roofFade = 1.0f;
 		float originX = 0.0f;
 		float originY = 0.0f;
 	};

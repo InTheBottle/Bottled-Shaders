@@ -210,8 +210,14 @@ namespace
 	constexpr float kSmokeMaxRadius = 320.0f;
 	constexpr float kSmokeMinOpacity = 0.002f;
 	constexpr float kSmokeVanishDepth = 0.015f;
+	constexpr float kSmokeCastRise = 10.0f;
 	constexpr float kSmokeHoodGap = 60.0f;
 	constexpr float kSmokeCeilingRecheck = 0.4f;
+	constexpr float kSmokeOpenSky = 1.0e6f;
+	constexpr float kSmokeRoofShift = 200.0f;
+	constexpr float kSmokeRoofFadePerSecond = 0.5f;
+	constexpr float kSmokeThroughRoofFadePerSecond = 2.0f;
+	constexpr float kSmokeRoofProbe = 60.0f;
 	constexpr float kEmberSourcesPerSecond = 2.5f;
 	constexpr float kEmberCrackleChance = 0.08f;
 	constexpr float kEmberScanInterval = 0.5f;
@@ -3472,23 +3478,35 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 	std::erase_if(smokePuffs, [&](SmokePuff& a_puff) {
 		auto& sprite = a_puff.sprite;
 		const bool roofed = a_puff.ceilingZ < std::numeric_limits<float>::max();
-		const float limitZ = roofed ? std::max(a_puff.ceilingZ - a_puff.radius * 0.85f, a_puff.baseZ) : std::numeric_limits<float>::max();
-		const bool pooled = sprite.Position.z >= limitZ - 1.0f;
-		a_puff.age += a_deltaTime * (pooled ? 1.6f : 1.0f);
+		a_puff.age += a_deltaTime;
 		const float dx = sprite.Position.x - a_cameraPosition.x, dy = sprite.Position.y - a_cameraPosition.y, dz = sprite.Position.z - a_cameraPosition.z;
-		if (a_puff.age >= a_puff.lifetime || dx * dx + dy * dy + dz * dz > reachSq)
+		if (a_puff.age >= a_puff.lifetime || a_puff.roofFade <= 0.0f || dx * dx + dy * dy + dz * dz > reachSq)
 			return true;
 		if (roofed) {
 			a_puff.ceilingTimer -= a_deltaTime;
 			if (a_puff.ceilingTimer <= 0.0f) {
 				a_puff.ceilingTimer = kSmokeCeilingRecheck;
-				a_puff.ceilingZ = FindSmokeCeiling(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, sprite.Position.z }, 0.0f);
+				auto ceilingAbove = [&](float a_z) {
+					return FindSmokeCeiling(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, a_z }, std::max(a_puff.baseZ + kSmokeCastRise + kSmokeHoodGap - a_z, 0.0f));
+				};
+				a_puff.ceilingZ = ceilingAbove(sprite.Position.z);
+				// Nothing overhead means the puff passed the roof's edge, or drifted through a slope that is now just below it.
+				if (a_puff.ceilingZ == std::numeric_limits<float>::max())
+					a_puff.ceilingZ = ceilingAbove(sprite.Position.z - kSmokeRoofProbe);
 			}
 		}
+		// Each new hit moves the roof the puff sees gradually, so a beam or a sloping roof never changes the smoke within one frame. Beyond 1.5 radii the roof has no effect yet, so a much lower one starts from there.
+		if (a_puff.ceilingZ < sprite.RoofZ)
+			sprite.RoofZ = std::min(sprite.RoofZ, std::max(a_puff.ceilingZ, sprite.Position.z + a_puff.radius * 1.5f));
+		sprite.RoofZ += std::clamp(std::min(a_puff.ceilingZ, kSmokeOpenSky) - sprite.RoofZ, -kSmokeRoofShift * a_deltaTime, kSmokeRoofShift * a_deltaTime);
+		const float room = std::max(sprite.RoofZ - sprite.Position.z, 0.0f);
+		const float contact = 1.0f - smoothstep(0.1f, 1.3f, room / a_puff.radius);
+		// Smoke that reached the roof stays thin, so it cannot thicken again past the roof's edge.
+		a_puff.roofFade = std::max(std::min(a_puff.roofFade, 1.0f - contact), a_puff.roofFade - (room > 0.0f ? kSmokeRoofFadePerSecond : kSmokeThroughRoofFadePerSecond) * a_deltaTime);
 		const float height = sprite.Position.z - a_puff.baseZ;
 		const RE::NiPoint3 carried = windDirection * ((20.0f + 160.0f * wind) * smoothstep(-50.0f, 500.0f, height));
 		RE::NiPoint3 target = carried;
-		if (pooled) {
+		if (contact > 0.0f) {
 			float ox = sprite.Position.x - a_puff.originX, oy = sprite.Position.y - a_puff.originY;
 			const float outward = std::sqrt(ox * ox + oy * oy);
 			if (outward > 1.0f) {
@@ -3498,20 +3516,21 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 				ox = sprite.Along.x;
 				oy = sprite.Along.y;
 			}
-			target.x += ox * 35.0f;
-			target.y += oy * 35.0f;
+			target.x += ox * 35.0f * contact;
+			target.y += oy * 35.0f * contact;
 		}
-		const float blend = std::min(a_deltaTime * (pooled ? 1.5f : 0.6f), 1.0f);
+		const float blend = std::min(a_deltaTime * std::lerp(0.6f, 1.5f, contact), 1.0f);
 		a_puff.velocity.x += (target.x - a_puff.velocity.x) * blend;
 		a_puff.velocity.y += (target.y - a_puff.velocity.y) * blend;
-		a_puff.velocity.z = pooled ? 0.0f : std::max(a_puff.velocity.z * (1.0f - std::min(a_deltaTime * 0.15f, 1.0f)), 10.0f);
+		// The rise slows with the room left, so the puff eases towards the roof and is never moved down.
+		a_puff.velocity.z = std::min(std::max(a_puff.velocity.z * (1.0f - std::min(a_deltaTime * 0.15f, 1.0f)), 10.0f), room * 1.2f);
 		sprite.Position.x += a_puff.velocity.x * a_deltaTime;
 		sprite.Position.y += a_puff.velocity.y * a_deltaTime;
-		sprite.Position.z = std::min(sprite.Position.z + a_puff.velocity.z * a_deltaTime, limitZ);
+		sprite.Position.z += a_puff.velocity.z * a_deltaTime;
 		// A plume widens in proportion to the distance it rises; wind mostly carries it along.
 		const float carriedSpeed = std::hypot(a_puff.velocity.x, a_puff.velocity.y);
-		const float travelled = (a_puff.velocity.z + carriedSpeed * (pooled ? 1.0f : kSmokeDriftSpread)) * a_deltaTime;
-		const float roomRadius = roofed ? std::clamp((a_puff.ceilingZ - a_puff.baseZ) * 0.8f, 15.0f, kSmokeMaxRadius) : kSmokeMaxRadius;
+		const float travelled = (a_puff.velocity.z + carriedSpeed * std::lerp(kSmokeDriftSpread, 1.0f, contact)) * a_deltaTime;
+		const float roomRadius = std::clamp((sprite.RoofZ - a_puff.baseZ) * 0.8f, 15.0f, kSmokeMaxRadius);
 		if (a_puff.radius < roomRadius)
 			a_puff.radius = std::min(a_puff.radius + a_puff.entrainment * travelled, roomRadius);
 		const float radius = a_puff.radius;
@@ -3523,7 +3542,7 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		// Overlap along the column grows with the radius, so anything slower than 1/radius would thicken the smoke as it rises; 5/3 is the plume dilution law.
 		const float thinning = std::pow(a_puff.startRadius / std::max(radius, a_puff.startRadius), 5.0f / 3.0f);
 		// An optical depth: the pixel shader turns it into coverage. The offset lets a puff thin out completely before it stops being drawn.
-		sprite.Opacity = std::max(a_puff.opacity * thinning * smoothstep(0.0f, 1.0f, a_puff.age) * (1.0f - smoothstep(0.4f, 1.0f, life)) * settings.FireSmoke - kSmokeVanishDepth, 0.0f);
+		sprite.Opacity = std::max(a_puff.opacity * thinning * smoothstep(0.0f, 1.0f, a_puff.age) * (1.0f - smoothstep(0.4f, 1.0f, life)) * a_puff.roofFade * settings.FireSmoke - kSmokeVanishDepth, 0.0f);
 		return false;
 	});
 
@@ -3551,8 +3570,9 @@ void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_delt
 		sprite.Kind = 2;
 		puff.originX = source.x;
 		puff.originY = source.y;
-		puff.ceilingZ = FindSmokeCeiling(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, source.z + 10.0f }, kSmokeHoodGap);
+		puff.ceilingZ = FindSmokeCeiling(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, source.z + kSmokeCastRise }, kSmokeHoodGap);
 		puff.ceilingTimer = kSmokeCeilingRecheck * random();
+		sprite.RoofZ = std::min(puff.ceilingZ, kSmokeOpenSky);
 		if (puff.ceilingZ < std::numeric_limits<float>::max())
 			sprite.Position.z = std::min(sprite.Position.z, std::max(puff.ceilingZ - puff.radius * 0.85f, source.z));
 		sprite.HalfWidth = sprite.HalfHeight = sprite.HalfDepth = puff.radius;
@@ -3572,7 +3592,7 @@ uint32_t ParticleSim::UploadSmokeOccluders(ID3D11DeviceContext* a_context)
 		return 0;
 	for (const auto& puff : smokePuffs) {
 		if (puff.sprite.Opacity > kSmokeMinOpacity)
-			smokeOccluders.push_back({ puff.sprite.Position, puff.sprite.HalfHeight, puff.sprite.Opacity });
+			smokeOccluders.push_back({ puff.sprite.Position, puff.sprite.HalfHeight, puff.sprite.Opacity, puff.sprite.RoofZ });
 	}
 	const uint32_t count = static_cast<uint32_t>(smokeOccluders.size());
 	if (count == 0)
