@@ -31,6 +31,7 @@
 #include "Features/DrawcallLimitFix/Integrations/IBL/IBL.h"
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/InteriorSun.h"
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/WindowEntries.h"
+#include "Features/DrawcallLimitFix/Integrations/LightBleedFix/LightBleedFix.h"
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LightLimitFix.h"
 #include "Features/DrawcallLimitFix/Integrations/NeuralRendering/NeuralRendering.h"
 #include "Features/DrawcallLimitFix/Integrations/NightEye/NightEye.h"
@@ -140,6 +141,7 @@ namespace DCLF::Features
 			Integrations::ScreenSpaceShadows::kLocalContactRegister,
 			Integrations::LightLimitFix::kLocalShadowDataRegister,
 			Integrations::LightLimitFix::kLocalShadowMapsRegister,
+			Integrations::LightBleedFix::kDepthRegister,
 			Integrations::ViewAtmosphere::kLuminanceRegister,
 			Integrations::ViewAtmosphere::kTransmittanceRegister,
 			Integrations::ViewAtmosphere::kParametersRegister,
@@ -211,6 +213,7 @@ namespace DCLF::Features
 			Shadows::Sun::kShadowLightRegister,
 			Integrations::SnowCover::kLandscapeRegister,
 			Integrations::NightEye::kMaskTableRegister,
+			Integrations::LightBleedFix::kLightsRegister,
 		};
 
 		// Every graph buffer register range (Api::FrameGraphBuffers). None may be Core's, a frame binding's, a frame texture's or another's.

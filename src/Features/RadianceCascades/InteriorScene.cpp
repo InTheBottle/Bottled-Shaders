@@ -84,8 +84,7 @@ void InteriorScene::RegisterHolders()
 		.side = Side::Game,
 		.count = [] {
 			const auto& self = globals::features::radianceCascades.GetInteriorScene();
-			return Count{ .items = self.pending.size() + self.emitters.size() };
-		},
+			return Count{ .items = self.pending.size() + self.emitters.size() }; },
 		.holds = "the shader property of an interior mesh whose texture is loading or whose glow can change",
 		.end = [] { globals::features::radianceCascades.GetInteriorScene().Clear(); } });
 }
@@ -225,34 +224,26 @@ void InteriorScene::CollectReference(RE::TESObjectREFR* a_ref)
 		doorBounds[owner] = root->worldBound;
 }
 
-// lit, opaque, unskinned static triangles only; the engine's own rule for its static index lists (se 0x12de880 / ae 0x14c7fb0 / 1.7.104 0x15343e0) plus skinning
-void InteriorScene::CollectGeometry(RE::BSGeometry* a_geometry, RE::NiAVObject* a_root, Handle a_owner)
+// the engine's own rule for its static index lists (se 0x12de880 / ae 0x14c7fb0 / 1.7.104 0x15343e0) plus skinning
+RE::BSLightingShaderProperty* InteriorScene::SolidProperty(RE::BSGeometry* a_geometry, const RE::NiAVObject* a_root)
 {
 	const auto type = a_geometry->GetType().get();
 	if (type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kMultiIndexTriShape)
-		return;
+		return nullptr;
 	const auto& data = a_geometry->GetGeometryRuntimeData();
 	auto* property = data.skinInstance ? nullptr : netimmerse_cast<RE::BSLightingShaderProperty*>(data.shaderProperty.get());
 	if (!property || !property->material)
-		return;
+		return nullptr;
 	// alpha tested counts as solid, as in the engine's own shadow maps; only blended is skipped
 	const auto* alpha = data.alphaProperty.get();
-	if ((alpha && alpha->GetAlphaBlending()) || IsHidden(a_geometry, a_root))
-		return;
-	auto mesh = MeshOf(a_geometry);
-	if (!mesh)
-		return;
+	return (alpha && alpha->GetAlphaBlending()) || IsHidden(a_geometry, a_root) ? nullptr : property;
+}
 
-	Surface surface;
-	surface.property.reset(property);
-	// an alpha tested mesh lets light through where its texture is cut away
-	surface.alphaRef = alpha && alpha->GetAlphaTesting() ? alpha->alphaThreshold : 0u;
-	surface.pbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
-	surface.window = globals::features::interiorSun.IsGlowingWindow(*property, a_geometry);
-
+InteriorVoxel::Instance InteriorScene::Place(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderProperty& a_property, std::shared_ptr<const InteriorVoxel::Mesh> a_mesh)
+{
 	InteriorVoxel::Instance instance;
-	const auto& world = a_geometry->world;
-	const auto& bound = a_geometry->worldBound;
+	const auto& world = a_geometry.world;
+	const auto& bound = a_geometry.worldBound;
 	for (int r = 0; r < 3; ++r) {
 		for (int c = 0; c < 3; ++c)
 			instance.rows[r][c] = world.rotate.entry[r][c] * world.scale;
@@ -260,8 +251,29 @@ void InteriorScene::CollectGeometry(RE::BSGeometry* a_geometry, RE::NiAVObject* 
 		instance.lo[r] = bound.center[r] - bound.radius;
 		instance.hi[r] = bound.center[r] + bound.radius;
 	}
-	instance.mesh = std::move(mesh);
-	instance.twoSided = property->flags.any(PropertyFlag::kTwoSided);
+	instance.mesh = std::move(a_mesh);
+	instance.twoSided = a_property.flags.any(PropertyFlag::kTwoSided);
+	return instance;
+}
+
+void InteriorScene::CollectGeometry(RE::BSGeometry* a_geometry, RE::NiAVObject* a_root, Handle a_owner)
+{
+	auto* property = SolidProperty(a_geometry, a_root);
+	if (!property)
+		return;
+	auto mesh = MeshOf(a_geometry);
+	if (!mesh)
+		return;
+
+	const auto* alpha = a_geometry->GetGeometryRuntimeData().alphaProperty.get();
+	Surface surface;
+	surface.property.reset(property);
+	// an alpha tested mesh lets light through where its texture is cut away
+	surface.alphaRef = alpha && alpha->GetAlphaTesting() ? alpha->alphaThreshold : 0u;
+	surface.pbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
+	surface.window = globals::features::interiorSun.IsGlowingWindow(*property, a_geometry);
+
+	auto instance = Place(*a_geometry, *property, std::move(mesh));
 	// true pbr keeps its base colour in the diffuse slot and ignores vertex colour (Lighting.hlsl, vertexColor)
 	instance.tinted = !surface.pbr && property->flags.any(PropertyFlag::kVertexColors);
 	instance.surface = RowOf(surface);
@@ -272,14 +284,19 @@ void InteriorScene::CollectGeometry(RE::BSGeometry* a_geometry, RE::NiAVObject* 
 // kit pieces share their renderer data, so each distinct mesh is read once
 std::shared_ptr<const InteriorVoxel::Mesh> InteriorScene::MeshOf(RE::BSGeometry* a_geometry)
 {
+	const auto [entry, added] = meshes.try_emplace(a_geometry->GetGeometryRuntimeData().rendererData);
+	if (added)
+		entry->second = ReadMesh(*a_geometry);
+	return entry->second;
+}
+
+std::shared_ptr<const InteriorVoxel::Mesh> InteriorScene::ReadMesh(const RE::BSGeometry& a_geometry, bool a_shading)
+{
 	using Vertex = RE::BSGraphics::Vertex;
-	const auto* data = a_geometry->GetGeometryRuntimeData().rendererData;
-	const auto* shape = a_geometry->AsTriShape();
+	const auto* data = a_geometry.GetGeometryRuntimeData().rendererData;
+	const auto* shape = const_cast<RE::BSGeometry&>(a_geometry).AsTriShape();
 	if (!data || !data->rawVertexData || !data->rawIndexData || !shape)
 		return nullptr;
-	const auto [entry, added] = meshes.try_emplace(data);
-	if (!added)
-		return entry->second;
 	// the engine reads the stride from the desc's low nibble; clib's GetSize counts every position as full precision
 	auto desc = data->vertexDesc;
 	const auto stride = static_cast<std::size_t>((std::bit_cast<std::uint64_t>(desc) & 0xF) * 4);
@@ -295,13 +312,13 @@ std::shared_ptr<const InteriorVoxel::Mesh> InteriorScene::MeshOf(RE::BSGeometry*
 	};
 	// skyrim se positions are always float3 + bitangent x; the full precision flag is fallout 4's
 	read(mesh->positions, 0);
-	if (desc.HasFlag(Vertex::VF_NORMAL))
+	if (a_shading && desc.HasFlag(Vertex::VF_NORMAL))
 		read(mesh->normals, desc.GetAttributeOffset(Vertex::VA_NORMAL));
-	if (desc.HasFlag(Vertex::VF_COLORS))
+	if (a_shading && desc.HasFlag(Vertex::VF_COLORS))
 		read(mesh->colors, desc.GetAttributeOffset(Vertex::VA_COLOR));
 	const auto* indices = reinterpret_cast<const std::uint16_t*>(data->rawIndexData);
 	mesh->indices.assign(indices, indices + static_cast<std::size_t>(counts.triangleCount) * 3);
-	return entry->second = std::move(mesh);
+	return mesh;
 }
 
 // gives a mesh its row in the tables the cells name it by; one still on the placeholder is watched until its texture lands

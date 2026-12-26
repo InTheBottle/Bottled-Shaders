@@ -5335,9 +5335,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 
 #				if defined(LIGHT_BLEED_FIX)
-		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
+		[branch] if (LightBleedFix::GetCube(light.lightFlags) != 0)
 		{
-			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, worldEyePosition, SampColorSampler);
+			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.lightFlags, input.WorldPosition.xyz + worldEyePosition);
 			shadowComponent *= lightBleedVisibility;
 			lightShadow *= lightBleedVisibility;
 		}

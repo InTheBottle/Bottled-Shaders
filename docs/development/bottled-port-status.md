@@ -16,20 +16,18 @@ shader define. Its settings still load and save, and the menu says it isn't avai
 
 These stay in the tree only so their settings survive. Remove them once upstream has merged the renderer.
 
-## Waiting for another plugin
+## Done another way
 
-Light Bleed Fix reads cubemaps that `LightBleedFix.dll` binds on the D3D11 context. The renderer has no such context, so the plugin has to
-publish them another way first.
+Light Bleed Fix (`LightBleedFix.dll`) draws depth cubes round the lights it marks on the D3D11 context, which draws no scene here. Community
+Shaders makes the cubes itself from the walls, floors and doors in a light's reach, for the sixteen marked lights nearest to the camera.
 
 ## Missing from ported features
 
-These parts of a running feature have no port yet.
+This part of a running feature has no port.
 
 | Feature | Missing |
 |---|---|
-| Effects 11 | Encrypted KIEFX presets such as Silent Horizons: their extender hands out compiled D3D11 effects, and the graph needs the source |
-| Snow Deformation | Dynamic Bloodpool Framework's pools are skinned meshes, which take no stand-in mesh, so a coarse one can sink into or float over a trail |
-| Soft Body | Curved triangles, which need a tessellation stage the renderer's RHI doesn't have; vertex buffers a plugin keeps on the GPU (it gets "not ready" and has to send them from the CPU) |
+| Effects 11 | Encrypted KIEFX presets such as Silent Horizons: their extender hands out compiled D3D11 effects, and the graph needs the source ([org-fx-runtime.md](./org-fx-runtime.md)) |
 
 Screen Space GI stands down while Radiance Cascades is installed. Procedural Aurora steps aside while Procedural Night Sky draws its own aurora.
 

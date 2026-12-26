@@ -1,5 +1,6 @@
 #include "LightLimitFix.h"
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/LightSet.h"
+#include "Features/LightBleedFix.h"
 #include "RenderGraph/Native/RenderScene.h"
 #include "Snapshot/CoreFrame.h"
 #include "Snapshot/EngineReads.h"
@@ -498,6 +499,8 @@ void LightLimitFix::SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIG
 		runtimeData->flags.set(LightFlags::InverseSquare);
 	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear)))
 		runtimeData->flags.set(LightFlags::Linear);
+	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kLightBleed)))
+		runtimeData->flags.set(LightFlags::LightBleed);
 	runtimeData->cutoffOverride = std::clamp(ligh->data.fallofExponent, 0.01f, 1.f);
 	runtimeData->lighFormId = ligh->formID;
 	const float size = ligh->data.fov >= 50.0f ? std::numbers::sqrt2_v<float> : ligh->data.fov;
@@ -835,6 +838,10 @@ void LightLimitFix::UpdateLights()
 	}
 	std::uint32_t staleDimmers = 0;
 
+	auto& lightBleedFix = globals::features::lightBleedFix;
+	if (lightBleedFix.loaded)
+		lightBleedFix.TakeLights(prepared.pointLights->lights, eyePositionCached);
+
 	static eastl::vector<LightData> lightsData;
 	lightsData.clear();
 	lightsData.reserve(MAX_LIGHTS);
@@ -867,7 +874,9 @@ void LightLimitFix::UpdateLights()
 			StallProbe::OnDrawnPoint(player ? StallProbe::WatchedPoint::PlayerLightNewest : StallProbe::WatchedPoint::NpcLightNewest, a_captured.position);
 		}
 
-		light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow, LightFlags::NoWater, LightFlags::ContactShadow);
+		light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow, LightFlags::NoWater, LightFlags::ContactShadow, static_cast<LightFlags>(kLightBleedMask));
+		if (lightBleedFix.loaded)
+			light.lightFlags.set(static_cast<LightFlags>(lightBleedFix.CubeBits(a_captured.light, position)));
 		if (!a_captured.affectWater)
 			light.lightFlags.set(LightFlags::NoWater);
 		// A shadow light's lodDimmer is zeroed past the shadow distance, which would drop demoted lights; use the light LOD fade instead.

@@ -6,7 +6,8 @@ struct LLFCommon
 	enum class TES_LIGHT_FLAGS_EXT
 	{
 		kInverseSquare = 1 << 14,
-		kLinear = 1 << 15
+		kLinear = 1 << 15,
+		kLightBleed = 1 << 16
 	};
 
 	struct RuntimeLightDataExt

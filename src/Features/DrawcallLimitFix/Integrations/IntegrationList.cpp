@@ -14,6 +14,7 @@
 #include "Features/DrawcallLimitFix/Integrations/IBL/IBL.h"
 #include "Features/DrawcallLimitFix/Integrations/ImprovedCamera/ImprovedCamera.h"
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/InteriorSun.h"
+#include "Features/DrawcallLimitFix/Integrations/LightBleedFix/LightBleedFix.h"
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LightLimitFix.h"
 #include "Features/DrawcallLimitFix/Integrations/LinearLighting/LinearLighting.h"
 #include "Features/DrawcallLimitFix/Integrations/NeuralRendering/NeuralRendering.h"
@@ -47,6 +48,7 @@ namespace DCLF::Integrations
 			AdvancedSkin::Integration(),
 			TerrainBlending::Integration(),
 			LightLimitFix::Integration(),
+			LightBleedFix::Integration(),
 			TruePBR::Integration(),
 			LinearLighting::Integration(),
 			SubsurfaceScattering::Integration(),

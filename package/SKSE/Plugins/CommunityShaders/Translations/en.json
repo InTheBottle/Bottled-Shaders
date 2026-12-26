@@ -2218,6 +2218,8 @@
     "feature.light_bleed_fix.companion_missing": "LightBleedFix.dll was not detected. Install and enable the Light Bleed Fix SKSE plugin, then restart the game.",
     "feature.light_bleed_fix.description": "Community Shaders integration feature for Light Bleed Fix",
     "feature.light_bleed_fix.name": "Light Bleed Fix",
+    "feature.light_bleed_fix.softness": "Softness",
+    "feature.light_bleed_fix.softness_tooltip": "How wide the edge between lit and blocked is, in game units. 0 gives a hard edge.",
     "feature.light_editor.add_bulb": "Add Bulb",
     "feature.light_editor.add_light_failed": "Failed to add light — see log",
     "feature.light_editor.add_point": "Add Point",

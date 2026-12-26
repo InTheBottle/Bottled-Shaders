@@ -52,6 +52,13 @@ public:
 	};
 	static TextureKey KeyOf(std::uint64_t a_cookie) { return { a_cookie >> 32, static_cast<std::uint32_t>(a_cookie >> 16) & 0xFFFFu, static_cast<std::uint32_t>(a_cookie & 0xFFFFu) }; }
 
+	/** @brief The property of a lit, opaque, unskinned mesh that shows, null for any other. */
+	static RE::BSLightingShaderProperty* SolidProperty(RE::BSGeometry* a_geometry, const RE::NiAVObject* a_root);
+	/** @brief The mesh as the engine keeps it on the cpu, null when it does not. a_shading: with its normals and colours. */
+	static std::shared_ptr<const InteriorVoxel::Mesh> ReadMesh(const RE::BSGeometry& a_geometry, bool a_shading = true);
+	/** @brief The mesh where a_geometry is now. */
+	static InteriorVoxel::Instance Place(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderProperty& a_property, std::shared_ptr<const InteriorVoxel::Mesh> a_mesh);
+
 	/** @brief Before the first frame: the engine objects it holds between frames. */
 	void RegisterHolders();
 	void RegisterEvents();

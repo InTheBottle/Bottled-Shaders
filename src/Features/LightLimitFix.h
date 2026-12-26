@@ -87,7 +87,13 @@ struct LightLimitFix : OverlayFeature
 		Disabled = (1 << 9),
 		InverseSquare = (1 << 10),
 		Linear = (1 << 11),
+
+		LightBleed = (1 << 16), /**< Light Bleed Fix keeps it from shining through walls. */
 	};
+
+	/** @brief The flag bits that hold a light's Light Bleed Fix cube + 1 (LightBleedFix.hlsli). */
+	static constexpr std::uint32_t kLightBleedShift = 17;
+	static constexpr std::uint32_t kLightBleedMask = 31u << kLightBleedShift;
 
 	struct PositionOpt
 	{
