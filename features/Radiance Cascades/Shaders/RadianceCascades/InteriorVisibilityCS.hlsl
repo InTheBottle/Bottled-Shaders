@@ -28,7 +28,7 @@ Texture2DArray<float> ShadowMaps : register(t7);  // drawn earlier this frame
 RWStructuredBuffer<uint> BrickLights : register(u0);     // per brick, kBrickLights keys
 RWStructuredBuffer<uint> CellVisibility : register(u1);  // per cell, kVisibilityWords words: the share of each brick light arriving, four bits each
 RWStructuredBuffer<uint> VoxelTotals : register(u2);     // debug counters since the build
-RWStructuredBuffer<uint> OutCellSun : register(u0);      // per cell, the sun's share reaching each side, a byte each
+RWStructuredBuffer<uint> OutCellSun : register(u0);      // per cell, the sun's share reaching the face toward it along each axis, a byte each
 
 #include "RadianceCascades/VoxelGrid.hlsli"
 
@@ -376,12 +376,12 @@ float SunShare(float3 from)
 	[branch] if (front != 0)
 	{
 		const float3 lit = CellCoord(BrickCoords[gid.x], gi) * 2 + VoxelCentre(CellSolid(info));
-		[loop] for (uint side = 0; side < kCellSides; ++side)
+		[loop] for (uint axis = 0; axis < 3; ++axis)
 		{
-			const float3 n = SideNormal(front, side);
+			const uint face = 2 * axis + (SunDirection[axis] < 0.0 ? 1u : 0u);
 			float3 air;
-			if (dot(n, SunDirection) > 0.0 && FindAir(lit, n, air))
-				result |= (uint)round(SunShare(air) * 255.0) << (8 * side);
+			if (((front >> face) & 1u) && SunDirection[axis] != 0.0 && FindAir(lit, kFaceNormal[face], air))
+				result |= (uint)round(SunShare(air) * 255.0) << (8 * axis);
 		}
 	}
 	OutCellSun[cell] = result;

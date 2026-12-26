@@ -1,4 +1,4 @@
-// Averages the light each side of the voxel interior gathered with the neighbours its surface carries on into (InteriorSidesCS), one round per dispatch.
+// Averages the light each open face of the voxel interior gathered with the same faces beside it.
 
 #include "RadianceCascades/Interior.hlsli"
 #include "RadianceCascades/Voxels.hlsli"
@@ -6,37 +6,31 @@
 StructuredBuffer<uint> BrickCoords : register(t0);
 StructuredBuffer<uint> CellInfo : register(t1);
 Texture3D<uint> BrickMap : register(t2);
-ByteAddressBuffer SideArgs : register(t3);
-StructuredBuffer<uint> Sides : register(t4);
-StructuredBuffer<uint> Links : register(t5);
-StructuredBuffer<uint> Source : register(t6);  // RGB9E5, kCellSides per cell
+StructuredBuffer<uint> Faces : register(t3);
+StructuredBuffer<uint> FaceStart : register(t4);
+StructuredBuffer<uint> FaceGather : register(t5);
 
-RWStructuredBuffer<uint> Output : register(u0);
+RWStructuredBuffer<uint> CellBounce : register(u0);  // RGB9E5, kCellFaces per cell; read where a face is open
 
 #include "RadianceCascades/VoxelGrid.hlsli"
 
-[numthreads(kSideThreads, 1, 1)] void main(uint entry : SV_DispatchThreadID) {
-	if (entry >= SideArgs.Load(kSideCount))
+[numthreads(kFaceThreads, 1, 1)] void main(uint entry : SV_DispatchThreadID) {
+	if (entry >= FaceCount)
 		return;
-	const uint side = Sides[entry];
-	const uint links = Links[entry];
-	uint packed = Source[side];
-	[branch] if ((links & 15u) != 0)
+	const uint listed = Faces[entry] & kFaceMask;
+	const uint cell = listed / kCellFaces;
+	const uint face = listed % kCellFaces;
+	const int3 at = CellCoord(BrickCoords[cell / kBrickCells], cell);
+	uint left = Faces[entry] >> kFaceBits;
+	float4 sum = float4(UnpackRadiance(FaceGather[entry]), 1.0);
+	[loop] while (left != 0)
 	{
-		const uint cell = side / kCellSides;
-		const int3 at = CellCoord(BrickCoords[cell / kBrickCells], cell);
-		float3 sum = UnpackRadiance(packed);
-		[unroll] for (uint k = 0; k < 4; ++k)
-		{
-			[branch] if (links & (1u << k))
-			{
-				const int3 along = AxisStep(((links >> 8) + 1 + (k >> 1)) % 3);
-				uint next;
-				FindCell(at + ((k & 1u) == 0 ? along : -along), next);
-				sum += UnpackRadiance(Source[next * kCellSides + ((links >> (4 + k)) & 1u)]);
-			}
-		}
-		packed = PackRadiance(sum / (1.0 + countbits(links & 15u)));
+		uint next;
+		FindCell(InPlane(at, face >> 1, kLinkStep[firstbitlow(left)]), next);
+		left &= left - 1u;
+		const uint beside = ListedFace(FaceStart[next], CellInfo[next], face);
+		[branch] if (beside < FaceCount)
+			sum += float4(UnpackRadiance(FaceGather[beside]), 1.0);
 	}
-	Output[side] = packed;
+	CellBounce[listed] = PackRadiance(sum.rgb / sum.w);
 }

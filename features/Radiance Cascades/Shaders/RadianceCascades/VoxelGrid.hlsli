@@ -25,4 +25,12 @@ bool SolidVoxel(int3 voxel)
 	return ((CellInfoAt(voxel >> 1) >> VoxelInCell((uint3)voxel)) & 1u) != 0;
 }
 
+// A cell's voxels with air in front of them out of a face; zero for a face buried behind others.
+uint OpenVoxels(uint info, int3 at, uint face)
+{
+	const uint axis = face >> 1;
+	const bool up = (face & 1u) == 0;
+	return Exposed(CellSolid(info), CellSolid(CellInfoAt(at + (up ? AxisStep(axis) : -AxisStep(axis)))), axis, up);
+}
+
 #endif

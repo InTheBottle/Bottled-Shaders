@@ -14,11 +14,11 @@ StructuredBuffer<uint> SlotKeys : register(t3);
 StructuredBuffer<uint> BrickLights : register(t4);
 StructuredBuffer<uint> CellVisibility : register(t5);   // per cell, kVisibilityWords words: each brick light's arriving share, four bits
 StructuredBuffer<uint> CellAlbedo : register(t6);       // RGB9E5
-StructuredBuffer<uint> CellBounce : register(t8);       // RGB9E5, kCellSides per cell
+StructuredBuffer<uint> CellBounce : register(t8);       // RGB9E5, kCellFaces per cell
 StructuredBuffer<uint> CellInstance : register(t9);     // instance + 1 of the mesh covering the cell
 StructuredBuffer<float4> InstanceEmit : register(t10);  // rgb the emit colour, w the glow map's index into TextureAlbedo, with kUntintedGlow for true pbr
 StructuredBuffer<float4> TextureAlbedo : register(t11);
-StructuredBuffer<uint> CellSun : register(t12);  // per cell, the sun's share reaching each side, a byte each
+StructuredBuffer<uint> CellSun : register(t12);  // per cell, the sun's share reaching the face toward it along each axis, a byte each
 
 RWStructuredBuffer<uint> CellRadiance : register(u0);  // per cell and face, RGB9E5
 RWStructuredBuffer<uint> VoxelStats : register(u1);    // debug counters, bound while Stats
@@ -155,9 +155,8 @@ float SunWindowVisibility(float3 positionWS)
 	[unroll] for (uint f = 0; f < kCellFaces; ++f)
 	{
 		if (front & (1u << f)) {
-			const uint side = SideFacing(front, kFaceNormal[f]);
-			const float3 bounce = UnpackRadiance(CellBounce[cell * kCellSides + side]) * BounceScale;
-			const float3 sunLight = sunColor * saturate(dot(kFaceNormal[f], SharedData::DirLightDirection.xyz)) * (((sunShares >> (8 * side)) & 255u) / 255.0);
+			const float3 bounce = (CellOpenFaces(info) >> f) & 1u ? UnpackRadiance(CellBounce[cell * kCellFaces + f]) * BounceScale : 0.0;
+			const float3 sunLight = sunColor * saturate(dot(kFaceNormal[f], SharedData::DirLightDirection.xyz)) * (((sunShares >> (8 * (f >> 1))) & 255u) / 255.0);
 			CellRadiance[cell * kCellFaces + f] = PackRadiance((sum[f] + sunLight + bounce + emit) * albedo + glow);
 		}
 	}

@@ -9,14 +9,13 @@ static const uint kBrickVoxels = 8;
 static const float kBrickSize = kVoxelSize * kBrickVoxels;
 static const uint kBrickCells = 64;
 static const uint kCellFaces = 6;        // +X -X +Y -Y +Z -Z
-static const uint kCellSides = 2;        // a cell keeps two gathers: one per side of a thin wall or per face of a corner, any other cell one along its summed normal
 static const uint kBrickLights = 32;     // lights a brick keeps visibility for
 static const uint kVisibilityWords = 4;  // per cell: kBrickLights shares of four bits
 static const uint kSlotBits = 11;        // a light key: slot + 1 in the low bits, the slot's generation above
 static const uint kNoTexture = 0xFFFFFFFFu;
-static const uint kMipWords = 9;      // a brick: premultiplied light met travelling along each axis direction (RGB9E5), then the six opacities as halves
-static const uint kSideThreads = 64;  // the passes over the listed sides run one thread a side
-static const uint kSideCount = 12;    // byte offset of the listed sides' count, behind the dispatch arguments
+static const uint kFaceThreads = 64;   // the passes over the listed faces run one thread a face
+static const uint kPicks = 16;         // a face's hits, a word each
+static const uint kSliceFaces = 8192;  // faces recorded in one dispatch
 
 static const float3 kFaceNormal[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 
@@ -31,7 +30,7 @@ static const uint kStatClaimFails = 0;
 cbuffer RCVoxels : register(b2)
 {
 	float3 GridOrigin;  // world position of brick 0
-	uint Stage;         // of InteriorVoxelizeCS and InteriorAlbedoCS
+	uint Stage;         // of InteriorVoxelizeCS and InteriorFacesCS
 	uint3 GridDims;     // bricks per axis
 	uint BrickCap;      // bricks the per-cell buffers hold
 	uint InstanceCount;
@@ -44,7 +43,7 @@ cbuffer RCVoxels : register(b2)
 	float BounceScale;         // RadianceCascades MultiBounce
 	uint TextureIndex;         // the texture being averaged
 	uint TextureFlags;         // bit 0 true pbr, bit 1 glow map, bits 8-15 the alpha test's reference
-	uint HitPass;              // InteriorGatherCS cones: kHits*
+	uint SliceFirst;           // InteriorGatherCS trace, pick: the first listed face of the slice
 	uint Stats;                // 1 while the debug section is open: the light pass counts into VoxelStats
 	uint3 RegionMin;           // voxelize: lowest brick the stages write, 0 on a full build; slide: lowest one that stays
 	uint CutSides;             // where the grid ends before the cell does: bit 2 * axis its low side, the next its high side
@@ -54,7 +53,8 @@ cbuffer RCVoxels : register(b2)
 	uint SunOn;                // 1 in a cell Interior Sun lights
 	float4 SunWindowRows[12];  // world to light space of the near, far and distant sun cascades, row vectors
 	uint SunWindows;           // bit per cascade with an Interior Sun window entry map
-	uint3 _padSunWindows;
+	uint FaceCount;            // listed faces whose hits are recorded; for trace and pick, all listed
+	uint2 _padFaceCount;
 };
 
 uint SlotOf(uint key)
@@ -89,7 +89,7 @@ int3 CellCoord(uint packedBrick, uint cell)
 	return (int3)(UnpackBrick(packedBrick) * 4 + uint3(cell & 3u, (cell >> 2) & 3u, (cell >> 4) & 3u));
 }
 
-// CellInfo: bits 0-7 the solid voxels, 8-13 the faces a surface looks out of, 24-31 how much of a cutout its texture leaves open
+// CellInfo: bits 0-7 the solid voxels, 8-13 the faces a surface looks out of, 14-19 those of them with air in front (InteriorFacesCS), 24-31 how much of a cutout its texture leaves open
 uint CellSolid(uint info)
 {
 	return info & 255u;
@@ -98,6 +98,17 @@ uint CellSolid(uint info)
 uint CellFront(uint info)
 {
 	return (info >> 8) & 63u;
+}
+
+uint CellOpenFaces(uint info)
+{
+	return (info >> 14) & 63u;
+}
+
+// A face's place in the list, from its cell's FaceStart.
+uint ListedFace(uint start, uint info, uint face)
+{
+	return start + countbits(CellOpenFaces(info) & ((1u << face) - 1u));
 }
 
 float CellOpen(uint info)
@@ -109,12 +120,6 @@ float CellOpen(uint info)
 uint LowLayer(uint axis)
 {
 	return (0x0F3355u >> (8 * axis)) & 255u;
-}
-
-// A cell's voxels as seen along an axis: its four columns, at the lower layer's bits.
-uint Columns(uint solid, uint axis)
-{
-	return (solid | (solid >> (1u << axis))) & LowLayer(axis);
 }
 
 // Solid voxels with air in front of them, looking up or down an axis; beyond: the solid voxels of the next cell that way.
@@ -132,13 +137,6 @@ float3 VoxelCentre(uint voxels)
 	return float3(countbits(voxels & 0xAAu), countbits(voxels & 0xCCu), countbits(voxels & 0xF0u)) / max(countbits(voxels), 1u) + 0.5;
 }
 
-// The first axis a cell has faces both ways along, 3 for none.
-uint ThinAxis(uint front)
-{
-	const uint both = front & (front >> 1) & 0x15u;
-	return both != 0 ? firstbitlow(both) >> 1 : 3;
-}
-
 // The sum of a cell's face normals; zero for a wall thin enough to face both ways.
 float3 FrontNormal(uint front)
 {
@@ -147,43 +145,22 @@ float3 FrontNormal(uint front)
 	return up - down;
 }
 
-// The normal a cell gathers along for a side; zero for side 1 of a cell with only one.
-float3 SideNormal(uint front, uint side)
-{
-	const uint thin = ThinAxis(front);
-	float3 n = 0;
-	// the sides of a thin wall, or the two faces of a corner, stay apart: neither sees what the other does
-	if (thin < 3) {
-		n = kFaceNormal[2 * thin + side];
-	} else if (countbits(front) == 2) {
-		n = kFaceNormal[side == 0 ? firstbitlow(front) : firstbithigh(front)];
-	} else if (front != 0 && side == 0) {
-		n = normalize(FrontNormal(front));
-	}
-	return n;
-}
-
-bool TwoSided(uint front)
-{
-	return ThinAxis(front) < 3 || countbits(front) == 2;
-}
-
-// The side whose gather a surface facing dir reads.
-uint SideFacing(uint front, float3 dir)
-{
-	return dot(SideNormal(front, 1), dir) > dot(SideNormal(front, 0), dir) ? 1u : 0u;
-}
-
-// The axis a normal runs along, 3 for none.
-uint AlongAxis(float3 n)
-{
-	const float3 an = abs(n);
-	return an.x > 0.99 ? 0 : (an.y > 0.99 ? 1 : (an.z > 0.99 ? 2 : 3));
-}
-
 int3 AxisStep(uint axis)
 {
 	return int3(axis == 0, axis == 1, axis == 2);
+}
+
+// A listed face: cell * kCellFaces + face, above it a bit per link, the same face open in the cells round it in its plane.
+static const uint kFaceBits = 23;
+static const uint kFaceMask = (1u << kFaceBits) - 1u;  // past every face
+static const uint kFaceLinks = 8;
+static const int2 kLinkStep[kFaceLinks] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(1, -1), int2(-1, 1), int2(-1, -1) };
+
+// A cell in a face's plane, by the axis the face looks along.
+int3 InPlane(int3 at, uint axis, int2 offset)
+{
+	const int3 ea = AxisStep(axis);
+	return at + ea.zxy * offset.x + ea.yzx * offset.y;
 }
 
 #endif

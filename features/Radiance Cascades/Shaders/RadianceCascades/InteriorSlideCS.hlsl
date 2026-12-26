@@ -38,8 +38,8 @@ groupshared uint gLeft;
 	CellInstance[cell] = 0;
 	[unroll] for (uint w = 0; w < 4; ++w)
 		TintSums[cell * kCellFaces + w] = 0;
-	[unroll] for (uint side = 0; side < kCellSides; ++side)
-		CellBounce[cell * kCellSides + side] = 0;
+	[unroll] for (uint face = 0; face < kCellFaces; ++face)
+		CellBounce[cell * kCellFaces + face] = 0;
 	if (gi < kBrickLights)
 		BrickLights[slot * kBrickLights + gi] = 0;
 }

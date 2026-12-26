@@ -21,13 +21,19 @@ namespace
 	constexpr uint kStageFill = 4;
 	constexpr uint kStageTint = 5;
 	constexpr uint kStageRegionClear = 6;
-	constexpr uint kHitsCount = 1;  // InteriorGatherCS.hlsl
-	constexpr uint kHitsWrite = 2;
+	constexpr uint kStageCollectNew = 0;  // InteriorFacesCS.hlsl
+	constexpr uint kStageCollectRest = 1;
 	constexpr uint kUntintedGlow = 0x80000000u;  // InteriorLightCS.hlsl
 
 	constexpr uint kKeepFrames = 4;                                        // a light missing from the engine's list for fewer frames keeps its slot and its traced light
 	constexpr uint kDoorStillFrames = 2;                                   // a door is built again once it has not moved for this many
-	constexpr uint kSpreadRounds = 4;                                      // even, so the last one ends in the buffer the gather wrote
+	constexpr uint kFaceThreads = 64;                                      // of the passes over the listed faces, Voxels.hlsli
+	constexpr uint kPasses = 2;                                            // over the faces after a change: the first one's light bounces on, the second chooses its hits by that too
+	constexpr uint kSlices = 2;                                            // of a pass in one gather
+	constexpr uint kFirstSlices = 3;                                       // while some faces have no hits yet
+	constexpr float kMovedLight = InteriorVoxels::kVoxelSize * 4.0f;       // since the last pass, past which the hits are chosen again
+	constexpr float kLookSeconds = 10.0f;                                  // from a pass until the glow and the sun are held against what it saw
+	constexpr float kSunMovedCos = 0.9962f;                                // five degrees
 	constexpr uint kMostBricks = InteriorVoxels::kMaxBricks / 32 * 31;     // of a grid that moves, the rest is for the bricks doors move into
 	constexpr uint kFrameGroups = 32768;                                   // a frame's light traces, past which the next light waits
 	constexpr float kShareSeconds = 0.5f;                                  // until a new grid carries all its light
@@ -144,11 +150,10 @@ void InteriorVoxels::SetupResources()
 	brickCoords = MakeBuffer("RadianceCascades::VoxelBrickCoords", sizeof(uint), kMaxBricks, kBindRead | kBindWrite);
 	brickFree = MakeBuffer("RadianceCascades::VoxelFreeBricks", sizeof(uint), kMaxBricks + 1, kBindWrite);
 	brickArgs = MakeBuffer("RadianceCascades::VoxelBrickArgs", 0, 4, kBindWrite, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
-	sideArgs = MakeBuffer("RadianceCascades::VoxelSideArgs", 0, 4, kBindRead | kBindWrite, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
-	hitWords = MakeBuffer("RadianceCascades::VoxelHitWords", sizeof(uint), 1, kBindWrite);
+	faceCount = MakeBuffer("RadianceCascades::VoxelFaceCount", sizeof(uint), 1, kBindWrite);
 	statsFrame = MakeBuffer("RadianceCascades::VoxelStats", sizeof(uint), kStatCount, kBindWrite);
 	statsTotal = MakeBuffer("RadianceCascades::VoxelStatTotals", sizeof(uint), kStatTotals, kBindWrite);
-	MakeStaging(hitStaging, hitWords->desc, "RadianceCascades::VoxelHitWords Staging");
+	MakeStaging(faceStaging, faceCount->desc, "RadianceCascades::VoxelFaceCount Staging");
 	D3D11_BUFFER_DESC statsDesc = statsFrame->desc;
 	statsDesc.ByteWidth += statsTotal->desc.ByteWidth;
 	for (auto& staging : statsStaging)
@@ -167,11 +172,10 @@ void InteriorVoxels::CompileShaders()
 		{ visibilityCS, L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl" },
 		{ sunCS, L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl", {}, "sun" },
 		{ lightCS, L"Data\\Shaders\\RadianceCascades\\InteriorLightCS.hlsl" },
-		{ mipCS, L"Data\\Shaders\\RadianceCascades\\InteriorMipCS.hlsl" },
-		{ collectCS, L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "collect" },
-		{ sideArgsCS, L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "args" },
-		{ linksCS, L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "links" },
-		{ conesCS, L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cones" },
+		{ collectCS, L"Data\\Shaders\\RadianceCascades\\InteriorFacesCS.hlsl", {}, "collect" },
+		{ linksCS, L"Data\\Shaders\\RadianceCascades\\InteriorFacesCS.hlsl", {}, "links" },
+		{ traceCS, L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "trace" },
+		{ pickCS, L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "pick" },
 		{ hitsCS, L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "hits" },
 		{ spreadCS, L"Data\\Shaders\\RadianceCascades\\InteriorSpreadCS.hlsl" },
 	});
@@ -180,7 +184,7 @@ void InteriorVoxels::CompileShaders()
 
 bool InteriorVoxels::ShadersReady() const
 {
-	return voxelizeCS && slideCS && textureCS && albedoCS && visibilityCS && sunCS && lightCS && mipCS && collectCS && sideArgsCS && linksCS && conesCS && hitsCS && spreadCS;
+	return voxelizeCS && slideCS && textureCS && albedoCS && visibilityCS && sunCS && lightCS && collectCS && linksCS && traceCS && pickCS && hitsCS && spreadCS;
 }
 
 std::array<ID3D11ShaderResourceView*, 4> InteriorVoxels::CascadeSRVs() const
@@ -199,6 +203,7 @@ void InteriorVoxels::Reset()
 	bitsStaging = nullptr;
 	grid = {};
 	placed.clear();
+	counting = false;
 	share = 0.0f;
 	cover = {};
 	for (uint i = 0; i < slotCount; ++i)
@@ -238,6 +243,8 @@ bool InteriorVoxels::Update(RE::TESObjectCELL* a_cell, bool a_follow)
 			if (const auto bits = ReadStaging(bitsStaging.get()); !bits.empty())
 				FinishGrid(bits.data());
 		} else {
+			if (counting)
+				MakeRecord();
 			CheckPendingTextures();
 			WatchDoors(a_cell);
 			if (a_follow)
@@ -251,7 +258,10 @@ bool InteriorVoxels::Update(RE::TESObjectCELL* a_cell, bool a_follow)
 	}
 	if (gridStage != GridStage::kBuilt)
 		return false;
-	share = std::min(share + *globals::game::deltaTime / kShareSeconds, 1.0f);
+	passAge += *globals::game::deltaTime;
+	// a new grid's light waits for all of its faces
+	if (share > 0.0f || Recorded())
+		share = std::min(share + *globals::game::deltaTime / kShareSeconds, 1.0f);
 	cover = window.Whole() ? Cover{ share, 0.0f } : Cover{ kCoverSlope * share, kCoverSlope / std::max(Reach(), 1.0f) };
 	return true;
 }
@@ -525,14 +535,12 @@ void InteriorVoxels::FinishGrid(const uint* a_bits)
 	grid.cellAlbedo = make("RadianceCascades::VoxelCellAlbedo", 1);
 	grid.cellVisibility = make("RadianceCascades::VoxelCellVisibility", kVisibilityWords);
 	grid.cellSun = make("RadianceCascades::VoxelCellSun", 1);
-	grid.cellBounce = make("RadianceCascades::VoxelCellBounce", kCellSides);
-	grid.cellSpread = make("RadianceCascades::VoxelCellSpread", kCellSides);
+	grid.cellBounce = make("RadianceCascades::VoxelCellBounce", kCellFaces);
 	grid.radiance = make("RadianceCascades::VoxelRadiance", kCellFaces);
-	grid.sides = make("RadianceCascades::VoxelSides", 1);
-	grid.links = make("RadianceCascades::VoxelSideLinks", 1);
+	grid.faces = make("RadianceCascades::VoxelFaces", 1);
+	grid.faceStart = make("RadianceCascades::VoxelFaceStart", 1);
+	grid.fan = MakeBuffer("RadianceCascades::VoxelFan", sizeof(uint), kSliceFaces * kFaceRays, kBindRead | kBindWrite);
 	grid.brickLights = MakeBuffer("RadianceCascades::VoxelBrickLights", sizeof(uint), cb.BrickCap * kBrickLights, kBindRead | kBindWrite);
-	grid.brickMip = MakeBuffer("RadianceCascades::VoxelBrickMip", sizeof(uint), cb.BrickCap * kMipWords, kBindRead | kBindWrite);
-	grid.hitSpans = MakeBuffer("RadianceCascades::VoxelHitSpans", 2 * sizeof(uint), cb.CellCount, kBindRead | kBindWrite);
 	for (const auto* buffer : { &grid.cellInfo, &grid.cellInstance, &grid.radiance, &grid.brickLights, &grid.cellVisibility, &grid.cellSun, &grid.cellBounce })
 		Clear(**buffer);
 	Clear(*brickArgs);
@@ -543,7 +551,7 @@ void InteriorVoxels::FinishGrid(const uint* a_bits)
 	ResolveAlbedo();
 	collected = {};
 	bitsStaging = nullptr;
-	sidesDirty = true;
+	facesDirty = true;
 	bothDue = true;
 	sunDirty = true;
 	gridStage = GridStage::kBuilt;
@@ -598,7 +606,7 @@ bool InteriorVoxels::CameraLeft() const
 	return window.Left(CameraBlocks()) || (!countedAll && Camera().GetDistance(countedFrom) > countedReach);
 }
 
-// a block at a time, each once the hits of the last are recorded; a jump to somewhere else in the cell begins again there
+// a block at a time, each once the faces of the last have their hits; a jump to somewhere else in the cell begins again there
 void InteriorVoxels::FollowCamera(RE::TESObjectCELL* a_cell)
 {
 	if (CameraLeft()) {
@@ -606,8 +614,7 @@ void InteriorVoxels::FollowCamera(RE::TESObjectCELL* a_cell)
 		gridCell = a_cell;
 		return;
 	}
-	const bool settled = !sidesDirty && (hitStage == HitStage::kReady || hitStage == HitStage::kOff);
-	if (const auto step = window.Follow(CameraBlocks()); settled && step.axis >= 0)
+	if (const auto step = window.Follow(CameraBlocks()); Recorded() && step.axis >= 0)
 		Slide(a_cell, step);
 }
 
@@ -711,7 +718,7 @@ void InteriorVoxels::BuildRegion(Collection& a_collection, bool a_new)
 		const bool among = away > 0.0f && DistanceSquaredToGrid(slot.traced) == 0.0f;
 		(a_new && (slot.mapTraced || among) ? slot.slabPending : slot.retracePending) = true;
 	}
-	sidesDirty = true;
+	facesDirty = true;
 	sunDirty = true;
 }
 
@@ -856,11 +863,11 @@ void InteriorVoxels::CheckPendingTextures()
 		return;
 	globals::d3d::context->UpdateSubresource(grid.instanceTexture->resource.get(), 0, nullptr, instanceTextures.data(), 0, 0);
 	ResolveAlbedo();
-	// a cutout's texture says how much of it is open to the lights, the sun and the cones
+	// a cutout's texture says how much of it is open to the lights, the sun and the rays
 	for (uint i = 0; opened && i < slotCount; ++i)
 		slots[i].retracePending = true;
 	sunDirty |= opened;
-	sidesDirty |= opened;
+	hitsStale |= opened;
 	bothDue |= opened;
 }
 
@@ -949,6 +956,7 @@ void InteriorVoxels::TakeLights()
 		if (slot.key != 0 && slot.missed > kKeepFrames) {
 			slotOf.erase(slot.light);
 			slot = Slot{ .generation = slot.generation };
+			hitsStale = true;
 		}
 		if (slot.key != 0)
 			used = i + 1;
@@ -1039,6 +1047,7 @@ bool InteriorVoxels::TraceLight(uint a_slot, std::vector<Job>& a_jobs, uint& a_g
 	const auto& light = *slot.light->light;
 	slot.retracePending = false;
 	slot.traced = light.world.translate;
+	hitsStale |= slot.traced.GetDistance(slot.recorded) > kMovedLight;
 	slot.tracedRadius = slot.data.radius;
 	slot.mapTraced = mapped;
 	slot.cone = {};
@@ -1234,74 +1243,106 @@ void InteriorVoxels::Relight(float a_multiBounce, bool a_sunOn)
 void InteriorVoxels::Gather()
 {
 	bothDue = false;
-	if (hitStage == HitStage::kCounted && !sidesDirty) {
-		MakeHits();
-		// what was gathered stands until there is room for the hits
-		if (hitStage == HitStage::kCounted)
-			return;
-	}
-	auto* coords = brickCoords->srv.get();
-	auto* info = grid.cellInfo->srv.get();
-	auto* map = grid.brickMap->srv.get();
-	auto* count = sideArgs->srv.get();
-	ComputePass(mipCS.get(), { info, grid.radiance->srv.get() }, { grid.brickMip->uav.get() }).DispatchIndirect(*brickArgs);
-	if (sidesDirty)
-		ListSides();
+	if (facesDirty)
+		ListFaces();
+	// what was gathered stands until the new faces are counted
+	if (counting || listedFaces == 0)
+		return;
+	RecordHits();
+	cb.FaceCount = recordedFaces;
+	voxelCB->Update(cb);
+	const uint groups = ThreadGroups(recordedFaces, kFaceThreads);
+	ComputePass(hitsCS.get(), { nullptr, nullptr, nullptr, nullptr, nullptr, grid.radiance->srv.get(), nullptr, grid.hits->srv.get() }, { nullptr, nullptr, grid.faceGather->uav.get() }).Dispatch(groups);
+	ComputePass(spreadCS.get(), { brickCoords->srv.get(), grid.cellInfo->srv.get(), grid.brickMap->srv.get(), grid.faces->srv.get(), grid.faceStart->srv.get(), grid.faceGather->srv.get() }, { grid.cellBounce->uav.get() }).Dispatch(groups);
+}
 
-	if (hitStage == HitStage::kReady) {
-		ComputePass(hitsCS.get(), { nullptr, nullptr, nullptr, count, grid.sides->srv.get(), grid.radiance->srv.get(), grid.brickMip->srv.get(), grid.hitSpans->srv.get(), grid.hits->srv.get() }, { grid.cellBounce->uav.get() }).DispatchIndirect(*sideArgs);
-	} else {
-		cb.HitPass = hitStage == HitStage::kCount ? kHitsCount : (hitStage == HitStage::kWrite ? kHitsWrite : 0u);
+// the open faces, those of the bricks last built first, and the ones beside each; their number has to reach the cpu before they can have a record
+void InteriorVoxels::ListFaces()
+{
+	Clear(*faceCount);
+	auto run = [this](ID3D11ComputeShader* a_shader) {
+		ComputePass(a_shader, { brickCoords->srv.get(), nullptr, grid.brickMap->srv.get() }, { faceCount->uav.get(), grid.faceStart->uav.get(), grid.cellInfo->uav.get(), grid.faces->uav.get() }).DispatchIndirect(*brickArgs);
+	};
+	for (const uint stage : { kStageCollectNew, kStageCollectRest }) {
+		cb.Stage = stage;
 		voxelCB->Update(cb);
-		ComputePass(conesCS.get(), { coords, info, map, count, grid.sides->srv.get(), grid.radiance->srv.get(), grid.brickMip->srv.get() },
-			{ grid.cellBounce->uav.get(), grid.hitSpans->uav.get(), hitWords->uav.get(), grid.hits ? grid.hits->uav.get() : nullptr })
-			.DispatchIndirect(*sideArgs);
-		if (hitStage == HitStage::kCount) {
-			globals::d3d::context->CopyResource(hitStaging.get(), hitWords->resource.get());
-			hitStage = HitStage::kCounted;
-		} else if (hitStage == HitStage::kWrite) {
-			hitStage = HitStage::kReady;
-		}
+		run(collectCS.get());
 	}
-
-	static_assert(kSpreadRounds % 2 == 0);
-	for (uint round = 0; round < kSpreadRounds; ++round) {
-		const auto& from = round % 2 == 0 ? *grid.cellBounce : *grid.cellSpread;
-		const auto& to = round % 2 == 0 ? *grid.cellSpread : *grid.cellBounce;
-		ComputePass(spreadCS.get(), { coords, info, map, count, grid.sides->srv.get(), grid.links->srv.get(), from.srv.get() }, { to.uav.get() }).DispatchIndirect(*sideArgs);
-	}
+	run(linksCS.get());
+	globals::d3d::context->CopyResource(faceStaging.get(), faceCount->resource.get());
+	facesDirty = false;
+	counting = true;
+	listedFaces = recordedFaces = sliceFirst = 0;
 }
 
-// the surface sides and the neighbours each spreads to; their hits are recorded again after
-void InteriorVoxels::ListSides()
+// room for every face's hits once the gpu has counted the faces
+void InteriorVoxels::MakeRecord()
 {
-	Clear(*sideArgs);
-	Clear(*hitWords);
-	ComputePass(collectCS.get(), { nullptr, grid.cellInfo->srv.get() }, { sideArgs->uav.get(), grid.sides->uav.get() }).DispatchIndirect(*brickArgs);
-	ComputePass(sideArgsCS.get(), { nullptr }, { sideArgs->uav.get() }).Dispatch(1);
-	ComputePass(linksCS.get(), { brickCoords->srv.get(), grid.cellInfo->srv.get(), grid.brickMap->srv.get(), sideArgs->srv.get(), grid.sides->srv.get() }, { nullptr, nullptr, grid.links->uav.get() }).DispatchIndirect(*sideArgs);
-	sidesDirty = false;
-	hitStage = HitStage::kCount;
-}
-
-// room for the hits once their number is back from the gpu
-void InteriorVoxels::MakeHits()
-{
-	const auto counted = ReadStaging(hitStaging.get());
+	const auto counted = ReadStaging(faceStaging.get());
 	if (counted.empty())
 		return;
-	const uint64_t words = std::max(counted[0], 4u);
-	try {
-		if (!grid.hits || grid.hits->desc.ByteWidth < words * sizeof(uint)) {
-			grid.hits = nullptr;
-			// a grid that moves needs a little more or less each time
-			grid.hits = MakeBuffer("RadianceCascades::VoxelHits", 0, window.Whole() ? words : words + words / 8, kBindRead | kBindWrite);
+	const uint faces = std::min(counted[0], cb.CellCount);
+	if (faces > 0 && (!grid.faceGather || grid.faceGather->desc.ByteWidth < faces * sizeof(uint))) {
+		// a grid that moves needs a little more or less each time
+		const uint room = window.Whole() ? faces : faces + faces / 8;
+		grid.hits = nullptr;
+		grid.faceGather = nullptr;
+		grid.hits = MakeBuffer("RadianceCascades::VoxelHits", 0, (uint64_t)room * kPicks, kBindRead | kBindWrite);
+		grid.faceGather = MakeBuffer("RadianceCascades::VoxelFaceGather", sizeof(uint), room, kBindRead | kBindWrite);
+	}
+	counting = false;
+	listedFaces = sliceFirst = faces;
+	hitsStale = true;
+}
+
+// Whether the faces should choose their hits anew: they prefer bright ones, and what is bright has changed.
+bool InteriorVoxels::LitAnew()
+{
+	if (hitsStale)
+		return true;
+	if (passAge < kLookSeconds)
+		return false;
+	passAge = 0.0f;
+	const bool sunMoved = passSunOn != (cb.SunOn != 0) || (passSunOn && sunTraced.Dot(passSun) < kSunMovedCos);
+	return sunMoved || std::ranges::any_of(emitters, [this](const Emitter& a_emitter) {
+		auto brightest = [](const Emit& a_emit) { return std::max({ a_emit.color[0], a_emit.color[1], a_emit.color[2] }); };
+		const float now = brightest(emits[a_emitter.instance]);
+		const float then = brightest(passEmits[a_emitter.instance]);
+		return std::max(now, then) > 2.0f * std::min(now, then);
+	});
+}
+
+// the next slices of a pass over the faces: each shoots its rays, then chooses hits among its own and those of the faces round it
+void InteriorVoxels::RecordHits()
+{
+	if (sliceFirst == listedFaces) {
+		if (LitAnew())
+			passes = kPasses;
+		if (passes == 0)
+			return;
+		--passes;
+		sliceFirst = 0;
+		hitsStale = false;
+		passAge = 0.0f;
+		passSunOn = cb.SunOn != 0;
+		passSun = sunTraced;
+		passEmits = emits;
+		for (uint i = 0; i < slotCount; ++i) {
+			if (slots[i].tracedRadius > 0.0f)
+				slots[i].recorded = slots[i].traced;
 		}
-		Clear(*grid.hits);
-		hitStage = HitStage::kWrite;
-	} catch (const std::exception& e) {
-		logger::warn("[RadianceCascades] No room for the interior layer's {} hit words ({}); its cones are walked every time.", words, e.what());
-		hitStage = HitStage::kOff;
+	}
+	const uint slices = recordedFaces < listedFaces ? kFirstSlices : kSlices;
+	cb.FaceCount = listedFaces;
+	for (uint i = 0; i < slices && sliceFirst < listedFaces; ++i) {
+		const uint faces = std::min(kSliceFaces, listedFaces - sliceFirst);
+		cb.SliceFirst = sliceFirst;
+		voxelCB->Update(cb);
+		ID3D11ShaderResourceView* const views[] = { brickCoords->srv.get(), grid.cellInfo->srv.get(), grid.brickMap->srv.get(), grid.faces->srv.get(), grid.faceStart->srv.get(), grid.radiance->srv.get() };
+		ComputePass(traceCS.get(), views, { grid.fan->uav.get() }).Dispatch(faces);
+		ComputePass(pickCS.get(), { views[0], views[1], views[2], views[3], views[4], nullptr, grid.fan->srv.get() }, { nullptr, grid.hits->uav.get() }).Dispatch(faces);
+		sliceFirst += faces;
+		recordedFaces = std::max(recordedFaces, sliceFirst);
 	}
 }
 

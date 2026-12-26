@@ -19,12 +19,13 @@ public:
 	static constexpr float kBlockSize = kBrickSize * BrickWindow::kBlockBricks;
 	static constexpr uint kBrickCells = 64;
 	static constexpr uint kCellFaces = 6;
-	static constexpr uint kCellSides = 2;
 	static constexpr uint kMaxBricks = 16384;
 	static constexpr uint kMaxLights = 1024;
 	static constexpr uint kBrickLights = 32;
 	static constexpr uint kVisibilityWords = 4;
-	static constexpr uint kMipWords = 9;
+	static constexpr uint kFaceRays = 128;     // InteriorGatherCS.hlsl kRays
+	static constexpr uint kPicks = 16;         // a face's hits, a word each
+	static constexpr uint kSliceFaces = 8192;  // faces recorded in one dispatch
 	static constexpr uint kSlotBits = 11;
 	static constexpr uint kMaxTextures = 4096;
 	static constexpr uint kNoTexture = 0xFFFFFFFFu;
@@ -45,7 +46,7 @@ public:
 	bool Update(RE::TESObjectCELL* a_cell, bool a_follow);
 	/** @brief Traces the lights that are new or moved, then lights every surface cell, with last frame's gathered light. */
 	void Relight(float a_multiBounce, bool a_sunOn);
-	/** @brief Gathers the light arriving at every surface side from the cells as last lit. */
+	/** @brief Gathers the light arriving at every open face from the cells as last lit. */
 	void Gather();
 	/** @brief Forgets the grid and frees its buffers. */
 	void Reset();
@@ -57,7 +58,7 @@ public:
 	/** @brief None once the camera has left the grid, as the next update begins another. */
 	Cover GetCover() const { return CameraLeft() ? Cover{} : cover; }
 	ID3D11Buffer* CB() const { return voxelCB->CB(); }
-	/** @brief The brick map, the cells, their light per face and what each side gathered, as CascadeCS reads them. */
+	/** @brief The brick map, the cells, their light per face and what each face gathered, as CascadeCS reads them. */
 	std::array<ID3D11ShaderResourceView*, 4> CascadeSRVs() const;
 
 	RE::BSEventNotifyControl ProcessEvent(const RE::TESOpenCloseEvent* a_event, RE::BSTEventSource<RE::TESOpenCloseEvent>* a_source) override;
@@ -125,7 +126,7 @@ private:
 		float BounceScale;
 		uint TextureIndex;
 		uint TextureFlags;
-		uint HitPass;
+		uint SliceFirst;
 		uint Stats;
 		uint RegionMin[3];
 		uint CutSides;
@@ -135,7 +136,8 @@ private:
 		uint SunOn;
 		float SunWindowRows[12][4];
 		uint SunWindows;
-		uint pad[3];
+		uint FaceCount;
+		uint pad[2];
 	};
 	static_assert(sizeof(VoxelCB) == 336, "VoxelCB must match RCVoxels");
 
@@ -204,6 +206,7 @@ private:
 		LightLimitFix::LightData data{};
 		Cone cone{};
 		RE::NiPoint3 traced{};
+		RE::NiPoint3 recorded{ FLT_MAX, 0.0f, 0.0f };  // where it was as the faces last chose their hits
 		float tracedRadius = 0.0f;
 		uint generation = 0;
 		uint key = 0;
@@ -294,16 +297,6 @@ private:
 		kBuilt
 	};
 
-	/// What the gather's cones hit stays the same until the grid changes: counted, written down, and from then on only summed.
-	enum class HitStage
-	{
-		kCount,
-		kCounted,
-		kWrite,
-		kReady,
-		kOff  // no room for them: the cones are walked every time
-	};
-
 	/// Everything sized by the cell.
 	struct Grid
 	{
@@ -316,13 +309,12 @@ private:
 		eastl::unique_ptr<Buffer> cellVisibility = nullptr;
 		eastl::unique_ptr<Buffer> cellSun = nullptr;
 		eastl::unique_ptr<Buffer> cellBounce = nullptr;
-		eastl::unique_ptr<Buffer> cellSpread = nullptr;
 		eastl::unique_ptr<Buffer> radiance = nullptr;
 		eastl::unique_ptr<Buffer> brickLights = nullptr;
-		eastl::unique_ptr<Buffer> brickMip = nullptr;
-		eastl::unique_ptr<Buffer> sides = nullptr;
-		eastl::unique_ptr<Buffer> links = nullptr;
-		eastl::unique_ptr<Buffer> hitSpans = nullptr;
+		eastl::unique_ptr<Buffer> faces = nullptr;
+		eastl::unique_ptr<Buffer> faceStart = nullptr;
+		eastl::unique_ptr<Buffer> faceGather = nullptr;
+		eastl::unique_ptr<Buffer> fan = nullptr;
 		eastl::unique_ptr<Buffer> hits = nullptr;
 		eastl::unique_ptr<Buffer> instanceTexture = nullptr;
 		eastl::unique_ptr<Buffer> instanceEmit = nullptr;
@@ -376,8 +368,12 @@ private:
 	void UploadLights();
 	void TraceSun(bool a_on);
 	void FindSunWindows(ID3D11ShaderResourceView* (&a_maps)[3]);
-	void ListSides();
-	void MakeHits();
+	void ListFaces();
+	void MakeRecord();
+	/// Whether every face has a record.
+	bool Recorded() const { return !facesDirty && !counting && recordedFaces == listedFaces; }
+	bool LitAnew();
+	void RecordHits();
 	void CopyStats();
 	void ReadStats();
 
@@ -390,12 +386,11 @@ private:
 	eastl::unique_ptr<Buffer> brickCoords = nullptr;
 	eastl::unique_ptr<Buffer> brickFree = nullptr;
 	eastl::unique_ptr<Buffer> brickArgs = nullptr;
-	eastl::unique_ptr<Buffer> sideArgs = nullptr;
-	eastl::unique_ptr<Buffer> hitWords = nullptr;
+	eastl::unique_ptr<Buffer> faceCount = nullptr;
 	eastl::unique_ptr<Buffer> statsFrame = nullptr;
 	eastl::unique_ptr<Buffer> statsTotal = nullptr;
 	winrt::com_ptr<ID3D11Buffer> bitsStaging;  // the cell's bricks while they are counted
-	winrt::com_ptr<ID3D11Buffer> hitStaging;
+	winrt::com_ptr<ID3D11Buffer> faceStaging;
 	Grid grid;
 
 	winrt::com_ptr<ID3D11ComputeShader> voxelizeCS = nullptr;
@@ -405,24 +400,32 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> visibilityCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> sunCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> lightCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> mipCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> collectCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> sideArgsCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> linksCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> conesCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> traceCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> pickCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> hitsCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> spreadCS = nullptr;
 
 	VoxelCB cb{};
 	const RE::TESObjectCELL* gridCell = nullptr;
 	GridStage gridStage = GridStage::kEmpty;
-	HitStage hitStage = HitStage::kCount;
 	bool failed = false;
-	bool sidesDirty = true;  // the cones no longer hit what they did
-	bool bothDue = true;     // and the next frame lights and gathers, instead of taking turns
+	bool bothDue = true;  // the next frame lights and gathers, instead of taking turns
 	bool sunDirty = true;
 	bool conesDirty = false;
 	RE::NiPoint3 sunTraced{};
+	bool facesDirty = true;  // the grid changed: its open faces are listed again
+	bool counting = false;   // until their number is back from the gpu
+	uint listedFaces = 0;    // each has a record of what its rays hit
+	uint recordedFaces = 0;  // fewer only during the first pass over a new list
+	uint sliceFirst = 0;     // where the pass goes on, listedFaces between two
+	uint passes = 0;         // still to come after it
+	bool hitsStale = false;  // since the pass began, a light came, went or moved, or a cutout's texture landed
+	float passAge = 0.0f;    // seconds since it began, or since the look at what it saw:
+	bool passSunOn = false;
+	RE::NiPoint3 passSun{};
+	std::vector<Emit> passEmits;
 	Collection collected;  // kept from the count to the fill
 	BrickWindow window;
 	BrickWindow::Blocks cellBlocks{};

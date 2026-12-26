@@ -7,130 +7,134 @@
 
 static const uint kWalkCorners = 4;
 static const uint kBlendCells = 8;
-static const float kFaceFull = 0.25;     // walk weight from which the point's own faces carry all its light; below it the cell blend fills in (actors, clutter)
-static const float kSurfaceFull = 0.25;  // cell weight below which the blend fades; a point on a wall or floor has about 0.5
-static const uint kOpenSteps = 4;        // samples between a point and the air over a cell, under a voxel apart
-static const float kTopSlack = 0.5;      // voxels a point may sit under a top's solid centre; the surface lies anywhere in its voxel
+static const float kFaceFull = 0.25;      // walk weight from which the point's own faces carry all its light; below it the cell blend fills in (actors, clutter)
+static const float kFaceReach = 2.5;      // voxels between a point and a face at which the face no longer counts
+static const float kFaceShare = 0.02;     // squared cosine under which a face is not worth a read
+static const uint kNearestSteps = 10;     // voxels to the surface behind a point or below it, the height of an actor
+static const float kNearestLift = 0.25;   // voxels off the point's own surface at which those start
+static const float kBehindWeight = 0.03;  // against a full blend's 1: they only tell where the blend has nothing
+static const float kBelowWeight = 0.1;
 
-// The light a voxel's cell gathered for the side facing n; w 0 when the cell has none that way.
-float4 FaceLight(int3 v, float3 n)
+// The light a cell's open faces gathered, for a surface facing n; w the share of n they cover.
+float4 CellLight(uint cell, uint open, float3 n)
 {
 	float4 light = 0;
-	uint cell;
-	[branch] if (FindCell(v >> 1, cell))
+	[unroll] for (uint axis = 0; axis < 3; ++axis)
 	{
-		const uint front = CellFront(CellInfo[cell]);
-		if (front != 0) {
-			const uint side = SideFacing(front, n);
-			if (dot(SideNormal(front, side), n) > 0.0)
-				light = float4(UnpackRadiance(CellBounce[cell * kCellSides + side]), 1.0);
+		const uint face = 2 * axis + (n[axis] < 0.0 ? 1u : 0u);
+		const float w = n[axis] * n[axis];
+		[branch] if (w > kFaceShare && ((open >> face) & 1u))
+			light += w * float4(UnpackRadiance(CellBounce[cell * kCellFaces + face]), 1.0);
+	}
+	return light;
+}
+
+// One of the four columns of cells round the point in its own plane: the two cells at its depth, each as much as its voxels' faces lie near the point.
+float4 WalkSurface(float3 surfaceAbs, float3 nWS, uint corner)
+{
+	const float3 an = abs(nWS);
+	const uint axis = an.x >= an.y && an.x >= an.z ? 0 : (an.y >= an.z ? 1 : 2);
+	const int3 ea = AxisStep(axis);
+	const int3 eu = ea.zxy;
+	const int3 ew = ea.yzx;
+	const float3 pv = (surfaceAbs - GridOrigin) / kVoxelSize;
+	const bool up = dot(nWS, (float3)ea) >= 0.0;
+	const uint face = 2 * axis + (up ? 0u : 1u);
+	const float2 grid = float2(dot(pv, (float3)eu), dot(pv, (float3)ew)) * 0.5 - 0.5;
+	const int2 base = (int2)floor(grid);
+	const int2 o = int2(corner & 1, corner >> 1);
+	const float2 weight = lerp(1.0 - (grid - base), grid - base, (float2)o);
+	const float depth = dot(pv, (float3)ea);
+	const int layer = ((int)floor(depth) - 1) >> 1;
+	const uint low = LowLayer(axis);
+	float4 light = 0;
+	float faces = 0;
+	[unroll] for (int i = 0; i < 2; ++i)
+	{
+		uint cell;
+		[branch] if (FindCell(ea * (layer + i) + eu * (base.x + o.x) + ew * (base.y + o.y), cell))
+		{
+			const uint info = CellInfo[cell];
+			const uint open = CellOpenFaces(info);
+			const uint seen = Exposed(CellSolid(info), 0, axis, up);
+			const float2 off = abs(float2(0, 1) + (layer + i) * 2 + (up ? 1.0 : 0.0) - depth);
+			const float near = dot(float2(countbits(seen & low), countbits(seen & ~low)), saturate(1.0 - off / kFaceReach));
+			[branch] if (((open >> face) & 1u) && near > 0.0)
+			{
+				const float4 cellLight = CellLight(cell, open, nWS);
+				light.rgb += cellLight.rgb * (near / cellLight.w);
+				faces += near;
+			}
+		}
+	}
+	return faces > 0.0 ? float4(light.rgb / faces, 1.0) * (weight.x * weight.y * min(faces * 0.25, 1.0)) : 0.0;
+}
+
+// Through air to the first solid voxel, or from inside a solid to its last; false when that is over kNearestSteps away.
+bool NearestSurface(float3 from, float3 dir, out int3 solid)
+{
+	int3 voxel = (int3)floor(from);
+	const bool inside = SolidVoxel(voxel);
+	const int3 stepDir = dir > 0.0 ? 1 : -1;
+	const float3 tDelta = 1.0 / max(abs(dir), 1e-6);
+	float3 tMax = (dir > 0.0 ? floor(from) + 1.0 - from : from - floor(from)) * tDelta;
+	bool found = false;
+	solid = voxel;
+	[loop] for (uint i = 0; i < kNearestSteps && !found; ++i)
+	{
+		const int3 along = AxisStep(tMax.x < tMax.y && tMax.x < tMax.z ? 0 : (tMax.y < tMax.z ? 1 : 2));
+		solid = voxel;
+		voxel += stepDir * along;
+		tMax += tDelta * along;
+		found = SolidVoxel(voxel) != inside;
+	}
+	solid = inside ? solid : voxel;
+	return found;
+}
+
+// A point no cell was built for hangs before a surface or stands on one: it takes some of the light of the one behind it (part 0) and of the top below it (part 1).
+float4 NearestLight(float3 surfaceAbs, float3 nWS, uint part)
+{
+	const float3 up = float3(0, 0, 1);
+	float3 from = (surfaceAbs - GridOrigin) / kVoxelSize + nWS * kNearestLift;
+	const bool inside = SolidVoxel((int3)floor(from));
+	from += part != 0 && inside ? up : 0.0;
+	const float3 dir = part != 0 ? -up : (inside ? nWS : -nWS);
+	int3 solid;
+	uint cell;
+	float4 light = 0;
+	[branch] if (NearestSurface(from, dir, solid) && FindCell(solid >> 1, cell))
+	{
+		const uint open = CellOpenFaces(CellInfo[cell]);
+		if (part == 0) {
+			light = CellLight(cell, open, nWS);
+			light *= light.w > 0.0 ? kBehindWeight / light.w : 0.0;
+		} else if (open & 16u) {
+			// a surface tilted from a top sees (1 + cos) / 2 of the light arriving at it and the top itself over the rest
+			light = kBelowWeight * float4(lerp(UnpackRadiance(CellRadiance[cell * kCellFaces + 4]), UnpackRadiance(CellBounce[cell * kCellFaces + 4]), 0.5 + 0.5 * nWS.z), 1.0);
 		}
 	}
 	return light;
 }
 
-// The solid voxel whose face along e meets air, in the column through c, nearest depth d along e's axis; w 0 when the column has none within a voxel.
-int4 ExposedVoxel(int3 c, int3 e, float d)
-{
-	const bool b0 = SolidVoxel(c - e);
-	const bool b1 = SolidVoxel(c);
-	const bool b2 = SolidVoxel(c + e);
-	const bool b3 = SolidVoxel(c + 2 * e);
-	const int axisValue = dot(c, abs(e));
-	const int sign = dot(e, int3(1, 1, 1));
-	const float faceShift = sign > 0 ? 1.0 : 0.0;
-	int4 result = 0;
-	float best = 1e9;
-	if (b1 && !b2) {
-		best = abs(axisValue + faceShift - d);
-		result = int4(c, 1);
-	}
-	if (b2 && !b3 && abs(axisValue + sign + faceShift - d) < best) {
-		best = abs(axisValue + sign + faceShift - d);
-		result = int4(c + e, 1);
-	}
-	if (b0 && !b1 && abs(axisValue - sign + faceShift - d) < best)
-		result = int4(c - e, 1);
-	return result;
-}
-
-bool OpenBetween(float3 a, float3 b)
-{
-	bool open = true;
-	[loop] for (uint i = 1; i <= kOpenSteps && open; ++i)
-		open = !SolidVoxel((int3)floor(lerp(a, b, i / (float)kOpenSteps)));
-	return open;
-}
-
-// One of the four exposed voxel faces round the point in its own plane, weighted.
-float4 WalkSurface(float3 surfaceAbs, float3 nWS, uint corner)
-{
-	const float3 an = abs(nWS);
-	const uint axis = an.x >= an.y && an.x >= an.z ? 0 : (an.y >= an.z ? 1 : 2);
-	const int3 ea = int3(axis == 0, axis == 1, axis == 2);
-	const int3 eu = int3(axis == 2, axis == 0, axis == 1);
-	const int3 ew = int3(axis == 1, axis == 2, axis == 0);
-	const int3 facing = dot(nWS, (float3)ea) >= 0.0 ? ea : -ea;
-	const float3 pv = (surfaceAbs - GridOrigin) / kVoxelSize;
-	const float depth = dot(pv, (float3)ea);
-	const float2 grid = float2(dot(pv, (float3)eu), dot(pv, (float3)ew)) - 0.5;
-	const int2 base = (int2)floor(grid);
-	const int2 o = int2(corner & 1, corner >> 1);
-	const float2 weight = lerp(1.0 - (grid - base), grid - base, (float2)o);
-	float4 light = 0;
-	const int4 exposed = ExposedVoxel(ea * (int)floor(depth) + eu * (base.x + o.x) + ew * (base.y + o.y), facing, depth);
-	[branch] if (exposed.w != 0)
-	{
-		light = FaceLight(exposed.xyz, (float3)facing);
-		light = float4(light.rgb * light.a, light.a) * (weight.x * weight.y);
-	}
-	return light;
-}
-
-// Some of the eight cells round the point, each as much as its side faces like the surface; where few do, the tops the point stands on fill in.
+// Some of the eight cells round the point, each as much as its open faces look the surface's way, and in the first parts the surfaces nearest to it.
 float4 BlendSurface(float3 surfaceAbs, float3 nWS, uint first, uint count)
 {
 	const float3 grid = (surfaceAbs - GridOrigin) / kCellSize - 0.5;
 	const int3 base = (int3)floor(grid);
 	const float3 f = grid - base;
-	const float3 pv = (surfaceAbs - GridOrigin) / kVoxelSize;
-	const int3 v = (int3)floor(pv);
-	const int3 up = int3(0, 0, 1);
-	// the voxels' own surfaces (posts, beams, walls) carry on above or below the point and keep to the sides they face
-	const bool inside = SolidVoxel(v);
-	const bool loose = !inside || (!SolidVoxel(v - up) && !SolidVoxel(v + up));
-	const float3 start = inside ? pv + up : pv;
+	const uint part = first / count;
 	float4 sum = 0;
+	[branch] if (part < 2)
+		sum = NearestLight(surfaceAbs, nWS, part);
 	[loop] for (uint corner = first; corner < first + count; ++corner)
 	{
 		const int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
-		const int3 ci = base + o;
 		uint cell;
-		if (!FindCell(ci, cell))
-			continue;
-		const uint info = CellInfo[cell];
-		const uint front = CellFront(info);
-		if (front == 0)
-			continue;
-		const uint side = SideFacing(front, nWS);
-		const float facing = saturate(dot(SideNormal(front, side), nWS));
-		const float3 tri = lerp(1.0 - f, f, (float3)o);
-		const float w = tri.x * tri.y * tri.z * facing * facing;
-		[branch] if (w > 0.0)
-			sum += w * float4(UnpackRadiance(CellBounce[cell * kCellSides + side]), 1.0);
-		const float rest = tri.x * tri.y * tri.z - w;
-		const uint top = SideFacing(front, (float3)up);
-		[branch] if (loose && rest > 1e-4 && SideNormal(front, top).z > 0.9)
+		[branch] if (FindCell(base + o, cell))
 		{
-			const float3 centre = (float3)(ci * 2) + VoxelCentre(CellSolid(info));
-			const float slack = ThinAxis(front) < 3 ? 0.0 : kTopSlack;
-			[branch] if (pv.z - centre.z > -slack && OpenBetween(start, centre + up))
-			{
-				// a surface tilted from a top sees (1 + cos) / 2 of the light arriving at it and the top itself over the rest
-				const float3 arriving = UnpackRadiance(CellBounce[cell * kCellSides + top]);
-				const float3 leaving = UnpackRadiance(CellRadiance[cell * kCellFaces + 4]);
-				sum += rest * float4(lerp(leaving, arriving, 0.5 + 0.5 * nWS.z), 1.0);
-			}
+			const float3 tri = lerp(1.0 - f, f, (float3)o);
+			sum += CellLight(cell, CellOpenFaces(CellInfo[cell]), nWS) * (tri.x * tri.y * tri.z);
 		}
 	}
 	return sum;
@@ -140,7 +144,7 @@ float4 BlendSurface(float3 surfaceAbs, float3 nWS, uint first, uint count)
 float3 SurfaceLight(float4 walk, float4 blend)
 {
 	const float3 own = walk.rgb / max(walk.w, 1e-6);
-	return walk.w < kFaceFull ? lerp(blend.rgb / max(blend.w, kSurfaceFull), own, walk.w / kFaceFull) : own;
+	return walk.w < kFaceFull ? lerp(blend.rgb / max(blend.w, 1e-3), own, walk.w / kFaceFull) : own;
 }
 
 #endif
