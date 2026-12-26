@@ -352,7 +352,7 @@ namespace ExponentialHeightFog
 }
 
 #if defined(VALLEY_MIST)
-Texture2D<float> ValleyMistHeightMap : register(t74);
+ORG_HEADER_SRV(Texture2D<float>, ValleyMistHeightMap, 74)
 
 namespace ExponentialHeightFog
 {

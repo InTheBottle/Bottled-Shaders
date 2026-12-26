@@ -10,13 +10,18 @@
 	X(LATCH, VolumetricFogConstants, VolumetricFog, 0) \
 	X(UAV, RWTexture3D<float4>, VBufferA, 0)           \
 	X(EXTERN, Texture2D<float4>, DepthTexture, 17)
-ORG_PUSH_BLOCK(VOLUMETRIC_FOG_MATERIAL_RESOURCES(ORG_HANDLE))
+#if defined(VALLEY_MIST)
+#	define VALLEY_MIST_RESOURCES(X)               \
+		X(SAMPLER, SamplerState, LinearSampler, 0) \
+		X(EXTERN, Texture2D<float>, ValleyMistHeightMap, 74)
+#else
+#	define VALLEY_MIST_RESOURCES(X)
+#endif
+ORG_PUSH_BLOCK(VOLUMETRIC_FOG_MATERIAL_RESOURCES(ORG_HANDLE) VALLEY_MIST_RESOURCES(ORG_HANDLE))
 VOLUMETRIC_FOG_MATERIAL_RESOURCES(ORG_RESOURCE)
+VALLEY_MIST_RESOURCES(ORG_RESOURCE)
 
 #include "ExponentialHeightFog/VolumetricFogCSCommon.hlsli"
-#if defined(VALLEY_MIST)
-SamplerState LinearSampler : register(s0);
-#endif
 
 [numthreads(8, 8, 4)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	if (!ExponentialHeightFog::IsInsideVolumetricGrid(dispatchID))
@@ -44,7 +49,8 @@ SamplerState LinearSampler : register(s0);
 		extinction = ExponentialHeightFog::EvaluateHeightFogExtinction(positionWS, FrameBuffer::CameraPosAdjust.xyz);
 	}
 #if defined(VALLEY_MIST)
-	extinction += ExponentialHeightFog::GetValleyMistDensity(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler) * SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale * 0.5f;
+	[branch] if (VolumetricFogHasValleyMist)
+		extinction += ExponentialHeightFog::GetValleyMistDensity(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler) * SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale * 0.5f;
 #endif
 	float3 scattering = extinction * saturate(SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.rgb) *
 	                    SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.a;

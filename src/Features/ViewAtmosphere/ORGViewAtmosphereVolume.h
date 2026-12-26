@@ -51,11 +51,18 @@ public:
 		bool ibl = false;                     // IBL's SH
 		bool probes = false;                  // Skylighting's probes
 		bool environment = false;             // Dynamic Cubemaps' environment
+		std::uint64_t mistHeights = 0;        // the heightmap valley mist follows, 0 for none
 
 		bool operator==(const Inputs&) const = default;
 
 		/** @brief The flags.z bits whose inputs this registration binds. A bit it does not bind is cleared at the commit. */
 		std::uint32_t Bound() const;
+	};
+
+	/** @brief What a registration made or holds for its passes. */
+	struct Held
+	{
+		std::shared_ptr<GraphResources::Texture2D> depthPyramid, mistHeights;
 	};
 
 	/** @brief How the medium's atlas is described, from ORGViewAtmosphere's declaration. */
@@ -80,9 +87,9 @@ public:
 
 	/**
 	* @brief The passes for a registration's inputs, written into a_builder (the volume's latch and gate). Returns the
-	* registration's depth pyramid, which its RegisterResources call takes.
+	* registration's own textures, which its RegisterResources call takes.
 	*/
-	std::shared_ptr<GraphResources::Texture2D> AddPasses(const Inputs& a_inputs, RenderGraph::AnchorPasses::Builder& a_builder, const GraphResources::Resource& a_luminance,
+	Held AddPasses(const Inputs& a_inputs, RenderGraph::AnchorPasses::Builder& a_builder, const GraphResources::Resource& a_luminance,
 		const GraphResources::Resource& a_transmittance, const GraphResources::Resource& a_parameters);
 
 	/** @brief The latch the commit writes. The client's builder takes it. */
@@ -91,8 +98,8 @@ public:
 	/** @brief The gate the commit opens. The client lists it. */
 	std::shared_ptr<RenderGraph::RunGate> Gate() const;
 
-	/** @brief Registers the light buffer, the ping-pong pair and a registration's depth pyramid (or null) with a graph being built. */
-	void RegisterResources(org::RenderGraph& a_graph, const GraphResources::Texture2D* a_depthPyramid) const;
+	/** @brief Registers the light buffer, the ping-pong pair and a registration's own textures with a graph being built. */
+	void RegisterResources(org::RenderGraph& a_graph, const Held& a_held) const;
 
 	/** @brief At every Prepass: notes what the inject pass can read. A change registers the client again with the next revision. */
 	void Observe();

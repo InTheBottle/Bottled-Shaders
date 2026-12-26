@@ -122,6 +122,7 @@ public:
 		bool terrain = false;            // 256: Terrain Shadows' heights
 		bool cloudLayer = false;         // 512: Cloud Shadows' last layer
 		bool environment = false;        // 1024: Dynamic Cubemaps' environment
+		bool valleyMist = false;         // 2048: the heightmap valley mist follows
 
 		std::uint32_t Bits() const;
 	};

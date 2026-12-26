@@ -216,7 +216,7 @@ D3D11_SAMPLER_DESC ViewAtmosphere::SamplerDesc(bool a_comparison)
 std::uint32_t ViewAtmosphere::InputFlags::Bits() const
 {
 	return (directionalShadow ? 1u : 0u) | (ibl ? 4u : 0u) | (probes ? 8u : 0u) | (localLights ? 32u : 0u) | (localShadows ? 64u : 0u) |
-	       (engineShadows ? 128u : 0u) | (terrain ? 256u : 0u) | (cloudLayer ? 512u : 0u) | (environment ? 1024u : 0u);
+	       (engineShadows ? 128u : 0u) | (terrain ? 256u : 0u) | (cloudLayer ? 512u : 0u) | (environment ? 1024u : 0u) | (valleyMist ? 2048u : 0u);
 }
 
 ViewAtmosphere::Parameters ViewAtmosphere::ParametersFor(const AtlasLayout& a_layout, bool a_useFog, bool a_continuous) const

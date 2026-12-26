@@ -1,3 +1,6 @@
+// volk must precede every Vulkan header in this translation unit.
+#include <rhi_interop_vulkan.h>
+
 #include "ExponentialHeightFog.h"
 #include "Snapshot/EngineReads.h"
 #include "Snapshot/FrameCamera.h"
@@ -10,14 +13,24 @@
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/TerrainShadows.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/ViewAtmosphere/ORGViewAtmosphere.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "RenderGraph/AnchorPasses.h"
+#include "RenderGraph/ComputeProgram.h"
+#include "RenderGraph/ProgramService.h"
+#include "RenderGraph/RunGate.h"
+#include "RenderGraph/ShaderBindings.h"
+#include "RenderGraph/SharedConstants.h"
 #include "State.h"
+#include "TerrainHeightMap.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/GpuBlock.h"
+
+#include <Render/LatchBlock.h>
 
 #include <numbers>
 
@@ -103,6 +116,22 @@ namespace
 	constexpr float kMaxDistanceHazeDistance = 200000.0f;
 
 	constexpr float kMaxValleyMistThickness = 6000.0f;
+	constexpr float kValleyMistDensity = 0.6f;
+	constexpr float kValleyMistDepth = 1500.0f;
+	constexpr float kValleyMistResponseSeconds = 60.0f;
+	constexpr float kValleyMistRainHours = 3.0f;
+
+	constexpr float kMaximumWeatherHistoryChange = 0.1f;
+
+	constexpr const char* kMapGradeClientId = "cs.exp-height-fog.map-grade";
+
+	// MapWeatherGradeCS.hlsl's push block.
+	struct MapGradeBlock
+	{
+		SharedConstants::Handles shared;
+		ShaderBindings::Handle scene;
+		ShaderBindings::Latch grade;
+	};
 
 	constexpr float kMapHeightLimit = 60000.0f;
 	constexpr float kMapHazeFalloff = 0.15f;
@@ -283,6 +312,7 @@ ExponentialHeightFog::ExponentialHeightFog()
 	settings.fogDensity2.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.fogDensity2"));
 	settings.useVanillaFogSettings.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.useVanillaFogSettings"));
 	settings.volumetricFogExtinctionScale.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.volumetricFogExtinctionScale"));
+	valleyMist.enabled.Bind(CS::SettingRegistry::Declare("ExponentialHeightFog.valleyMist.enabled"));
 }
 
 void ExponentialHeightFog::PostPostLoad()
@@ -295,7 +325,9 @@ void ExponentialHeightFog::Capture(Snapshot::Builder& a_builder)
 	if (!globals::features::exponentialHeightFog.loaded)
 		return;
 	Block block{};
-	if (const auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky)) {
+	const auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
+	globals::features::exponentialHeightFog.UpdateValleyMist(block, sky, a_builder.Built().interior);
+	if (sky) {
 		const bool unbounded = sky->fogNear == std::numeric_limits<float>::infinity() || sky->fogFar == std::numeric_limits<float>::infinity();
 		block.fogNear = std::max(std::isfinite(sky->fogNear) ? sky->fogNear : 0.0f, 0.0f);
 		block.fogFar = std::max(std::isfinite(sky->fogFar) ? sky->fogFar : block.fogNear + kMinimumFogRange, block.fogNear + kMinimumFogRange);
@@ -446,6 +478,7 @@ ExponentialHeightFog::GpuSettings ExponentialHeightFog::GetCommonBufferData() co
 		}
 	}
 	ApplyInteriorFog(data);
+	FillValleyMist(data, sky);
 	if (!data.useVanillaFogSettings)
 		return data;
 
@@ -456,6 +489,103 @@ ExponentialHeightFog::GpuSettings ExponentialHeightFog::GetCommonBufferData() co
 	const float referenceDistance = std::max((sky.fogFar - sky.fogNear) * normalizedReference, kMinimumFogRange);
 	data.vanillaFogDensity = -std::log(std::max(1.0f - targetOpacity, kMinimumFogTransmittance)) / (referenceDistance * kAnalyticalExtinctionScale);
 	return data;
+}
+
+bool ExponentialHeightFog::HasValleyMistMap() const
+{
+	return globals::features::terrainShadows.loaded && globals::features::terrainShadows.IsShadowMapReady() && !Util::IsInterior();
+}
+
+void ExponentialHeightFog::FillValleyMist(GpuSettings& a_data, const Block& a_block) const
+{
+	if (a_block.valleyMistLevel <= 0.0f || !valleyMist.enabled.Adopted() || !HasValleyMistMap())
+		return;
+	a_data.valleyMistDensity = kValleyMistDensity * a_block.valleyMistLevel;
+	a_data.valleyMistThickness = valleyMist.thickness;
+	a_data.valleyMistDepth = kValleyMistDepth;
+	a_data.valleyMistHeightRange = globals::terrainHeightMap->GetPosRange();
+}
+
+void ExponentialHeightFog::UpdateValleyMist(Block& a_block, const RE::Sky* a_sky, bool a_interior)
+{
+	const auto* calendar = CS_ENGINE_READ(Calendar, CapturePoint, RE::Calendar::GetSingleton());
+	if (!settings.enabled || !settings.volumetricFogEnabled || !valleyMist.enabled || !valleyMistMap.load(std::memory_order_relaxed) || a_interior || !a_sky || !calendar ||
+		a_sky->mode.get() != RE::Sky::Mode::kFull) {
+		valleyMistLevel = 0.0f;
+		valleyMistRecentRain = 0.0f;
+		valleyMistLastHours = -1.0f;
+		return;
+	}
+
+	auto smoothstep = [](float a_edge0, float a_edge1, float a_value) {
+		const float t = std::clamp((a_value - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	};
+	using Flag = RE::TESWeather::WeatherDataFlag;
+	const bool raining = a_sky->currentWeather && a_sky->currentWeather->data.flags.any(Flag::kRainy);
+	const float rainNow = raining ? std::clamp(a_sky->currentWeatherPct, 0.0f, 1.0f) : 0.0f;
+
+	// Game time drives the drying, so a wait or fast travel jumps it; a clock jump of over a day starts dry.
+	const float hours = calendar->GetHoursPassed();
+	const float elapsed = valleyMistLastHours < 0.0f ? 0.0f : hours - valleyMistLastHours;
+	valleyMistLastHours = hours;
+	if (elapsed < 0.0f || elapsed > 24.0f)
+		valleyMistRecentRain = 0.0f;
+	valleyMistRecentRain = std::max(rainNow, valleyMistRecentRain * std::exp(-std::max(elapsed, 0.0f) / kValleyMistRainHours));
+
+	// Cold still air pools in hollows overnight and lingers past sunrise; wet ground after rain feeds it.
+	const float hour = calendar->GetHour();
+	const float dawn = smoothstep(3.0f, 5.0f, hour) * (1.0f - smoothstep(8.0f, 10.5f, hour));
+	const float night = 0.4f * std::max(smoothstep(21.0f, 24.0f, hour), 1.0f - smoothstep(0.0f, 3.0f, hour));
+	const float afterRain = valleyMist.afterRain * 0.6f * valleyMistRecentRain * (1.0f - rainNow);
+	const float calm = 1.0f - smoothstep(0.3f, 0.8f, std::clamp(a_sky->windSpeed, 0.0f, 1.0f));
+	const float target = valleyMist.amount * std::min(std::max(dawn, night) + afterRain, 1.5f) * calm;
+
+	const float deltaTime = std::clamp(CS_ENGINE_READ(Timer, CapturePoint, RE::GetSecondsSinceLastFrame()), 0.0f, 0.1f);
+	valleyMistLevel += (target - valleyMistLevel) * (elapsed > 1.0f ? 1.0f : 1.0f - std::exp(-deltaTime / kValleyMistResponseSeconds));
+	if (valleyMistLevel < 1e-4f && target <= 0.0f)
+		valleyMistLevel = 0.0f;
+	a_block.valleyMistLevel = valleyMistLevel;
+	a_block.valleyMistTarget = target;
+}
+
+bool ExponentialHeightFog::CanReuseHistory(const GpuSettings& current, const GpuSettings& previous)
+{
+	using Settings = GpuSettings;
+	if (current.useVanillaFogSettings != previous.useVanillaFogSettings)
+		return false;
+	for (const auto field : {
+			 &Settings::vanillaFogStrength, &Settings::fogLightingInfluence,
+			 &Settings::fogDensity, &Settings::fogHeight, &Settings::fogHeightFalloff,
+			 &Settings::fogDensity2, &Settings::fogHeight2, &Settings::fogHeightFalloff2,
+			 &Settings::volumetricFogStartDistance,
+			 &Settings::volumetricFogNearFadeInDistance, &Settings::volumetricFogExtinctionScale }) {
+		const float value = current.*field;
+		const float previousValue = previous.*field;
+		if (std::abs(value - previousValue) > kMaximumWeatherHistoryChange * std::max(std::abs(value), std::abs(previousValue)))
+			return false;
+	}
+	if (current.useVanillaFogSettings) {
+		if (std::abs(current.vanillaFogDensity - previous.vanillaFogDensity) >
+			kMaximumWeatherHistoryChange * std::max(current.vanillaFogDensity, previous.vanillaFogDensity))
+			return false;
+		auto weatherHistoryMatches = [](float value, float previousValue) {
+			return std::abs(value - previousValue) <= kMaximumWeatherHistoryChange * std::max({ 1.0f, std::abs(value), std::abs(previousValue) });
+		};
+		for (const auto field : { &Settings::vanillaFogNear, &Settings::vanillaFogFar, &Settings::vanillaFogMaxOpacity, &Settings::vanillaFogPower }) {
+			if (!weatherHistoryMatches(current.*field, previous.*field))
+				return false;
+		}
+		for (const auto field : { &Settings::vanillaFogNearColor, &Settings::vanillaFogFarColor }) {
+			const auto& color = current.*field;
+			const auto& previousColor = previous.*field;
+			if (!weatherHistoryMatches(color.x, previousColor.x) ||
+				!weatherHistoryMatches(color.y, previousColor.y) ||
+				!weatherHistoryMatches(color.z, previousColor.z))
+				return false;
+		}
+	}
+	return true;
 }
 
 bool ExponentialHeightFog::IsSuppressed() const
@@ -709,9 +839,7 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 void ExponentialHeightFog::DrawValleyMistSettings()
 {
 	ImGui::SeparatorText(T(TKEY("valley_mist"), "Valley Mist"));
-	ImGui::TextWrapped("%s", T("feature.no_render_graph_port", "Not available in the Vulkan renderer yet. Your settings are kept."));
-	Util::DisableGuard noPort(true);
-	ImGui::Checkbox(T(TKEY("valley_mist_enabled"), "Enable Valley Mist"), &valleyMist.enabled);
+	Util::Checkbox(T(TKEY("valley_mist_enabled"), "Enable Valley Mist"), valleyMist.enabled);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("valley_mist_enabled_tooltip"), "Mist pools in valleys, hollows and over lakes overnight and at dawn, and after rain, thinning as the day warms or the wind rises. Follows the land from Terrain Shadows' heightmap."));
 	Util::DisableGuard disable(!valleyMist.enabled);
@@ -722,6 +850,10 @@ void ExponentialHeightFog::DrawValleyMistSettings()
 	ImGui::SliderFloat(T(TKEY("valley_mist_after_rain"), "Mist After Rain"), &valleyMist.afterRain, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("valley_mist_after_rain_tooltip"), "Extra mist rising from wet ground in the hours after rain stops."));
+	if (valleyMist.enabled && !valleyMistMap.load(std::memory_order_relaxed))
+		ImGui::TextWrapped("%s", T(TKEY("valley_mist_needs_heightmap"), "Valley mist needs Terrain Shadows and a heightmap for this worldspace."));
+	const auto* captured = Snapshot::CurrentBlock<Block>();
+	ImGui::Text("%s: %.2f / %.2f", T(TKEY("valley_mist_level"), "Mist now / building toward"), captured ? captured->valleyMistLevel : 0.0f, captured ? captured->valleyMistTarget : 0.0f);
 }
 
 D3D11_SAMPLER_DESC ExponentialHeightFog::SamplerDesc(bool a_comparison)
@@ -742,12 +874,69 @@ D3D11_SAMPLER_DESC ExponentialHeightFog::SamplerDesc(bool a_comparison)
 void ExponentialHeightFog::SetupResources()
 {
 	ORGExponentialHeightFog::Get().Setup();
+	DeclareMapGrade();
+}
+
+std::optional<ExponentialHeightFog::MapGrade> ExponentialHeightFog::CurrentMapGrade() const
+{
+	const auto* captured = Snapshot::CurrentBlock<Block>();
+	if (!loaded || !settings.enabled || !captured || !globals::state->isMapMenuOpen || IsSuppressed())
+		return std::nullopt;
+
+	auto map = mapFog;
+	ClampMapFogSettings(map);
+	const float weather = captured->weatherFogginess * map.weatherInfluence;
+	const float saturation = std::max(1.0f - map.weatherDesaturation * weather, 0.0f);
+	const float tintAmount = std::clamp(map.weatherTint * weather, 0.0f, 1.0f);
+	const float brightness = std::max(1.0f - map.weatherDarkening * weather, 0.0f);
+	if (saturation > 0.999f && tintAmount < 0.001f && brightness > 0.999f)
+		return std::nullopt;
+
+	MapGrade grade{ .tintColor = MapFogColor(*captured) };
+	globals::features::linearLighting.SRGBToWorking(&grade.tintColor.x);
+	grade.tintColor.w = tintAmount;
+	const auto size = Util::RenderSize();
+	grade.gradeParams = float4{ saturation, brightness, std::round(size.x), std::round(size.y) };
+	return grade;
+}
+
+void ExponentialHeightFog::DeclareMapGrade()
+{
+	using namespace RenderGraph::Frame;
+	const auto program = RenderGraph::Programs::Queue("ExponentialHeightFog",
+		ComputeProgram::Desc{ .source = "ExponentialHeightFog/MapWeatherGradeCS.hlsl", .constantWords = ShaderBindings::Words<MapGradeBlock>() });
+	const auto latch = RenderGraph::MakeLatch("cs.exp-height-fog.map-grade.latch", sizeof(MapGrade));
+	const auto gate = RenderGraph::RunGate::Create("cs.exp-height-fog.map-grade.gate", 1);
+	mapGradeClient = DeclareClient<bool>(
+		kMapGradeClientId, DependsOn(settings.enabled), [this](const Inputs& a_in) { return a_in.Get(settings.enabled) ? std::optional(true) : std::nullopt; },
+		[this, program, latch, gate](const bool&, FrameAnchors::ClientDesc& a_client) {
+			using namespace RenderGraph::AnchorPasses;
+			Builder builder(FrameAnchors::Anchor::PostProcessing, kMapGradeClientId, 0, latch, gate);
+			builder.Add(Dispatch{ .name = "grade",
+				.program = program.Get(),
+				.bindings = { Bind::Shared(), Bind::Uav(FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGETS::kMAIN))), Bind::Latch(0) },
+				.gate = 0 });
+			a_client.id = kMapGradeClientId;
+			a_client.sharedConstants = true;
+			a_client.passes = builder.TakeOrFatal("Exponential Height Fog");
+			a_client.gates = { gate };
+			a_client.active = [this] { return CurrentMapGrade().has_value(); };
+			a_client.commit = [this, latch, gate](const FrameAnchors::Point&) {
+				const auto grade = CurrentMapGrade();
+				if (!grade)
+					return;
+				latch->WriteValue(RenderGraph::RunGate::Current(), 0, *grade);
+				gate->OpenDispatch(0, (static_cast<std::uint32_t>(grade->gradeParams.z) + 7u) / 8u, (static_cast<std::uint32_t>(grade->gradeParams.w) + 7u) / 8u);
+			};
+			return true;
+		});
 }
 
 bool ExponentialHeightFog::VolumesOn(uint32_t a_enabled, uint32_t a_volumetricFogEnabled, float a_extinctionScale, float a_fogDensity, float a_fogDensity2,
-	uint32_t a_useVanillaFogSettings)
+	uint32_t a_useVanillaFogSettings, bool a_valleyMist)
 {
-	return a_enabled && a_volumetricFogEnabled && a_extinctionScale > 0.0f && (a_fogDensity > 0.0f || a_fogDensity2 > 0.0f || a_useVanillaFogSettings);
+	return a_enabled && a_volumetricFogEnabled && a_extinctionScale > 0.0f &&
+	       (a_fogDensity > 0.0f || a_fogDensity2 > 0.0f || a_useVanillaFogSettings || (a_valleyMist && globals::features::terrainShadows.loaded));
 }
 
 ExponentialHeightFog::GridSizes ExponentialHeightFog::GridSizesFor(float2 a_size, uint32_t a_nearPixelSize, uint32_t a_nearSlices, uint32_t a_middlePixelSize,
@@ -917,7 +1106,8 @@ ExponentialHeightFog::VolumetricFogCB ExponentialHeightFog::BuildConstants(const
 		(a_inputs.terrainShadows ? 256u : 0u) |
 		(a_inputs.cloudShadows ? 512u : 0u) |
 		(a_inputs.physSkyTransmittance ? 1024u : 0u) |
-		(a_inputs.physSkyShadowVolume ? 2048u : 0u);
+		(a_inputs.physSkyShadowVolume ? 2048u : 0u) |
+		(a_inputs.valleyMist ? 4096u : 0u);
 
 	VolumetricFogCB cb{};
 	cb.gridSizeAndFlags = {
@@ -982,6 +1172,7 @@ ExponentialHeightFog::VolumetricFogCB ExponentialHeightFog::BuildConstants(const
 
 void ExponentialHeightFog::Prepass()
 {
+	valleyMistMap.store(HasValleyMistMap(), std::memory_order_relaxed);
 	if (!IsSuppressed())
 		ORGExponentialHeightFog::Get().Prepass();
 }

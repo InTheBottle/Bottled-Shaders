@@ -184,7 +184,8 @@ std::uint32_t ORGViewAtmosphereVolume::Inputs::Bound() const
 		.engineShadows = static_cast<bool>(engineShadows),
 		.terrain = !terrain.empty(),
 		.cloudLayer = !cloudLayer.empty(),
-		.environment = environment }
+		.environment = environment,
+		.valleyMist = mistHeights != 0 }
 	    .Bits();
 }
 
@@ -230,6 +231,8 @@ void ORGViewAtmosphereVolume::Setup(const AtlasDeclaration& a_atlas)
 		injectDefines.emplace_back("LIGHT_LIMIT_FIX", "");
 	if (globals::features::terrainShadows.loaded)
 		injectDefines.emplace_back("TERRAIN_SHADOWS", "");
+	if (globals::features::terrainShadows.loaded && globals::features::exponentialHeightFog.loaded)
+		injectDefines.emplace_back("VALLEY_MIST", "");
 	if (globals::features::cloudShadows.loaded)
 		injectDefines.emplace_back("CLOUD_SHADOWS", "");
 	state->inject = RenderGraph::Programs::Queue("ViewAtmosphere",
@@ -277,7 +280,7 @@ void ORGViewAtmosphereVolume::Setup(const AtlasDeclaration& a_atlas)
 RenderGraph::Frame::Dependencies ORGViewAtmosphereVolume::Dependencies() const
 {
 	return RenderGraph::Frame::DependsOn(impl->observed.Var(), globals::features::ibl.settings.EnableIBL, RenderGraph::Frame::Vars::RenderSize(),
-		globals::features::terrainBlending.settings.Enabled, ORGTerrainBlending::PagesVar());
+		RenderGraph::Frame::Vars::HeightMap(), globals::features::exponentialHeightFog.valleyMist.enabled, globals::features::terrainBlending.settings.Enabled, ORGTerrainBlending::PagesVar());
 }
 
 ORGViewAtmosphereVolume::Inputs ORGViewAtmosphereVolume::KeyAt(const RenderGraph::Frame::Inputs& a_in) const
@@ -297,6 +300,9 @@ ORGViewAtmosphereVolume::Inputs ORGViewAtmosphereVolume::KeyAt(const RenderGraph
 	inputs.ibl = ibl.loaded && a_in.Get(ibl.settings.EnableIBL) != 0;
 	inputs.probes = globals::features::skylighting.loaded;
 	inputs.environment = globals::features::dynamicCubemaps.loaded;
+	const auto& fog = globals::features::exponentialHeightFog;
+	if (fog.loaded && globals::features::terrainShadows.loaded && a_in.Get(fog.valleyMist.enabled))
+		inputs.mistHeights = a_in.Get(RenderGraph::Frame::Vars::HeightMap()).id;
 	inputs.depth = ScreenSpaceShadowsDetail::DepthFor(a_in);
 	if (!inputs.depth)
 		Impl::Fatal("the z-prepass copy has no slot");
@@ -304,7 +310,7 @@ ORGViewAtmosphereVolume::Inputs ORGViewAtmosphereVolume::KeyAt(const RenderGraph
 	return inputs;
 }
 
-std::shared_ptr<GraphResources::Texture2D> ORGViewAtmosphereVolume::AddPasses(const Inputs& a_inputs, RenderGraph::AnchorPasses::Builder& a_builder, const GraphResources::Resource& a_luminance,
+ORGViewAtmosphereVolume::Held ORGViewAtmosphereVolume::AddPasses(const Inputs& a_inputs, RenderGraph::AnchorPasses::Builder& a_builder, const GraphResources::Resource& a_luminance,
 	const GraphResources::Resource& a_transmittance, const GraphResources::Resource& a_parameters)
 {
 	// Made once, at the first registration, as Physical Sky's passes make it.
@@ -337,6 +343,8 @@ std::shared_ptr<GraphResources::Texture2D> ORGViewAtmosphereVolume::AddPasses(co
 	injectTable[InjectSlot::TexCloudDiffuseTransport] =
 		ORGViewAtmosphereReflection::Get().TransportPublished() ? Bind::Published(ORGViewAtmosphereReflection::kSkySHId) : null;
 	injectTable[InjectSlot::ShadowHeightTexture] = a_inputs.terrain.empty() ? null : Bind::Published(a_inputs.terrain);
+	const auto mistHeights = a_inputs.mistHeights ? ORGTerrainShadows::Get().HeightTexture(a_inputs.mistHeights) : nullptr;
+	injectTable[InjectSlot::ValleyMistHeightMap] = mistHeights ? Bind::Srv(*mistHeights) : null;
 	injectTable[InjectSlot::CloudShadowsTexture] =
 		a_inputs.cloudLayer.empty() ? null : Bind::Published(a_inputs.cloudLayer, static_cast<std::uint32_t>(org::SRVViewType::TextureCube));
 	injectTable[InjectSlot::EnvIBLTexture] = published(a_inputs.ibl, ORGIBL::kEnvId);
@@ -403,7 +411,7 @@ std::shared_ptr<GraphResources::Texture2D> ORGViewAtmosphereVolume::AddPasses(co
 			.steps = kGrids,
 			.table = std::move(integrate) });
 	}
-	return pyramid;
+	return { pyramid, mistHeights };
 }
 
 std::shared_ptr<const org::LatchBlock> ORGViewAtmosphereVolume::Latch() const
@@ -416,12 +424,14 @@ std::shared_ptr<RenderGraph::RunGate> ORGViewAtmosphereVolume::Gate() const
 	return impl->gate;
 }
 
-void ORGViewAtmosphereVolume::RegisterResources(org::RenderGraph& a_graph, const GraphResources::Texture2D* a_depthPyramid) const
+void ORGViewAtmosphereVolume::RegisterResources(org::RenderGraph& a_graph, const Held& a_held) const
 {
 	impl->pair[0]->Register(a_graph);
 	impl->pair[1]->Register(a_graph);
-	if (a_depthPyramid)
-		RenderGraph::Frame::RegisterTransients(a_graph, { a_depthPyramid });
+	if (a_held.depthPyramid)
+		RenderGraph::Frame::RegisterTransients(a_graph, { a_held.depthPyramid.get() });
+	if (a_held.mistHeights)
+		a_held.mistHeights->Register(a_graph);
 }
 
 void ORGViewAtmosphereVolume::Observe()
@@ -498,7 +508,8 @@ ViewAtmosphere::Parameters ORGViewAtmosphereVolume::Stage()
 		.engineShadows = engineShadows,
 		.terrain = globals::features::terrainShadows.IsShadowMapReady(),
 		.cloudLayer = globals::features::cloudShadows.loaded,
-		.environment = cubemaps.loaded && cubemaps.cubemapValid[0] }
+		.environment = cubemaps.loaded && cubemaps.cubemapValid[0],
+		.valleyMist = useFog && fog.GetCommonBufferData().valleyMistDensity > 0.0f }
 	                         .Bits();
 	staged.parameters = parameters;
 	state.staged = staged;

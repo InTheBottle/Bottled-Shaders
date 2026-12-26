@@ -112,6 +112,13 @@ namespace
 	};
 	static_assert(sizeof(VolumeBlock) == 32);
 
+	struct MaterialBlock  // with Valley Mist's tail
+	{
+		VolumeBlock volume;
+		Handle linearSampler, valleyMistHeights;
+	};
+	static_assert(sizeof(MaterialBlock) == 40);
+
 	struct IntegrationBlock
 	{
 		SharedConstants::Handles shared;
@@ -185,6 +192,7 @@ namespace
 	{
 		bool nearGroupReduce = false;
 		bool farGroupReduce = false;
+		std::uint64_t mistHeights = 0;  // the heightmap valley mist follows, 0 for none
 		FogSeen observed;
 
 		bool operator==(const Shape&) const = default;
@@ -321,6 +329,7 @@ namespace
 		Volume nearVolume, farVolume;
 		std::shared_ptr<Textures> textures;  // the same object across builds
 		std::shared_ptr<const Fixed> fixed;
+		std::shared_ptr<GraphResources::Texture2D> mistHeights;
 	};
 
 	org::DeclaredViewToken Read(org::PassBuilder& a_builder, const Source& a_source)
@@ -379,6 +388,8 @@ namespace
 				break;
 			case Step::Material:
 				b.output = uav(*v.vBuffer);
+				if (state->mistHeights)
+					b.own[0] = srv(*state->mistHeights);
 				break;
 			case Step::Scattering:
 				b.output = uav(*v.scattering);
@@ -428,7 +439,8 @@ namespace
 				}
 			case Step::Material:
 				{
-					const VolumeBlock block{ shared, fog, a_recording.Index(a_bindings.output), 0 };
+					const MaterialBlock block{ { shared, fog, a_recording.Index(a_bindings.output), 0 }, fixed.linearSampler.Index(),
+						s.mistHeights ? a_recording.Index(a_bindings.own[0]) : 0 };
 					fixed.gate->Dispatch(a_recording, *v.materialProgram, ShaderBindings::Data(block), entry);
 					break;
 				}
@@ -730,12 +742,15 @@ namespace
 		// Its LUT and cloud shadow inputs are Physical Sky's published twins (Prepass).
 		if (globals::features::physicalSky.loaded)
 			scatteringDefines.emplace_back("PHYSICAL_SKY");
+		auto materialDefines = volumeDefines;
+		if (globals::features::terrainShadows.loaded)
+			materialDefines.emplace_back("VALLEY_MIST");
 		auto groupDefines = volumeDefines;
 		groupDefines.emplace_back("GROUP_REDUCE");
 
 		a_programs.depth = QueueProgram("VolumetricFogConservativeDepthCS.hlsl", volumeDefines, ShaderBindings::Words<VolumeBlock>());
 		a_programs.depthGroupReduce = QueueProgram("VolumetricFogConservativeDepthCS.hlsl", groupDefines, ShaderBindings::Words<VolumeBlock>());
-		a_programs.material = QueueProgram("VolumetricFogMaterialCS.hlsl", volumeDefines, ShaderBindings::Words<VolumeBlock>());
+		a_programs.material = QueueProgram("VolumetricFogMaterialCS.hlsl", materialDefines, ShaderBindings::Words<MaterialBlock>());
 		a_programs.scattering = QueueProgram("VolumetricFogLightScatteringCS.hlsl", scatteringDefines, ShaderBindings::Words<ScatteringBlock>());
 		a_programs.integration = QueueProgram("VolumetricFogIntegrationCS.hlsl", volumeDefines, ShaderBindings::Words<IntegrationBlock>());
 	}
@@ -755,6 +770,7 @@ struct ORGExponentialHeightFog::Impl
 	RenderGraph::Frame::TemporalHistory nearHistory, farHistory;
 	bool hasDepthHistory = false, hasDepthHistoryFar = false;
 	bool ranLastFrame = false;
+	ExponentialHeightFog::GpuSettings lastFog{};  // the last Prepass's, for the weather jump that drops the history
 	bool reportedConstants = false;  // the first graph frame's constants are logged once
 	const FogState* reportedUnbound = nullptr;  // the last state Commit turned flags off for, logged once each
 	// The versions the last commit read, near then far. Its run's executed callback marks them written (Frame::NoteWritten).
@@ -815,14 +831,16 @@ struct ORGExponentialHeightFog::Impl
 		// Atmosphere and Fog sets up first (the feature list's order), so its switch can be read here.
 		if (ORGViewAtmosphere::Get().SharedVolumeDependencies().empty())
 			RenderGraph::Fatal(ORGExponentialHeightFog::kName, "Atmosphere and Fog's render graph path is not set up before the fog's");
-		auto existenceDependencies = DependsOn(fog.enabled, fog.volumetricFogEnabled, fog.volumetricFogExtinctionScale, fog.fogDensity, fog.fogDensity2, fog.useVanillaFogSettings);
+		const auto& mist = globals::features::exponentialHeightFog.valleyMist;
+		auto existenceDependencies = DependsOn(fog.enabled, fog.volumetricFogEnabled, fog.volumetricFogExtinctionScale, fog.fogDensity, fog.fogDensity2, fog.useVanillaFogSettings, mist.enabled);
 		for (const auto& dependency : ORGViewAtmosphere::Get().SharedVolumeDependencies())
 			existenceDependencies.push_back(dependency);
 		const auto exists = [&] {
 			return ExistsWhen(existenceDependencies, [](const Inputs& a_in) {
 				const auto& f = globals::features::exponentialHeightFog.settings;
 				return ExponentialHeightFog::VolumesOn(a_in.Get(f.enabled), a_in.Get(f.volumetricFogEnabled), a_in.Get(f.volumetricFogExtinctionScale),
-						   a_in.Get(f.fogDensity), a_in.Get(f.fogDensity2), a_in.Get(f.useVanillaFogSettings)) &&
+						   a_in.Get(f.fogDensity), a_in.Get(f.fogDensity2), a_in.Get(f.useVanillaFogSettings),
+						   a_in.Get(globals::features::exponentialHeightFog.valleyMist.enabled)) &&
 				       !ORGViewAtmosphere::Get().SharedVolumeAt(a_in);
 			});
 		};
@@ -882,7 +900,8 @@ struct ORGExponentialHeightFog::Impl
 		const auto& fog = globals::features::exponentialHeightFog.settings;
 		const auto& quality = globals::features::viewAtmosphere.settings;
 		auto dependencies = DependsOn(quality.nearPixelSize, quality.middlePixelSize, fog.enabled, fog.volumetricFogEnabled, fog.volumetricFogExtinctionScale,
-			fog.fogDensity, fog.fogDensity2, fog.useVanillaFogSettings, globals::features::ibl.settings.EnableIBL, observed.Var());
+			fog.fogDensity, fog.fogDensity2, fog.useVanillaFogSettings, globals::features::exponentialHeightFog.valleyMist.enabled, Vars::HeightMap(),
+			globals::features::ibl.settings.EnableIBL, observed.Var());
 		// No client while the shared volume replaces the volumes: ViewAtmosphere::IsPrepared keeps the fog's Prepass from staging.
 		for (const auto& dependency : ORGViewAtmosphere::Get().SharedVolumeDependencies())
 			dependencies.push_back(dependency);
@@ -892,13 +911,16 @@ struct ORGExponentialHeightFog::Impl
 				const auto& f = globals::features::exponentialHeightFog.settings;
 				const auto& q = globals::features::viewAtmosphere.settings;
 				if (!ExponentialHeightFog::VolumesOn(a_in.Get(f.enabled), a_in.Get(f.volumetricFogEnabled), a_in.Get(f.volumetricFogExtinctionScale),
-						a_in.Get(f.fogDensity), a_in.Get(f.fogDensity2), a_in.Get(f.useVanillaFogSettings)) ||
+						a_in.Get(f.fogDensity), a_in.Get(f.fogDensity2), a_in.Get(f.useVanillaFogSettings),
+						a_in.Get(globals::features::exponentialHeightFog.valleyMist.enabled)) ||
 					ORGViewAtmosphere::Get().SharedVolumeAt(a_in))
 					return std::nullopt;
 				// The inputs come from the last Prepass. Before the first, the engine's depth alone.
 				const auto* seen = observed.Get(a_in);
 				const auto sizes = ExponentialHeightFog::GridSizesFor({ 1.0f, 1.0f }, a_in.Get(q.nearPixelSize), 16, a_in.Get(q.middlePixelSize), 16);
-				Shape shape{ sizes.nearGroupReduce, sizes.farGroupReduce, seen ? *seen : FirstObservation() };
+				Shape shape{ sizes.nearGroupReduce, sizes.farGroupReduce, 0, seen ? *seen : FirstObservation() };
+				if (globals::features::terrainShadows.loaded && a_in.Get(globals::features::exponentialHeightFog.valleyMist.enabled))
+					shape.mistHeights = a_in.Get(Vars::HeightMap()).id;
 				// IBL's SH and Skylighting's probes are bound while their features are loaded: IBL from its EnableIBL, the probes
 				// always. Both publish their ids at setup, for the session. A scene that disables IBL turns it off in the constants,
 				// so the binding stays.
@@ -956,6 +978,8 @@ struct ORGExponentialHeightFog::Impl
 			bound |= 1024u;
 		if (inputs[kPhysSkyShadowVolume] && inputs[kPhysSkyShadowMean])
 			bound |= 2048u;
+		if (a_state.mistHeights)
+			bound |= 4096u;
 		const std::uint32_t unbound = (data.fog.gridSizeAndFlags.w | data.fog.farGridSizeAndFlags.w) & ~bound;
 		if (unbound && reportedUnbound != &a_state) {
 			reportedUnbound = &a_state;
@@ -1028,6 +1052,8 @@ struct ORGExponentialHeightFog::Impl
 		built->shape = a_shape;
 		built->fixed = fixed;
 		built->textures = textures;
+		if (a_shape.mistHeights)
+			built->mistHeights = ORGTerrainShadows::Get().HeightTexture(a_shape.mistHeights);
 		MakeVolume(built->nearVolume, textures->nearVolume, a_shape.nearGroupReduce, false);
 		MakeVolume(built->farVolume, textures->farVolume, a_shape.farGroupReduce, true);
 
@@ -1063,6 +1089,8 @@ struct ORGExponentialHeightFog::Impl
 			shared->textures->nearVolume.Register(a_graph);
 			shared->textures->farVolume.Register(a_graph);
 			shared->textures->directionalShadowLights->Register(a_graph);
+			if (shared->mistHeights)
+				shared->mistHeights->Register(a_graph);
 		};
 		client.commit = [this, shared](const FrameAnchors::Point&) { Commit(*shared); };
 		// Only a submission confirms the volumes were written. It comes only for runs whose graph holds this registration.
@@ -1115,7 +1143,8 @@ bool ORGExponentialHeightFog::VolumesOn() const
 	const auto& f = globals::features::exponentialHeightFog.settings;
 	// The shared volume's revision has no fog client (DeclareClient).
 	return ExponentialHeightFog::VolumesOn(adopted.Get(f.enabled), adopted.Get(f.volumetricFogEnabled), adopted.Get(f.volumetricFogExtinctionScale),
-			   adopted.Get(f.fogDensity), adopted.Get(f.fogDensity2), adopted.Get(f.useVanillaFogSettings)) &&
+			   adopted.Get(f.fogDensity), adopted.Get(f.fogDensity2), adopted.Get(f.useVanillaFogSettings),
+			   adopted.Get(globals::features::exponentialHeightFog.valleyMist.enabled)) &&
 	       !ORGViewAtmosphere::Get().SharedVolumeActive();
 }
 
@@ -1230,8 +1259,11 @@ bool ORGExponentialHeightFog::Prepass()
 	// A version no run wrote yet holds no history.
 	const bool temporal = impl->state->shape.observed.temporal;
 	inputs.temporal = temporal;
-	inputs.historyValid = temporal && impl->nearHistory.Valid() && impl->textures->nearVolume.HistoryWritten();
-	inputs.historyValidFar = temporal && impl->farHistory.Valid() && impl->textures->farVolume.HistoryWritten();
+	const auto frameFog = fog.GetCommonBufferData();
+	inputs.valleyMist = impl->state->mistHeights && frameFog.valleyMistDensity > 0.0f;
+	const bool continuous = temporal && ExponentialHeightFog::CanReuseHistory(frameFog, std::exchange(impl->lastFog, frameFog));
+	inputs.historyValid = continuous && impl->nearHistory.Valid() && impl->textures->nearVolume.HistoryWritten();
+	inputs.historyValidFar = continuous && impl->farHistory.Valid() && impl->textures->farVolume.HistoryWritten();
 	inputs.depthHistory = impl->hasDepthHistory && impl->textures->nearVolume.HistoryWritten();
 	inputs.depthHistoryFar = impl->hasDepthHistoryFar && impl->textures->farVolume.HistoryWritten();
 	data.fog = fog.BuildConstants(inputs, farEnabled);

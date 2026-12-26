@@ -17,6 +17,7 @@
 	X(MeanProfile)                      \
 	X(TexCloudDiffuseTransport)         \
 	X(ShadowHeightTexture)              \
+	X(ValleyMistHeightMap)              \
 	X(CloudShadowsTexture)              \
 	X(EnvIBLTexture)                    \
 	X(SkyIBLTexture)                    \

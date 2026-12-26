@@ -173,6 +173,7 @@ cbuffer EngineLocalShadowCB : register(b1)
 #	define VolumetricFogHasLocalLights ((VIEW_ATMOSPHERE_PARAMETERS.flags.z & 32u) != 0u)
 #	define VolumetricFogHasLocalShadowCache ((VIEW_ATMOSPHERE_PARAMETERS.flags.z & 64u) != 0u)
 #	define VolumetricFogHasEngineLocalShadows ((VIEW_ATMOSPHERE_PARAMETERS.flags.z & 128u) != 0u)
+#	define VolumetricFogHasValleyMist ((VIEW_ATMOSPHERE_PARAMETERS.flags.z & 2048u) != 0u)
 #	define VolumetricFogStateFrameIndexMod8 (SharedData::FrameCount & 7u)
 namespace ExponentialHeightFog
 {

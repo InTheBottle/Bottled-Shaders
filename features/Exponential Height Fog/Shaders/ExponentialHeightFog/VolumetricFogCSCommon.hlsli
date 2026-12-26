@@ -39,6 +39,7 @@
 #define VolumetricFogHasCloudShadows ((VOLUMETRIC_FOG_FLAGS & 512u) != 0u)
 #define VolumetricFogHasPhysSkyTransmittance ((VOLUMETRIC_FOG_FLAGS & 1024u) != 0u)
 #define VolumetricFogHasPhysSkyShadowVolume ((VOLUMETRIC_FOG_FLAGS & 2048u) != 0u)
+#define VolumetricFogHasValleyMist ((VOLUMETRIC_FOG_FLAGS & 4096u) != 0u)
 #define VolumetricFogInvGridSize VOLUMETRIC_FOG_INV_GRID_SIZE
 #define VolumetricFogNearFadeInDistanceInv VOLUMETRIC_FOG_NEAR_FADE_INV
 #define VolumetricFogHistoryWeight VOLUMETRIC_FOG_HISTORY_WEIGHT

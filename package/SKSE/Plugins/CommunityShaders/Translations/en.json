@@ -1620,6 +1620,8 @@
     "feature.exp_height_fog.valley_mist_amount": "Valley Mist Amount",
     "feature.exp_height_fog.valley_mist_enabled": "Enable Valley Mist",
     "feature.exp_height_fog.valley_mist_enabled_tooltip": "Mist pools in valleys, hollows and over lakes overnight and at dawn, and after rain, thinning as the day warms or the wind rises. Follows the land from Terrain Shadows' heightmap.",
+    "feature.exp_height_fog.valley_mist_level": "Mist now / building toward",
+    "feature.exp_height_fog.valley_mist_needs_heightmap": "Valley mist needs Terrain Shadows and a heightmap for this worldspace.",
     "feature.exp_height_fog.valley_mist_thickness": "Valley Mist Thickness",
     "feature.exp_height_fog.valley_mist_thickness_tooltip": "How high above the ground the mist reaches before thinning out, in game units (about 70 to a meter).",
     "feature.exp_height_fog.vanilla_fog": "Vanilla Fog",

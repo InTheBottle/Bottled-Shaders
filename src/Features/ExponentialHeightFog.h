@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Features/LightLimitFix.h"
+#include "RenderGraph/Frame/Declare.h"
 #include "Snapshot/FrameSnapshot.h"
 #include "Utils/Setting.h"
 
@@ -175,7 +176,7 @@ public:
 
 	struct ValleyMistSettings
 	{
-		bool enabled = false;
+		CS::Setting<bool> enabled = false;
 		float amount = 1.0f;
 		float thickness = 1200.0f;
 		float afterRain = 1.0f;
@@ -199,6 +200,8 @@ public:
 		float4 fogFarColor = { 0.85f, 0.88f, 0.92f, 1.0f };
 		float4 horizonColor = { 0.85f, 0.88f, 0.92f, 1.0f };
 		float weatherFogginess = 0.0f;  // the weathers' share of haze on the world map, 0 to 1
+		float valleyMistLevel = 0.0f;   // before ValleyMistDensity's scale
+		float valleyMistTarget = 0.0f;  // what the level moves toward
 		bool operator==(const Block&) const = default;
 	};
 
@@ -249,12 +252,16 @@ public:
 		bool cloudShadows = false;
 		bool physSkyTransmittance = false;
 		bool physSkyShadowVolume = false;
+		bool valleyMist = false;  // the heightmap is bound and there is mist (flag 4096)
 		bool temporal = false;
 		bool historyValid = false;
 		bool historyValidFar = false;
 		bool depthHistory = false;
 		bool depthHistoryFar = false;
 	};
+
+	/** @brief Whether a_current's fog is close enough to a_previous' for the volumes' history to describe it. */
+	static bool CanReuseHistory(const GpuSettings& a_current, const GpuSettings& a_previous);
 
 	/** @brief The engine's local shadow lights, one per shadow mask channel (EngineLocalShadowCB, b1). */
 	using EngineLocalShadows = std::array<LightLimitFix::LocalShadowData, LightLimitFix::SHADOW_MASK_CHANNEL_COUNT>;
@@ -277,13 +284,35 @@ private:
 	static GridSizes GridSizesFor(float2 a_size, uint32_t a_nearPixelSize, uint32_t a_nearSlices, uint32_t a_middlePixelSize, uint32_t a_middleSlices);
 
 	/** @brief Whether the volumetric fog's volumes exist for these settings. */
-	static bool VolumesOn(uint32_t a_enabled, uint32_t a_volumetricFogEnabled, float a_extinctionScale, float a_fogDensity, float a_fogDensity2, uint32_t a_useVanillaFogSettings);
+	static bool VolumesOn(uint32_t a_enabled, uint32_t a_volumetricFogEnabled, float a_extinctionScale, float a_fogDensity, float a_fogDensity2, uint32_t a_useVanillaFogSettings, bool a_valleyMist);
 
 	/** @brief The frame's volumetric fog constants; a_farGridEnabled says whether the far volume covers any depth. */
 	VolumetricFogCB BuildConstants(const ConstantInputs& a_inputs, bool& a_farGridEnabled) const;
 
 	/** @brief The passes' samplers: linear clamp (s0), or the shadow map's comparison sampler (s1). */
 	static D3D11_SAMPLER_DESC SamplerDesc(bool a_comparison);
+
+	/** @brief Declares the pass that grades the open world map by the weather. */
+	void DeclareMapGrade();
+	/** @brief The map grade's constants this frame, or nothing when it would change nothing. */
+	struct MapGrade
+	{
+		float4 tintColor = {};    // rgb = the weather's fog colour, a = how far the map takes its hue
+		float4 gradeParams = {};  // x = saturation, y = brightness, zw = the drawn size
+	};
+	std::optional<MapGrade> CurrentMapGrade() const;
+
+	/** @brief Moves the mist level toward what the hour, rain and wind ask for. Game thread, in Capture. */
+	void UpdateValleyMist(Block& a_block, const RE::Sky* a_sky, bool a_interior);
+	/** @brief Whether this worldspace has a heightmap valley mist can follow. Render thread. */
+	bool HasValleyMistMap() const;
+	void FillValleyMist(GpuSettings& a_data, const Block& a_block) const;
+
+	std::atomic_bool valleyMistMap = false;  // HasValleyMistMap at the last Prepass, for Capture
+	float valleyMistLevel = 0.0f;
+	float valleyMistRecentRain = 0.0f;
+	float valleyMistLastHours = -1.0f;
+	RenderGraph::Frame::DeclaredClient mapGradeClient;
 
 	/** @brief Shaders see height fog as disabled while the map is open with World Map fog off, or the map is the flat one. */
 	bool IsSuppressed() const;
