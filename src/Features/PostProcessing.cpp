@@ -366,7 +366,8 @@ void PostProcessing::ProcessSettings(json& o_json)
 	// Scene blends reload every frame, so no info-level log and no per-load SetupResources:
 	// settings-dependent resources are reconciled in Draw.
 	logger::debug("Loading post processing settings...");
-	PostProcessingPresets::MigrateLegacyLut(o_json);
+	// User settings leave out what equals the default, and the old LUT effect was off by default
+	PostProcessingPresets::MigrateLegacyLut(o_json, false);
 
 	for (auto& feat : pipeline) {
 		if (feat && o_json.contains(feat->GetType())) {
