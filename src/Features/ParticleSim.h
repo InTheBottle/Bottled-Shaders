@@ -291,6 +291,7 @@ struct ParticleSim : Feature
 		cloudStaticsHidden = false;
 		mistPatches.clear();
 		mistWorld = nullptr;
+		mistCity = false;
 		mistMorning = 0.0f;
 		smokePuffs.clear();
 		smokeSources.clear();
@@ -660,6 +661,7 @@ private:
 	};
 	std::vector<MistPatch> mistPatches;
 	const RE::TESWorldSpace* mistWorld = nullptr;
+	bool mistCity = false;
 	float mistMorning = 0.0f;
 	/** @brief Keeps low mist patches drifting on open water around the camera on early mornings. */
 	void UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
