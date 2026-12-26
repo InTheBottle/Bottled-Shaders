@@ -61,8 +61,9 @@ namespace
 		Handle skylightingCoverage, skylightingZenith;
 		Handle capsuleOcclusion;
 		Handle rc, rcAmbient, rcBentNormal, rr;
+		std::uint32_t debugView;
 	};
-	static_assert(sizeof(CompositeBlock) == 124, "matches the shader's push block (check-dual-target-shaders reports 124 bytes)");
+	static_assert(sizeof(CompositeBlock) == 128, "matches the shader's push block (check-dual-target-shaders reports 128 bytes)");
 
 	/** @brief Another feature's output: the producer's published id. */
 	struct SlotSource
@@ -131,6 +132,7 @@ namespace
 		std::uint32_t normals = 0;  // which of kNormalsTargets the composite writes
 		Handle null = 0;            // for a slot with no input
 		Handle sampler = 0;
+		std::uint32_t debugView = 0;
 		std::shared_ptr<const void> nullOwner;  // kept through GPU completion
 	};
 
@@ -254,6 +256,7 @@ namespace
 			block.rcAmbient = inputs[13];
 			block.rcBentNormal = inputs[14];
 			block.rr = inputs[15];
+			block.debugView = execution->debugView;
 			execution->program->Dispatch(a_recording, ShaderBindings::Data(block), execution->groupsX, execution->groupsY, 1);
 		}
 
@@ -278,6 +281,8 @@ struct ORGDeferredComposite::Impl
 	// Queued at Setup. Hot reload swaps their pipelines in place (RenderGraphRuntime::RequestShaderReload).
 	// By interior, then by Screen Space GI's specular, which a setting switches without a new revision.
 	std::array<std::array<RenderGraph::Programs::Fixed<ComputeProgram>, 2>, 2> programs;
+	// With DEBUG_VIEW, each queued when a view is first shown.
+	std::array<std::array<RenderGraph::Programs::Fixed<ComputeProgram>, 2>, 2> debugPrograms;
 	org::OwnedDescriptorBinding sampler;
 	DCLF::GpuTextures::Binding null;
 	// What SetFrame last saw, which the declared client's key reads. The engine targets are stable slots.
@@ -294,17 +299,22 @@ struct ORGDeferredComposite::Impl
 	bool composited = false;
 	std::shared_ptr<RenderGraph::RunGate> gate;
 
+	static RenderGraph::Programs::Fixed<ComputeProgram> QueueProgram(bool a_interior, bool a_ssgiSpecular, bool a_debugView)
+	{
+		auto defines = CompositeDefines(a_interior, a_ssgiSpecular);
+		if (a_debugView)
+			defines.emplace_back(L"DEBUG_VIEW", L"");
+		return RenderGraph::Programs::Queue("DeferredComposite",
+			ComputeProgram::Desc{ .source = kShader, .constantWords = ShaderBindings::Words<CompositeBlock>(), .defines = std::move(defines) });
+	}
+
 	void QueuePrograms()
 	{
-		const auto queue = [](bool a_interior, bool a_ssgiSpecular) {
-			return RenderGraph::Programs::Queue("DeferredComposite",
-				ComputeProgram::Desc{ .source = kShader, .constantWords = ShaderBindings::Words<CompositeBlock>(), .defines = CompositeDefines(a_interior, a_ssgiSpecular) });
-		};
 		for (const bool interior : { false, true }) {
-			programs[interior][false] = queue(interior, false);
+			programs[interior][false] = QueueProgram(interior, false, false);
 			// Without Screen Space GI the two are the same program.
 			if (globals::features::screenSpaceGI.loaded)
-				programs[interior][true] = queue(interior, true);
+				programs[interior][true] = QueueProgram(interior, true, false);
 		}
 	}
 
@@ -424,7 +434,9 @@ struct ORGDeferredComposite::Impl
 			if (!null)
 				Fatal("the null descriptor could not be made");
 		}
-		const auto program = programs[frame.interior][frame.ssgiSpecular].Get();
+		const auto& debugProgram = debugPrograms[frame.interior][frame.ssgiSpecular];
+		const std::uint32_t debugView = debugProgram.Ready() ? frame.debugView : 0;
+		const auto program = debugView ? debugProgram.Get() : programs[frame.interior][frame.ssgiSpecular].Get();
 #if !defined(CS_RELEASE_PROFILE)
 		// What a capture's size check must find: the smallest size the composite ever had, kept for good.
 		if (static const bool pinned = Switches::On("CS_TEST_PIN_COMPOSITE_SIZE"); pinned) {
@@ -434,7 +446,7 @@ struct ORGDeferredComposite::Impl
 		}
 #endif
 		auto& cached = byNormals[normals];
-		if (cached && cached->program == program && cached->groupsX == frame.groupsX && cached->groupsY == frame.groupsY)
+		if (cached && cached->program == program && cached->groupsX == frame.groupsX && cached->groupsY == frame.groupsY && cached->debugView == debugView)
 			return cached;
 		auto next = std::make_shared<Execution>();
 		next->program = program;
@@ -443,6 +455,7 @@ struct ORGDeferredComposite::Impl
 		next->normals = normals;
 		next->null = null.index;
 		next->sampler = sampler.Index();
+		next->debugView = debugView;
 		next->nullOwner = null.owner;
 		cached = std::move(next);
 		return cached;
@@ -486,6 +499,8 @@ void ORGDeferredComposite::SetFrame(const Frame& a_frame)
 	if (!impl->client.Registered())
 		return;
 	impl->frame = a_frame;
+	if (auto& program = impl->debugPrograms[a_frame.interior][a_frame.ssgiSpecular]; a_frame.debugView && !program)
+		program = Impl::QueueProgram(a_frame.interior, a_frame.ssgiSpecular, true);
 	impl->normals = static_cast<std::uint32_t>(normals - kNormalsTargets.begin());
 	impl->frameReady = true;
 }

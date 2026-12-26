@@ -8,6 +8,7 @@
 #include "Utils/VersionedRelocation.h"
 
 #include <array>
+#include <atomic>
 #include <functional>
 
 #define ALBEDO RE::RENDER_TARGETS::kINDIRECT
@@ -82,6 +83,31 @@ public:
 
 	/** @brief Dispatches the deferred composite compute shader and post-deferred feature passes. */
 	void DeferredPasses();
+
+	/** @brief Debug view modes for the deferred composite (developer only). */
+	enum class DebugView : uint
+	{
+		Off = 0,
+		Albedo,
+		Reflectance,
+		Normal,
+		Roughness,
+		Mask,
+		Diffuse,
+		Specular,
+		IndirectLight,
+		Reflections,
+		DynamicCubemaps,
+		DiffuseLighting,
+		AmbientOcclusion,
+		Count
+	};
+
+	/** @brief Draws the developer-only deferred debug view selector. */
+	void DrawSettings();
+
+	// Written by the settings menu, read by the composite.
+	std::atomic<DebugView> debugView{ DebugView::Off };
 
 	/** @brief Ends deferred rendering, restores forward targets, and triggers DeferredPasses. */
 	void EndDeferred();

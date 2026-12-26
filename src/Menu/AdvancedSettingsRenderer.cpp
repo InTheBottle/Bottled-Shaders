@@ -961,6 +961,10 @@ void AdvancedSettingsRenderer::RenderTestingSection()
 		ImGui::Spacing();
 		ImGui::Separator();
 		ImGui::Spacing();
+		globals::deferred->DrawSettings();
+		ImGui::Spacing();
+		ImGui::Separator();
+		ImGui::Spacing();
 		FeatureIssues::Test::DrawDeveloperModeTestingUI();
 
 		ImGui::Spacing();

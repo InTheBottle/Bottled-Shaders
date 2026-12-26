@@ -435,7 +435,8 @@ void Deferred::DeferredPasses()
 			.main = static_cast<std::uint32_t>(forwardRenderTargets[0]),
 			.normals = static_cast<std::uint32_t>(forwardRenderTargets[2]),
 			.groupsX = dispatchCount.x,
-			.groupsY = dispatchCount.y });
+			.groupsY = dispatchCount.y,
+			.debugView = static_cast<std::uint32_t>(debugView.load(std::memory_order_relaxed)) });
 		FrameAnchors::Run(FrameAnchors::Anchor::DeferredComposite);
 
 		if (orgComposite.Lagged()) {
@@ -831,6 +832,29 @@ std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool
 		defines.push_back({ "TERRAIN_BLENDING", nullptr });
 
 	return defines;
+}
+
+void Deferred::DrawSettings()
+{
+	const char* items[] = {
+		T("menu.advanced.deferred_debug_view.off", "Off"),
+		T("menu.advanced.deferred_debug_view.albedo", "Albedo"),
+		T("menu.advanced.deferred_debug_view.reflectance", "Reflectance"),
+		T("menu.advanced.deferred_debug_view.normal", "Normal"),
+		T("menu.advanced.deferred_debug_view.roughness", "Roughness"),
+		T("menu.advanced.deferred_debug_view.mask", "Mask"),
+		T("menu.advanced.deferred_debug_view.diffuse", "Diffuse"),
+		T("menu.advanced.deferred_debug_view.specular", "Specular"),
+		T("menu.advanced.deferred_debug_view.indirect_light", "Indirect Light"),
+		T("menu.advanced.deferred_debug_view.reflections", "Reflections"),
+		T("menu.advanced.deferred_debug_view.dynamic_cubemaps", "Dynamic Cubemaps"),
+		T("menu.advanced.deferred_debug_view.diffuse_lighting", "Diffuse Lighting"),
+		T("menu.advanced.deferred_debug_view.ambient_occlusion", "Ambient Occlusion")
+	};
+
+	int current = static_cast<int>(debugView.load(std::memory_order_relaxed));
+	if (ImGui::Combo(T("menu.advanced.deferred_debug_view", "Deferred Debug View"), &current, items, IM_ARRAYSIZE(items)))
+		debugView.store(static_cast<DebugView>(current), std::memory_order_relaxed);
 }
 
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()

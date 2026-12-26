@@ -28,6 +28,7 @@ public:
 		std::uint32_t main = 0;     // forwardRenderTargets[0]
 		std::uint32_t normals = 0;  // forwardRenderTargets[2]
 		std::uint32_t groupsX = 0, groupsY = 0;
+		std::uint32_t debugView = 0;  // Deferred::DebugView
 	};
 
 	/** @brief At Deferred::SetupResources. A failure is fatal. */

@@ -42,7 +42,8 @@
 	X(SRV, Texture2D<float4>, RcTexture, 23)                    \
 	X(SRV, Texture2D<unorm float3>, RcAmbientTexture, 24)       \
 	X(SRV, Texture2D<float4>, RcBentNormalTexture, 25)          \
-	X(SRV, Texture2D<float4>, RrTexture, 27)
+	X(SRV, Texture2D<float4>, RrTexture, 27)                    \
+	X(PUSH, uint, DebugView, 13)
 ORG_PUSH_BLOCK(DEFERRED_COMPOSITE_RESOURCES(ORG_HANDLE))
 
 #include "Common/BRDF.hlsli"
@@ -241,6 +242,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 	float3 normalVS = GBuffer::DecodeNormal(normalGlossiness.xy);
 
 	float3 diffuseColor = PreExposure::Decode(MainRW[dispatchID.xy].xyz);
+#if defined(DEBUG_VIEW)
+	const float3 inputDiffuseColor = diffuseColor;
+#endif
 	float3 specularColor = PreExposure::Decode(SpecularTexture[dispatchID.xy]);
 #if defined(CAPSULE_SHADOWS)
 	specularColor *= capsuleVisibility.y;
@@ -269,7 +273,6 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 	float glossiness = normalGlossiness.z;
 
 #if defined(DEBUG_VIEW)
-	float3 debugV = -normalize(positionWS.xyz);
 	float3 debugCubemapIrradiance = 0;
 #endif
 
@@ -410,6 +413,10 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 
 	float3 color = linDiffuseColor + specularColor;
 
+#if defined(DEBUG_VIEW)
+	float3 debugDiffuseLighting = linDiffuseColor / max(ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale), 0.02);
+#endif
+
 #if defined(DYNAMIC_CUBEMAPS)
 
 	if (hasReflectance) {
@@ -502,6 +509,10 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #	endif
 		}
 
+#	if defined(DEBUG_VIEW)
+		debugCubemapIrradiance = finalIrradiance;
+#	endif
+
 #	if defined(SSGI)
 		float3 ssgiIlSpecular;
 		SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
@@ -569,6 +580,64 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		color = normalVS;
 	} else {
 		color = glossiness;
+	}
+
+#endif
+
+#if defined(DEBUG_VIEW)
+
+	if (DebugView != 0) {
+		float roughness = 1.0 - glossiness;
+
+		if (DebugView == 1) {
+			color = albedo;
+		} else if (DebugView == 2) {
+#	if defined(DYNAMIC_CUBEMAPS)
+			color = ReflectanceTexture[dispatchID.xy];
+#	else
+			color = 0;
+#	endif
+		} else if (DebugView == 3) {
+			color = normalVS;
+		} else if (DebugView == 4) {
+			color = roughness;
+		} else if (DebugView == 5) {
+			color = MasksTexture[dispatchID.xy];
+		} else if (DebugView == 6) {
+			color = inputDiffuseColor;
+		} else if (DebugView == 7) {
+			color = ColorManagement::LinearToScene(max(specularColor, 0));
+		} else if (DebugView == 8) {
+#	if defined(RADIANCE_CASCADES)
+			color = rcActive ? ColorManagement::LinearToScene(max(RcTexture[dispatchID.xy].rgb, 0)) : 0;
+#	elif defined(SSGI)
+			color = ColorManagement::LinearToScene(max(ssgiIl, 0));
+#	else
+			color = 0;
+#	endif
+		} else if (DebugView == 9) {
+#	if defined(RADIANCE_REFLECTIONS)
+			color = RrActive() ? ColorManagement::LinearToScene(max(RrTexture[dispatchID.xy].rgb, 0)) : 0;
+#	else
+			color = 0;
+#	endif
+		} else if (DebugView == 10) {
+#	if defined(DYNAMIC_CUBEMAPS)
+			color = ColorManagement::LinearToScene(max(debugCubemapIrradiance, 0));
+#	else
+			color = 0;
+#	endif
+		} else if (DebugView == 11) {
+			color = ColorManagement::LinearToScene(max(debugDiffuseLighting, 0));
+		} else if (DebugView == 12) {
+#	if defined(RADIANCE_CASCADES)
+			color = ao;
+#	elif defined(SSGI)
+			color = ssgiAo;
+#	else
+			color = 1.0;
+#	endif
+		}
 	}
 
 #endif
