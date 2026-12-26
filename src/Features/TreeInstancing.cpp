@@ -118,7 +118,7 @@ namespace
 	// Bits that mean a Lighting vertex shader is not the plain tree shader the instanced variant stands in for.
 	// WorldMap shares its bit with SoftBody.
 	constexpr std::uint32_t kLightingRejectedBits =
-		Bit(LightingFlags::Skinned) | Bit(LightingFlags::FurShells) | Bit(LightingFlags::FurShellsDepth) |
+		Bit(LightingFlags::Skinned) | Bit(LightingFlags::FurShells) |
 		Bit(LightingFlags::WorldMap) | Bit(LightingFlags::TreeInstancing);
 
 	struct BatchConstants

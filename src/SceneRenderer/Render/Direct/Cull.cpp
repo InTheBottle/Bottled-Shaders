@@ -375,6 +375,17 @@ namespace SceneRenderer::Direct
 			return a_mask != 0;
 		}
 
+		/** @brief A shell layer's draw mask, outermost shells first. False when it is too far for any. */
+		bool ShellMask(const CullView& a_view, float a_cull, const float (&a_bound)[4], std::uint32_t& a_mask)
+		{
+			const float dx = a_bound[0] - a_view.cullEye[0], dy = a_bound[1] - a_view.cullEye[1], dz = a_bound[2] - a_view.cullEye[2];
+			const float distance = std::sqrt(dx * dx + dy * dy + dz * dz) - a_bound[3];
+			const std::uint32_t shells = Extensions::CulledShells(std::bit_cast<std::uint32_t>(a_cull), std::max(distance, 0.0f), a_view.pixelScale);
+			// A mask names 16 sequences. Past them the full one draws them all, and the vertex shader drops the rest.
+			a_mask = shells >= 16 ? kDrawAll : (1u << shells) - 1u;
+			return shells != 0;
+		}
+
 		struct Lane
 		{
 			std::uint32_t object = 0, flags = 0, root = kNoRoot;
@@ -835,7 +846,10 @@ namespace SceneRenderer::Direct
 			if (!keep)
 				return;
 			std::uint32_t mask = kDrawAll;
-			if (a_batch.ranges && !LodMask(a_frame, a_batch.ranges[i], lane.root, mainFamily, mask))
+			if (a_batch.ranges && ShellRanges(a_batch.ranges[i])) {
+				if (!ShellMask(a_view, lane.fadeDistance, lane.bound, mask))
+					return;
+			} else if (a_batch.ranges && !LodMask(a_frame, a_batch.ranges[i], lane.root, mainFamily, mask))
 				return;
 			lanes[kept] = static_cast<std::uint16_t>(i);
 			words[kept] = ObjectWordOf(a_view, lane.object, lane.flags, lane.bound);

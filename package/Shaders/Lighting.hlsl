@@ -204,6 +204,10 @@ void DCLFPermutationStatics()
 #	endif
 #endif
 
+#if defined(FUR_SHELLS) && !defined(DCLF_BINDLESS)
+#	undef FUR_SHELLS
+#endif
+
 #if defined(FUR_SHELLS)
 #	include "FurShells/FurShells.hlsli"
 #endif
@@ -284,7 +288,8 @@ struct RasterOutput
 
 	float3 ModelPosition: TEXCOORD12;
 #if defined(FUR_SHELLS)
-	nointerpolation float FurShell: TEXCOORD13;
+	nointerpolation float2 FurShell: TEXCOORD13;  // the shell's height, 1 at the tips, and the shells drawn
+	nointerpolation uint FurRow: TEXCOORD18;
 	float4 FurRoot: TEXCOORD14;
 #endif
 
@@ -560,7 +565,7 @@ bool DCLFTreeLodWindOf(uint a_object)
 VS_OUTPUT DCLFShade(VS_INPUT input)
 #	else
 VS_OUTPUT main(VS_INPUT input
-#		if defined(FUR_SHELLS) || defined(TREE_INSTANCING)
+#		if defined(TREE_INSTANCING)
 	,
 	uint instanceID : SV_InstanceID
 #		endif
@@ -628,14 +633,18 @@ VS_OUTPUT main(VS_INPUT input
 	precise float4 previousInputPosition = inputPosition;
 
 #	if defined(FUR_SHELLS)
-	float furShell = FurShells::GetShell(instanceID);
+	FurShells::Fur = FurShells::Rows[FurShells::GetRow(DCLFShellWord)];
+	const float4 furBound = DCLFPlacements[DCLFObjectIndex].Bound;
+	const float furPixelScale = 0.5 * SharedData::BufferDim.y * FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(float2(0.0, 1.0)).y * length(FrameBuffer::CameraViewProj[1].xyz);
+	FurShells::ShellCount = FurShells::GetShellCount(max(length(furBound.xyz - BonesPivot.xyz) - furBound.w, 0.0), furPixelScale);
+	const float furShell = FurShells::GetShell(FurShells::GetIndex(DCLFShellWord));
 	float4 furRootPosition = inputPosition;
 #		if defined(MODELSPACENORMALS)
 	float3 furNormal = FurShells::GetModelNormal(input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy);
 #		else
 	float3 furNormal = input.Normal.xyz * 2.0 - 1.0;
 #		endif
-	float3 furOffset = furNormal * (FurShells::Length * furShell);
+	float3 furOffset = furNormal * (FurShells::Fur.Length * furShell);
 	inputPosition.xyz += furOffset;
 	previousInputPosition.xyz += furOffset;
 #	endif
@@ -847,7 +856,10 @@ VS_OUTPUT main(VS_INPUT input
 	vsout.ModelPosition = input.Position.xyz;
 
 #	if defined(FUR_SHELLS)
-	vsout.FurShell = furShell;
+	vsout.FurShell = float2(furShell, FurShells::ShellCount);
+	vsout.FurRow = FurShells::GetRow(DCLFShellWord);
+	if (furShell <= 0.0)
+		vsout.Position = float4(2.0, 2.0, 2.0, 1.0);  // every vertex on one point
 	vsout.FurRoot = furRootViewPos;
 #	endif
 
@@ -924,6 +936,9 @@ VS_OUTPUT DCLFPulledVertex(uint index, uint a_instance)
 {
 	const DeviceRef sequence = DCLFDrawSequence(a_instance);
 	DCLFObjectWord = DCLFSequenceObjectWord(sequence);
+#		if defined(FUR_SHELLS)
+	DCLFShellWord = DeviceLoad(uint, DeviceRefAdd(sequence, 56));
+#		endif
 	DCLFRowStatics(DCLFSequenceRows(sequence));  // the pipeline row's ref, the material row's
 	DCLFDrawVertexLayout = DCLFPipelineVertexLayout();
 	const uint4 vertexBuffer = DeviceLoad(uint4, DeviceRefAdd(sequence, 24));  // ref, size, stride
@@ -1053,6 +1068,7 @@ VS_OUTPUT main(uint a_vertexID : SV_VertexID)
 	SOFT_BODY_BLEND(ModelPosition);
 #		if defined(FUR_SHELLS)
 	vsout.FurShell = patch[0].FurShell;
+	vsout.FurRow = patch[0].FurRow;
 	SOFT_BODY_BLEND(FurRoot);
 #		endif
 	SOFT_BODY_BLEND(SoftBodyContact);
@@ -2628,8 +2644,6 @@ PS_OUTPUT DCLFShadePS(PS_INPUT input, bool frontFace)
 #	else
 #		if DCLF_EARLY_DEPTH
 [earlydepthstencil]
-#		elif defined(FUR_SHELLS) && !defined(FUR_SHELLS_DEPTH)
-[earlydepthstencil]
 #		endif
 PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
@@ -2712,7 +2726,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	flipBackFace = flipBackFace && !isThinSurface;
 #			endif
 #			if defined(FUR_SHELLS)
-	flipBackFace = flipBackFace && input.FurShell <= 0.0;
+	flipBackFace = false;
 #			endif
 	if (flipBackFace)
 		tbn = -tbn;
@@ -2782,11 +2796,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(FUR_SHELLS)
 	float4 furSample = 0.0;
 	FurShells::Coverage furCoverage = (FurShells::Coverage)0;
-	[branch] if (input.FurShell > 0.0)
+	FurShells::Fur = FurShells::Rows[input.FurRow];
+	FurShells::ShellCount = input.FurShell.y;
 	{
-		furSample = FurShells::TexShell.SampleBias(SampColorSampler, uv, SharedData::MipBias);
-		furCoverage = FurShells::GetCoverage(FurShells::GetStrandAlpha(furSample), FurShells::GetThreshold(input.FurShell), uv);
-		if (furCoverage.Value * (1.0 - FurShells::GetRootCover(input.FurRoot)) <= screenNoise)
+		furSample = FurShells::SampleShell(SampColorSampler, uv);
+		furCoverage = FurShells::GetCoverage(FurShells::GetStrandAlpha(furSample), FurShells::GetThreshold(input.FurShell.x), uv);
+		// An overlay blends its fade. The shells under it write depth, so theirs thins the strands.
+		const bool blendsFade = (FurShells::Fur.Flags & FurShells::Overlay) != 0 || (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::AdditionalAlphaMask) != 0;
+		const float fade = blendsFade ? 1.0 : saturate(MaterialData.z);
+		if (furCoverage.Value * (1.0 - FurShells::GetRootCover(input.FurRoot)) * fade <= screenNoise)
 			discard;
 	}
 #		if !defined(MODELSPACENORMALS)
@@ -3302,13 +3320,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float4 sampledBaseColor;
 	MESH_TV_SAMPLE_BIAS(sampledBaseColor, TexColorSampler, SampColorSampler, diffuseUv);
 #		if defined(FUR_SHELLS)
-	if (input.FurShell > 0.0 && FurShells::ShellColor > 0.0) {
+	if (FurShells::Fur.ShellColor > 0.0) {
 		float3 furColor = furSample.rgb;
-		if (FurShells::ShellEncoding > 0.0)
+		if (FurShells::Fur.ShellEncoding > 0.0)
 			furColor = TransferFunctions::LinearToSRGB(furColor);
-		else if (FurShells::ShellEncoding < 0.0)
+		else if (FurShells::Fur.ShellEncoding < 0.0)
 			furColor = TransferFunctions::SRGBToLinear(furColor);
-		sampledBaseColor.rgb = lerp(sampledBaseColor.rgb, furColor, FurShells::ShellColor);
+		sampledBaseColor.rgb = lerp(sampledBaseColor.rgb, furColor, FurShells::Fur.ShellColor);
 	}
 #		endif
 #		if defined(ENABLE_LL) && defined(FACEGEN)
@@ -3484,12 +3502,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(FUR_SHELLS)
 	float furOcclusion = 1.0;
-	if (input.FurShell > 0.0) {
+	{
 #		if defined(MODELSPACENORMALS) && defined(SKINNED)
 		// The model-space normal map is smooth across triangles; screen derivatives of the shell would show its facets.
 		float furFacing = abs(dot(normalize(mul(tbn, normal.xyz)), viewDirection));
 #		endif
-		furOcclusion = FurShells::GetDarkening(input.FurShell, furFacing);
+		furOcclusion = FurShells::GetDarkening(input.FurShell.x, furFacing);
 		baseColor.xyz *= furOcclusion;
 	}
 #	endif
@@ -3835,7 +3853,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// optimizer behind the depth-only return, keeps its reads of the per-frame pixel bindings out of the module
 	// even in debug builds (CS_DCLF_SHADER_DEBUG), where DXC keeps them alive for their debug values.
 #		if defined(FUR_SHELLS)
-	if (input.FurShell > 0.0) {
+	{
 		worldNormal = FurShells::GetStrandNormal(worldNormal, input.WorldPosition.xyz, input.TexCoord0.xy, furCoverage.StrandOffset);
 		worldNormal = normalize(worldNormal - viewDirection * (min(dot(worldNormal, viewDirection), 0.0) - 1e-3));
 	}
@@ -6094,8 +6112,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 	psout.Masks = float4(skinSSSAmount, !beastRace, masksZ, psout.Diffuse.w);
 #				if defined(FUR_SHELLS)
-	if (input.FurShell > 0.0)
-		psout.Masks.x = 0;
+	psout.Masks.x = 0;
 #				endif
 #			elif defined(SSS) && defined(TRUE_PBR)
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
@@ -6240,9 +6257,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(LIGHTING_ORG_OPAQUE)
 	// The HDR composite reads the alpha as how much of the scene the interface hides, and an unblended model hides all of it.
 	psout.Diffuse.w = 1.0;
-#		endif
-#		if defined(FUR_SHELLS_DEPTH)
-	psout = (PS_OUTPUT)0;
 #		endif
 	return psout;
 #	endif

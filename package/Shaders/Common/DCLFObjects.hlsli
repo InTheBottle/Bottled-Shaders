@@ -93,6 +93,7 @@ cbuffer DCLFPushData : register(b190)
 // The object word (below), set by the stage's main from the draw's sequence (the vertex stage) or its vertex stage's output
 // (the pixel stage) before anything reads it.
 static uint DCLFObjectWord;
+static uint DCLFShellWord;  // DrawSequence::blockPad, where a vertex stage reads it
 #		define DCLFObjectIndex (DCLFObjectWord & 0x03FFFFFFu)
 #		define DCLFLocalShadowMask ((DCLFObjectWord >> 26) & 0xFu)
 #		define DCLFSunMiss ((DCLFObjectWord & 0x80000000u) != 0)
@@ -101,7 +102,7 @@ static uint DCLFObjectWord;
 // Constant argument. The first four words are its rows' device addresses (the pipeline row's, then the material row's), which the
 // pipeline layout consumes to resolve this draw's buffers and descriptors; then the object word and the geometry's two vertex
 // buffer views (ref, size, stride), which the vertex stage pulls its attributes through (DCLF_PULLED_VERTICES:
-// no DCLF pipeline has input assembly). The words after them (a pad, the rows' other blocks' addresses) only the layout reads, so they
+// no DCLF pipeline has input assembly). Then a shell's word. The words after them (the rows' other blocks' addresses) only the layout reads, so they
 // are not declared. No vector straddles a register, so every member sits where the words are.
 cbuffer DCLFPushData : register(b190)
 {
@@ -112,6 +113,7 @@ cbuffer DCLFPushData : register(b190)
 	uint DCLFVertexStride : packoffset(c2.x);
 	uint3 DCLFStreamBuffer : packoffset(c2.y);  // slot 1: a face shape's positions, else slot 0 again
 	uint DCLFStreamStride : packoffset(c3.x);
+	uint DCLFShellWord : packoffset(c3.y);  // a shell's word (ShellCull::Pack), else 0
 };
 
 // The object word (Records.h): the object's index in bits 0-25; the local shadow lights BuildDrawsCS selected for the draw

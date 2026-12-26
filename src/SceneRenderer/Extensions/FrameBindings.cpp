@@ -296,7 +296,8 @@ namespace SceneRenderer::Extensions
 
 	bool VertexFrameTexture(std::uint32_t a_register)
 	{
-		return std::ranges::any_of(RegisteredFrameTextures(), [&](const auto& a_texture) { return a_texture.depth && a_texture.textureRegister == a_register; });
+		return std::ranges::any_of(RegisteredFrameTextures(), [&](const auto& a_texture) { return a_texture.depth && a_texture.textureRegister == a_register; }) ||
+		       std::ranges::any_of(RegisteredFrameBindings(), [&](const auto& a_binding) { return a_binding.vertex && a_binding.textureRegister == a_register; });
 	}
 
 	std::span<const std::string_view> DepthGraphTextureIds()

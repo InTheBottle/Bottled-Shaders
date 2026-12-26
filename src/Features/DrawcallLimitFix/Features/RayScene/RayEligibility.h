@@ -126,7 +126,8 @@ namespace DCLF::Features::RayScene
 		const std::uint32_t links = ranges & kRangeChain ? ranges & kRangeChainCount : 1u;
 		for (std::uint32_t link = 0; link < links && geometry < a_tables.geometries.size(); ++link) {
 			a_visit(geometry);
-			geometry = a_tables.geometries[geometry].nextRange;
+			if (!ShellRanges(ranges))
+				geometry = a_tables.geometries[geometry].nextRange;
 		}
 	}
 	/** @brief Whether a_slot draws one of the geometry slots marked in a_written. */

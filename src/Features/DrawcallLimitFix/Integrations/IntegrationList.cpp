@@ -9,6 +9,7 @@
 #include "Features/DrawcallLimitFix/Integrations/ExtendedMaterials/ExtendedMaterials.h"
 #include "Features/DrawcallLimitFix/Integrations/ExtendedTranslucency/ExtendedTranslucency.h"
 #include "Features/DrawcallLimitFix/Integrations/EyeShading/EyeShading.h"
+#include "Features/DrawcallLimitFix/Integrations/FurShells/FurShells.h"
 #include "Features/DrawcallLimitFix/Integrations/HairSpecular/HairSpecular.h"
 #include "Features/DrawcallLimitFix/Integrations/IBL/IBL.h"
 #include "Features/DrawcallLimitFix/Integrations/ImprovedCamera/ImprovedCamera.h"
@@ -69,6 +70,7 @@ namespace DCLF::Integrations
 			SnowCover::Integration(),
 			NightEye::Integration(),
 			SnowDeformation::Integration(),
+			FurShells::Integration(),
 		};
 		return kIntegrations;
 	}

@@ -185,6 +185,12 @@ namespace SceneRenderer::Draws::detail
 					walked->push_back(slot);
 				if (!geometry)
 					break;
+				if (ShellRanges(a_input.ranges)) {
+					Emit(a_rows, slot, *geometry, stream);
+					sequences.back().blockPad = Extensions::PackShell(a_input.shellRow, link);
+					++run.count;
+					continue;
+				}
 				if (a_input.ranges & kRangeLod) {
 					const std::array<std::uint32_t, 3> ends{ geometry->lodEnds[0], geometry->lodEnds[1], geometry->indexCount };
 					for (const std::uint32_t end : ends)

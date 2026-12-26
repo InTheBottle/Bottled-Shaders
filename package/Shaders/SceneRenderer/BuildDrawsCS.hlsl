@@ -5,6 +5,7 @@
 
 #include "Common/LinearDispatch.hlsli"
 #include "SceneRenderer/CullEye.hlsli"
+#include "SceneRenderer/ShellCull.hlsli"
 #include "ORGModuleServices/HzbTest.hlsli"
 #include "ORGModuleServices/RetestList.hlsli"
 #include "SceneRenderer/ParabolicPrograms.hlsli"
@@ -293,7 +294,7 @@ static uint StrictGatesIndex;
 static uint StrictContext;
 // A sun view under kCullMinTexels. The least bound radius a caster keeps, in world units.
 static float MinCasterRadius;
-// A view set's least projected radius in pixels, and its projection's pixels per unit at unit distance (kCullMinProjected).
+// A view set's least projected radius in pixels (kCullMinProjected), and the projection's pixels per unit at unit distance, which shells read too.
 static float MinPixels;
 static float PixelScale;
 
@@ -785,9 +786,18 @@ static const uint kRangeChain = 1u << 15;
 // A LOD skin: a level draws the first GeometryDraw::lodEnds of the indices, and level 3 all of them.
 static const uint kRangeLod = 1u << 14;
 static const uint kRangeChainCount = kRangeLod - 1;
+// A main input's whole geometry once per shell, counted as a chain's slots are. Its last words are the shell row and cull word.
+static const uint kRangeShells = kRangeChain | kRangeLod;
+
+// The shells a shell layer's input draws at its distance, outermost first.
+uint ShellDraws(uint a_ranges, uint a_cull, float4 a_bound)
+{
+	return min(a_ranges & kRangeChainCount, ShellCull::Shells(a_cull, max(length(a_bound.xyz - CullEye) - a_bound.w, 0.0), PixelScale));
+}
 // DrawSequence from Records.h, 136 bytes, 4-byte packed. Words 1-24 are the push data, laid out as DrawPipelines.h's kDrawPush*.
 // The pad keeps pushed addresses 8-byte aligned for BasicRHI. Slot 1's vertex view is a face shape's positions, else slot 0 again.
 static const uint kSequenceStride = 136;
+static const uint kSequencePad = 56;
 static const uint kSequenceDrawOffset = 116;
 // The staged sort key words that ForwardSortCS and OMS's SortScatter.hlsl read.
 static const uint kSequenceInstanceCount = 120;
@@ -808,6 +818,9 @@ uint2 AddressOf(uint a_lo, uint a_hi, uint a_offset)
 	return uint2(lo, a_hi + (lo < a_lo ? 1 : 0));
 }
 
+// A shell's word (ShellCull::Pack) for the draw being stored, else 0.
+static uint SequencePad = 0;
+
 void StoreSequence(RWByteAddressBuffer sequences, uint slot, uint pipeline, uint4 rows, uint objectIndex, uint4 vertexBuffer,
 	uint4 streamBuffer, uint4 indexBuffer, uint indexCount, uint firstIndex)
 {
@@ -818,7 +831,7 @@ void StoreSequence(RWByteAddressBuffer sequences, uint slot, uint pipeline, uint
 	sequences.Store4(base + 24, vertexBuffer);
 	sequences.Store4(base + 40, streamBuffer);
 	// The rows' other blocks. A shadow view's layout maps only the material row and object word, so these are unread there.
-	sequences.Store(base + 56, 0);  // the pad
+	sequences.Store(base + kSequencePad, SequencePad);
 	sequences.Store4(base + 60, uint4(AddressOf(rows.x, rows.y, kPipelineRowTechniquePS), AddressOf(rows.x, rows.y, kPipelineRowGeometryVS)));
 	sequences.Store4(base + 76, uint4(AddressOf(rows.x, rows.y, kPipelineRowGeometryPS), AddressOf(rows.x, rows.y, kPipelineRowPermutation)));
 	sequences.Store2(base + 92, AddressOf(rows.z, rows.w, kMaterialRowPS));
@@ -1373,6 +1386,8 @@ void BuildInput(uint draw, DrawInputWords a_words)
 		const uint decalRanges = a_words.words[2].z;
 		const uint decalLinks = (decalRanges & kRangeChain) != 0 ? (decalRanges & kRangeChainCount) : 1u;
 		const uint decalSpan = max(decalLinks, 1u);
+		const bool shells = (decalRanges & kRangeShells) == kRangeShells;
+		const uint decalDraws = shells ? ShellDraws(decalRanges, a_words.words[3].w, ObjectRow(objectIndex, kObjectBoundRow)) : decalLinks;
 		// Plain decal buckets. A drawn range is appended to its bucket's staging half keyed by its slot's ordinal, with no fillers.
 		const bool decalBuckets = PlainBuckets(kDecalSection) != 0;
 		uint decalBucket = 0, decalCountWord = 0;
@@ -1389,12 +1404,13 @@ void BuildInput(uint draw, DrawInputWords a_words)
 		{
 			if (decalOrdinal + k >= DecalStride)
 				break;  // never, the range holds every slot of the group
+			SequencePad = shells ? ShellCull::Pack(a_words.words[3].z, k) : 0u;
 			const uint geometryOffset = (decalGeometry != kNoNextRange ? decalGeometry : input.z) * kGeometryStride;
 			const uint4 vertexBuffer = geometries.Load4(geometryOffset);
 			const uint4 indexBuffer = geometries.Load4(geometryOffset + 16);
 			const uint firstIndex = geometries.Load(geometryOffset + 32);
 			const uint4 decalStream = decalStreamIndex != kNoStream ? geometries.Load4(decalStreamIndex * kGeometryStride) : vertexBuffer;
-			const uint indexCount = (culled || k >= decalLinks || decalGeometry == kNoNextRange) ? 0 : indexBuffer.w;
+			const uint indexCount = (culled || k >= decalDraws || decalGeometry == kNoNextRange) ? 0 : indexBuffer.w;
 			if (decalBuckets) {
 				if (indexCount != 0 && decalBucketRange.y != 0) {
 					RWByteAddressBuffer classCounts = ResourceDescriptorHeap[ClassCountsIndex];
@@ -1413,7 +1429,7 @@ void BuildInput(uint draw, DrawInputWords a_words)
 						sequences.Store(staged * kSequenceStride + kSequenceFirstInstance, asuint(-float(decalOrdinal + k)));
 					}
 				}
-				if (decalGeometry != kNoNextRange)
+				if (!shells && decalGeometry != kNoNextRange)
 					decalGeometry = geometries.Load(geometryOffset + 36);  // GeometryDraw::nextRange
 				continue;
 			}
@@ -1426,9 +1442,10 @@ void BuildInput(uint draw, DrawInputWords a_words)
 				StoreSequence(sequences, range.x + decalOrdinal + k, own ? decalIndex : 0u, rows, objectWord, vertexBuffer, decalStream, indexBuffer,
 					own ? indexCount : 0u, firstIndex);
 			}
-			if (decalGeometry != kNoNextRange)
+			if (!shells && decalGeometry != kNoNextRange)
 				decalGeometry = geometries.Load(geometryOffset + 36);  // GeometryDraw::nextRange
 		}
+		SequencePad = 0;
 		// A decal is never drawn in depth, and drawn in colour unless culled. A dropped one publishes nothing.
 		if (phase == kPhaseColour && kept)
 			visibility.Store(objectIndex * 4, (VisibilityStamp << kVisibilityStampShift) | (culled ? kVisibilityRejectedFinal : (kVisibilityVisible | kVisibilityColourDrawn)));
@@ -1636,8 +1653,9 @@ void BuildInput(uint draw, DrawInputWords a_words)
 
 	// One draw per range. All share one visibility word.
 	const uint ranges = a_words.words[2].z;
-	const bool chain = (ranges & kRangeChain) != 0;
-	const bool lodSkin = (ranges & kRangeLod) != 0;
+	const bool shells = keyWord == 0 && (ranges & kRangeShells) == kRangeShells;
+	const bool chain = !shells && (ranges & kRangeChain) != 0;
+	const bool lodSkin = !shells && (ranges & kRangeLod) != 0;
 	bool lodCopy = false;
 	uint lodLevel = 3;
 	if (lodSkin)
@@ -1648,7 +1666,9 @@ void BuildInput(uint draw, DrawInputWords a_words)
 	uint nextGeometry = input.z;
 	// A chain walks the geometries' nextRange links. 1024 is far past any object's LOD chain: a stale or cyclic chain then
 	// draws wrong for a frame instead of walking 16383 links per input, long enough to lose the device.
-	const uint links = chain ? min(ranges & kRangeChainCount, 1024u) : (lodCopy ? 2u : 1u);
+	uint links = chain ? min(ranges & kRangeChainCount, 1024u) : (lodCopy ? 2u : 1u);
+	if (shells)
+		links = ShellDraws(ranges, a_words.words[3].w, ObjectRow(objectIndex, kObjectBoundRow));
 	// This input's rows in its shadow family. Dropped before any bucket slot is taken, so a bucket has no hole.
 	uint casterFirst = 0, casterSpan = 0;
 	if (CasterRowsIndex != 0) {
@@ -1671,6 +1691,7 @@ void BuildInput(uint draw, DrawInputWords a_words)
 		const uint geometryOffset = geometryIndex * kGeometryStride;
 		if (chain)
 			nextGeometry = geometries.Load(geometryOffset + 36);  // GeometryDraw::nextRange
+		SequencePad = shells ? ShellCull::Pack(a_words.words[3].z, link) : 0u;
 		const uint4 indexBuffer = geometries.Load4(geometryOffset + 16);  // address lo, hi, size, index count
 		uint indexCount = indexBuffer.w;
 		uint firstIndex = geometries.Load(geometryOffset + 32);

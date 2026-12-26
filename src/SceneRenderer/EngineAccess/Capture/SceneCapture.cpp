@@ -187,7 +187,10 @@ namespace SceneRenderer::SceneCapture
 		d |= shown != a_o.shown ? kDismember : 0u;
 		d |= property != a_o.property ? kProperty : 0u;
 		d |= alpha != a_o.alpha ? kAlpha : 0u;
-		d |= (layerProperty != a_o.layerProperty || altIndexList != a_o.altIndexList || altIndexBuffer != a_o.altIndexBuffer || altPrimCount != a_o.altPrimCount) ? kLayer : 0u;
+		d |= (layerProperty != a_o.layerProperty || altIndexList != a_o.altIndexList || altIndexBuffer != a_o.altIndexBuffer || altPrimCount != a_o.altPrimCount ||
+				 shells != a_o.shells) ?
+		         kLayer :
+		         0u;
 		d |= extraValues != a_o.extraValues ? kExtra : 0u;
 		d |= std::memcmp(multiParams.data(), a_o.multiParams.data(), sizeof(multiParams)) != 0 ? kMultiParams : 0u;
 		d |= ranges != a_o.ranges ? kRanges : 0u;
@@ -327,6 +330,7 @@ namespace SceneRenderer::SceneCapture
 			altIndexBuffer = a_o.altIndexBuffer;
 			altIndexHeld = a_o.altIndexHeld;
 			altPrimCount = a_o.altPrimCount;
+			shells = a_o.shells;
 		}
 		if (a_f & kExtra)
 			extraValues = a_o.extraValues;
@@ -619,6 +623,8 @@ namespace SceneRenderer::SceneCapture
 			r.multiParams[19] = material.materialParams.alpha;
 			r.multiParams[20] = material.materialScale;
 			r.multiParams[21] = material.normalDampener;
+		} else if (r.property && r.rendererData && TriShapeType(r.type)) {
+			r.shells = Extensions::ShellLayerOf(a_geometry);
 		}
 		r.extraValues = ExtraValuesOf(a_geometry);
 		if (const auto ranges = Extensions::GeometryRangesOf(r.type))

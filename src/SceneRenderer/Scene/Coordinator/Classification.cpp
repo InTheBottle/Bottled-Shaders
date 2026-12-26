@@ -818,11 +818,10 @@ namespace SceneRenderer::Scene
 		return (a_record.flags & static_cast<std::uint32_t>(RE::NiAVObject::Flag::kHidden)) != 0 && !mirror.Gated(a_object);
 	}
 
-	void Coordinator::ViewDecalForward(const Tracked& a_tracked, LightingDescriptors& a_descriptors) const
+	void Coordinator::ViewDecalForward(const Tracked& a_tracked, bool a_shells, LightingDescriptors& a_descriptors) const
 	{
-		// A view root never has group 3, which is a multi-index layer's.
 		const std::uint32_t group = a_descriptors.decalGroup;
-		if (group != 1 && group != 2)
+		if (group == 0)
 			return;
 		const auto view = ViewRootOf(a_tracked.categoryNode);
 		if (view == Api::kNoViewSet || !Extensions::ViewForwardDecals(view))
@@ -832,8 +831,8 @@ namespace SceneRenderer::Scene
 		a_descriptors.forward = true;
 		a_descriptors.forwardBlendMode = group == 2 ? a_descriptors.decalBlendMode : 0u;
 		a_descriptors.forwardDepthTest = true;
-		a_descriptors.forwardDepthWrite = group == 1;
-		a_descriptors.forwardDecalGroup = group;
+		a_descriptors.forwardDepthWrite = group != 2;
+		a_descriptors.forwardDecalGroup = a_shells ? 0 : group;
 		a_descriptors.decalGroup = 0;
 		a_descriptors.decalBlendMode = 0;
 		a_descriptors.decalWriteMode = 0;

@@ -206,14 +206,14 @@ namespace SceneRenderer::Draws
 			std::uint32_t decalOrdinal;        // a main list's decal input: its slot in the group's range
 			std::uint32_t sunCasterExclusion;  // a shadow list's input: the object's feature bits that drop it from a sun view that excludes them
 		};
-		std::uint32_t ranges;  // what it draws of its geometry (Records.h's kRangeChain and kRangeLod bits)
+		std::uint32_t ranges;  // what it draws of its geometry (Records.h's kRangeChain, kRangeLod and kRangeShells bits)
 		// A face shape's second vertex stream: the GeometryDraw holding its row, or ~0u.
 		std::uint32_t streamIndex = ~0u;
 		// Fade root slot or ~0u. Depth phase 1 drops the input while OnVisible stops its root, shadow views while it fades.
 		std::uint32_t fadeRoot = ~0u;
 		std::uint32_t shadowRow = 0;  // a caster's ShadowMaterialRow
-		std::uint32_t reserved = 0;
-		float fadeDistance = 0.0f;
+		std::uint32_t shellRow = 0;   // a shell layer's row (Extensions::ShellLayer::row)
+		float fadeDistance = 0.0f;    // a shell layer's cull word instead (Extensions::ShellLayer::cull)
 	};
 	static_assert(sizeof(DrawInput) == 64);
 	static_assert(offsetof(DrawInput, decalOrdinal) == 36 && offsetof(DrawInput, sunCasterExclusion) == 36, "BuildDrawsCS reads word 9 as words[2].y");
@@ -438,7 +438,8 @@ namespace SceneRenderer::Draws
 		std::uint32_t previousVisibilityStamp = ~0u;
 		// Rows in the frame's animated copy, at byte 404. BuildDrawsCS reads the installed row for a header naming one past it.
 		std::uint32_t animatedRowsCount = 0;
-		// Under kCullMinProjected: the least projected radius in pixels, and the projection's pixels per unit at unit distance.
+		// Under kCullMinProjected: the least projected radius in pixels. And the projection's pixels per unit at unit distance, which
+		// the main camera's latches hold too, for shell layers.
 		float minPixels = 0.0f, pixelScale = 0.0f;
 		// A view set face that culls in two passes, at byte 416. Its previous camera's GpuFaceRecord, bytes into the latch block, or
 		// 0 when its pyramid layer holds no depth to test against. Then its layer of the set's depth pyramid, and the capacity of

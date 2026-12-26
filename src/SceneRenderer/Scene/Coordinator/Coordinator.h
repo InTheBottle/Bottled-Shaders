@@ -827,9 +827,9 @@ namespace SceneRenderer
 		bool HiddenFocusCaster(const Tracked& a_tracked, Ineligible a_reason, const SceneCapture::LeafView& a_leaf) const;
 		/**
 		 * @brief Draws a first-person decal as a forward object after the view's opaque buckets, as the engine's accumulator does.
-		 * Only the opaque group writes depth (modes 3 and 1).
+		 * Only the opaque groups write depth (modes 3 and 1). a_shells: a shell layer, which takes no decal bias.
 		 */
-		void ViewDecalForward(const Tracked& a_tracked, LightingDescriptors& a_descriptors) const;
+		void ViewDecalForward(const Tracked& a_tracked, bool a_shells, LightingDescriptors& a_descriptors) const;
 		/**
 		 * @brief The engine flips kHidden around its views, so those bits come from the frame-start capture (FrameGlobals::cullHidden).
 		 * Live bits would drop the player's face on cube-map reflection update frames.

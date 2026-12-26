@@ -136,6 +136,8 @@ namespace SceneRenderer
 	inline constexpr std::uint32_t kLayerHint = 12;
 	/** @brief A BSMultiIndexTriShape's additional property, as FUN_1414b2330 takes it. Null otherwise or without a second index list. */
 	RE::BSShaderProperty* LayerPropertyOf(const RE::BSGeometry& a_geometry);
+	/** @brief The property a layer slot of a_geometry draws: its multi-index layer's, or its own for shells. */
+	RE::BSShaderProperty* DrawnLayerPropertyOf(const RE::BSGeometry& a_geometry);
 	inline constexpr std::uint32_t kShadowBits = 0x61c0u;  // ShadowDir, DefShadow and the shadow light count
 
 	/**

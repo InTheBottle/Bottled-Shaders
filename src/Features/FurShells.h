@@ -1,11 +1,15 @@
 #pragma once
 
+#include "Features/DrawcallLimitFix.h"
+
+#include <atomic>
+#include <mutex>
+
 struct FurShells : Feature
 {
 	virtual inline std::string GetName() override { return "Fur Shells"; }
 	virtual std::string GetDisplayName() override { return T("feature.fur_shells.name", "Fur Shells"); }
 	virtual inline std::string GetShortName() override { return "FurShells"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kCharacters; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
@@ -32,6 +36,7 @@ struct FurShells : Feature
 		float FadeEnd = 2500.0f;
 		bool HideCoveredFur = true;
 		bool OverlayFur = true;
+		bool operator==(const Settings&) const = default;
 	} settings;
 
 	struct ShellOverride
@@ -52,49 +57,10 @@ struct FurShells : Feature
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
-	virtual void SetupResources() override;
+	/** @brief Gives the scene renderer each geometry's fur. */
 	virtual void PostPostLoad() override;
-	/** @brief Installs the geometry hooks, outside Soft Body's so that the shells use the shader variants it selects. */
-	virtual void DataLoaded() override;
-	virtual void Reset() override;
-	virtual void GenerateShaderPermutations(RE::BSShader* a_shader) override;
-
-	void BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass);
-	void EndPass();
-	bool DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation);
-	void RenderDeferredShells();
-	bool IsDrawing() const { return instanceCount != 0 || replaying; }
-	/** @brief Descriptor bits of the vertex shader bound for the coming draw that State's descriptor lacks. */
-	uint32_t GetBoundVertexFlags() const;
 
 private:
-	struct Hooks;
-
-	struct PerPass
-	{
-		float Length;
-		float ShellCount;
-		float Droop;
-		float RootThreshold;
-		float TipThreshold;
-		float RootDarkening;
-		float ShellColor;
-		float RootTest;
-		float SingleChannel;
-		float ShellEncoding;
-		float Pad[2];
-	};
-	static_assert(sizeof(PerPass) == 48);
-
-	struct DeferredPass
-	{
-		RE::BSRenderPass* pass = nullptr;
-		uint32_t technique = 0;
-		bool alphaTest = false;
-		uint32_t renderFlags = 0;
-		uint32_t cullMode = 0;
-	};
-
 	struct ShellData
 	{
 		ShellOverride values;
@@ -110,84 +76,80 @@ private:
 		bool emptyOverlay = false;
 	};
 
-	struct ShellLookup
+	/** @brief The skin that a body and the overlays on it share. */
+	struct SkinKey
 	{
-		RE::NiSourceTexture* shell = nullptr;
-		ShellData* data = nullptr;
-		bool resolved = false;
-		bool emptyOverlay = false;
+		const RE::NiSkinPartition* partition = nullptr;
+		const RE::NiAVObject* rootParent = nullptr;
+		bool operator==(const SkinKey&) const = default;
+	};
+	struct SkinKeyHash
+	{
+		size_t operator()(const SkinKey& a_key) const { return std::hash<const void*>{}(a_key.partition) ^ (std::hash<const void*>{}(a_key.rootParent) * 31); }
 	};
 
-	struct FrameBody
+	struct Body
 	{
-		RE::NiSkinPartition* partition = nullptr;
-		RE::NiAVObject* rootParent = nullptr;
-		RE::BSGeometry* geometry = nullptr;
-		winrt::com_ptr<ID3D11ShaderResourceView> shellView;
-		winrt::com_ptr<ID3D11ShaderResourceView> normalView;
-		PerPass perPass{};
-		bool deferred = false;
+		const RE::BSGeometry* geometry = nullptr;
+		DrawcallLimitFix::FurMaterial material;
 	};
 
-	struct DepthStates
+	/** @brief A geometry that wears fur, or would without a setting or a ghost effect. */
+	struct Shape
 	{
-		winrt::com_ptr<ID3D11DepthStencilState> source;
-		winrt::com_ptr<ID3D11DepthStencilState> prepass;
-		winrt::com_ptr<ID3D11DepthStencilState> shade;
-		winrt::com_ptr<ID3D11DepthStencilState> overlay;
+		RE::NiPointer<RE::BSGeometry> geometry;  // holder: FurShells.Shapes
+		const RE::NiSourceTexture* diffuse = nullptr;
+		const RE::NiSourceTexture* normal = nullptr;
+		SkinKey skin;
+		RE::NiSourceTexturePtr shell;
+		DrawcallLimitFix::Fur fur;
+		bool overlay = false;
+		bool ghost = false;
 	};
 
-	ShellLookup FindShell(RE::BSRenderPass* a_pass);
-	const FrameBody* FindFrameBody(RE::BSGeometry* a_geometry) const;
-	void RecordFrameBody(RE::NiSkinInstance* a_skinInstance, RE::BSGeometry* a_geometry, const PerPass& a_perPass, ID3D11ShaderResourceView* a_shellView, ID3D11ShaderResourceView* a_normalView, bool a_deferred);
-	void BeginOverlayPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, const FrameBody& a_body);
-	void BindPass(const PerPass& a_perPass, ID3D11ShaderResourceView* a_shellView, ID3D11ShaderResourceView* a_normalView);
-	const DepthStates* GetDepthStates(ID3D11DepthStencilState* a_source);
+	enum class Resolve
+	{
+		Done,
+		Later,
+	};
+
+	static DrawcallLimitFix::Fur FurOf(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material);
+	DrawcallLimitFix::Fur Lookup(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material);
+	void Update();
+	void ApplySettings();
+	void PruneShapes();
+	void LeaveWorld();
+	Resolve ResolveShape(const RE::NiPointer<RE::BSGeometry>& a_geometry);
+	void SetShape(Shape a_shape, const DrawcallLimitFix::FurMaterial* a_material);
+	void DropShape(const RE::BSGeometry* a_geometry);
+	void SetBody(const SkinKey& a_key, const RE::BSGeometry* a_geometry, const DrawcallLimitFix::FurMaterial* a_material);
+	void QueueSkin(const SkinKey& a_key, const RE::BSGeometry& a_body);
+	const Entry* FindEntry(const RE::BSLightingShaderMaterialBase& a_material);
 	ShellOverride GetGlobalValues(bool a_skin) const;
 	void LoadOverride(const std::string& a_shellPath, ShellData& a_data);
 	bool SaveOverride(const std::string& a_shellPath, const ShellOverride& a_values, std::string& a_outputPath);
-	void UpdateOverrideFadeEnd();
 	void DrawOverrideSettings();
-	bool CopySceneDepth();
 	void UpdateGhostActors();
-	bool IsGhostGeometry(RE::BSGeometry* a_geometry) const;
+	bool IsGhostGeometry(const RE::BSGeometry* a_geometry) const;
 
+	std::mutex lock;  // everything below but the UI's and the main thread's own state
 	std::unordered_map<std::string, ShellData> shellTextures;
+	ankerl::unordered_dense::map<const RE::NiSourceTexture*, Entry> entries;
+	ankerl::unordered_dense::map<const RE::BSGeometry*, Shape> shapes;
+	std::unordered_map<SkinKey, Body, SkinKeyHash> bodies;
+	std::vector<RE::NiPointer<RE::BSGeometry>> queue;  // holder: FurShells.Shapes
+	bool valuesChanged = false;  // a shell texture's own values
+
+	// The UI's.
 	std::string selectedShellName;
-	ShellData* selectedShell = nullptr;
 	std::string overrideStatus;
 	bool overrideStatusFailed = false;
-	float overrideFadeEnd = 0.0f;
 
-	DeferredPass currentPass;
-	std::vector<DeferredPass> deferredPasses;
-	std::vector<DeferredPass> deferredOverlayPasses;
-	std::vector<FrameBody> frameBodies;
-	std::vector<const RE::Actor*> ghostActors;
-	winrt::com_ptr<ID3D11Texture2D> depthCopy;
-	winrt::com_ptr<ID3D11ShaderResourceView> depthCopyView;
-	bool depthCopyFailed = false;
-	uint32_t depthCopyIdleFrames = 0;
-	bool deferralClosed = false;
-	bool replaying = false;
-	bool rootTest = false;
-	bool overlayPass = false;
-
-	eastl::unique_ptr<ConstantBuffer> perPassCB;
-	winrt::com_ptr<ID3D11BlendState> noColorWrite;
-	ankerl::unordered_dense::map<ID3D11DepthStencilState*, DepthStates> depthStates;
-	ankerl::unordered_dense::map<RE::NiSourceTexture*, Entry> entries;
+	// The main thread's.
+	Settings applied;
 	ankerl::unordered_dense::set<std::string> missingShells;
-	RE::NiSourceTexture* lastDiffuse = nullptr;
-	ShellLookup lastLookup;
-	PerPass lastPerPass{};
-	winrt::com_ptr<ID3D11VertexShader> savedVertexShader;
-	winrt::com_ptr<ID3D11PixelShader> savedPixelShader;
-	ID3D11VertexShader* furVertexShader = nullptr;
-	ID3D11PixelShader* furPixelShader = nullptr;
-	ID3D11PixelShader* depthPixelShader = nullptr;
-	uint32_t instanceCount = 0;
+	std::vector<const RE::Actor*> ghostActors;
 	uint32_t resolveBudget = 0;
-	uint32_t passCount = 0;
-	uint32_t lastPassCount = 0;
+	uint32_t ticks = 0;
+	std::atomic<uint32_t> furCount{ 0 };
 };

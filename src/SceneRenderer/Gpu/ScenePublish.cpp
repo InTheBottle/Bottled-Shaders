@@ -333,10 +333,10 @@ namespace SceneRenderer::ScenePublish
 				}
 			} else
 				a_keys.keys[EntryKeys::kSort] = inputs->place.ordered;
-			// The layer's fade node.
-			if (a_layer && geometry.layer) {
-				a_keys.keys[EntryKeys::kLayer] = geometry.layer;
-				const auto* layer = a_values.Find<SceneValues::kProperties>(geometry.layer);
+			// The layer's fade node. Shells are a layer of the geometry's own property.
+			if (const void* key = geometry.layer ? geometry.layer : geometry.property; a_layer && key) {
+				a_keys.keys[EntryKeys::kLayer] = key;
+				const auto* layer = a_values.Find<SceneValues::kProperties>(key);
 				if (!layer)
 					return false;
 				a_keys.keys[EntryKeys::kLayerFade] = layer->flags.fadeNode;

@@ -1,34 +1,55 @@
 #ifndef __FUR_SHELLS_HLSLI__
 #define __FUR_SHELLS_HLSLI__
 
+#include "Common/BottledRegisters.hlsli"
+
+// Only Drawcall Limit Fix draws shells: a pass layer whose draws each name a row here and a shell (ShellLayers.h).
 namespace FurShells
 {
-#if defined(PSHADER)
-	cbuffer FurShellData : register(b9)  // b13 is Extended Materials' LodTerrain
-#else
-	cbuffer FurShellData : register(b13)  // b9 and b10 are the bone buffers
-#endif
+	struct Row  // Mirrors Integrations/FurShells/FurShells.h, ShellRow
 	{
 		float Length;
-		float ShellCount;
 		float Droop;
 		float RootThreshold;
 		float TipThreshold;
 		float RootDarkening;
 		float ShellColor;
-		float RootTest;
-		float SingleChannel;
 		float ShellEncoding;
-		float2 Pad;
+		float FadeStart;
+		float FadeEnd;
+		uint ShellCount;
+		uint Flags;
+		uint ShellTexture;   // heap index
+		uint NormalTexture;  // heap index, for model space normals
+		uint3 Pad;
 	};
+	static const uint SingleChannel = 1u << 0;
+	static const uint RootTest = 1u << 1;
+	static const uint Overlay = 1u << 2;
+
+	StructuredBuffer<Row> Rows : register(FUR_SHELLS_REGISTER);
+
+	static Row Fur;           // the draw's row
+	static float ShellCount;  // the shells drawn at the draw's distance
+
+	// The parts of a shell's word (ShellCull::Pack).
+	uint GetRow(uint word) { return word >> 16; }
+	uint GetIndex(uint word) { return word & 0x7FFFu; }
 
 #if defined(PSHADER)
-	Texture2D<float4> TexShell : register(t122);
-	Texture2D<float4> TexDepth : register(t123);
+	Texture2D<float4> GetTexture()
+	{
+		return ResourceDescriptorHeap[NonUniformResourceIndex(Fur.ShellTexture)];
+	}
+
+	float4 SampleShell(SamplerState shellSampler, float2 uv)
+	{
+		return GetTexture().SampleBias(shellSampler, uv, SharedData::MipBias);
+	}
 
 	float GetStrandAlpha(float4 shellSample)
 	{
-		return SingleChannel > 0.0 ? shellSample.r : shellSample.a;
+		return (Fur.Flags & SingleChannel) != 0 ? shellSample.r : shellSample.a;
 	}
 
 	static const float RootSlopeBias = 0.25;
@@ -61,10 +82,11 @@ namespace FurShells
 		{
 			const int2 coord = clamp(base + int2(i & 1, i >> 1), 0, last);
 			const float rootDepth = rootPosition.w + dot(gradient, float2(coord) + 0.5 - texel);
-			covered[i] = SharedData::GetScreenDepth(TexDepth.Load(int3(coord, 0)).x) < rootDepth - bias ? 1.0 : 0.0;
+			covered[i] = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(coord, 0)).x) < rootDepth - bias ? 1.0 : 0.0;
 		}
 		const float cover = lerp(lerp(covered.x, covered.y, weight.x), lerp(covered.z, covered.w, weight.x), weight.y);
-		return RootTest > 0.0 && rootPosition.w > 0.0 && all(uv == saturate(uv)) ? cover : 0.0;
+		const bool tested = (Fur.Flags & RootTest) != 0 && FrameBuffer::FrameParams.y != 0.0;  // not in first person
+		return tested && rootPosition.w > 0.0 && all(uv == saturate(uv)) ? cover : 0.0;
 	}
 
 	static const float CoverageSpread = 0.75;
@@ -81,7 +103,7 @@ namespace FurShells
 	float GetThreshold(float shell)
 	{
 		const float height = ShellCount > 1.0 ? saturate((shell * ShellCount - 1.0) / (ShellCount - 1.0)) : 1.0;
-		return lerp(RootThreshold, TipThreshold, height);
+		return lerp(Fur.RootThreshold, Fur.TipThreshold, height);
 	}
 
 	struct Coverage
@@ -97,8 +119,9 @@ namespace FurShells
 	 */
 	Coverage GetCoverage(float alpha, float threshold, float2 uv)
 	{
+		const Texture2D<float4> shellTexture = GetTexture();
 		uint width, height, levels;
-		TexShell.GetDimensions(0, width, height, levels);
+		shellTexture.GetDimensions(0, width, height, levels);
 		const float2 texel = uv * float2(width, height);
 		const float2 dx = ddx(texel);
 		const float2 dy = ddy(texel);
@@ -125,9 +148,9 @@ namespace FurShells
 			{
 				const int2 cell = base + int2(i & 1, i >> 1);
 				const uint2 wrapped = uint2(cell + size) % uint2(size);
-				const float strandAlpha = GetStrandAlpha(TexShell.Load(int3(wrapped, 0)));
+				const float strandAlpha = GetStrandAlpha(shellTexture.Load(int3(wrapped, 0)));
 				const float2 jitter = (float2(Random::pcg2d(wrapped) & 0xFFFF) / 65535.0 - 0.5) * (2.0 * StrandJitter);
-				const float radius = strandAlpha > threshold ? StrandRadius * saturate((strandAlpha - threshold) / max(strandAlpha - RootThreshold, 1e-3)) : 0.0;
+				const float radius = strandAlpha > threshold ? StrandRadius * saturate((strandAlpha - threshold) / max(strandAlpha - Fur.RootThreshold, 1e-3)) : 0.0;
 				const float2 offset = position - (float2(cell) + jitter);
 				const float covered = radius > 0.0 ? saturate((radius - length(offset)) / pixel + 0.5) : 0.0;
 				if (covered > strand) {
@@ -171,33 +194,42 @@ namespace FurShells
 #endif
 
 #if defined(VSHADER) && defined(MODELSPACENORMALS)
-	Texture2D<float4> TexModelNormal : register(t122);
-
 	float3 GetModelNormal(float2 uv)
 	{
+		const Texture2D<float4> modelNormal = ResourceDescriptorHeap[NonUniformResourceIndex(Fur.NormalTexture)];
 		uint width, height, levels;
-		TexModelNormal.GetDimensions(0, width, height, levels);
+		modelNormal.GetDimensions(0, width, height, levels);
 		uint mip = min(uint(max(int(firstbithigh(max(width, height))), 9) - 9), max(levels, 1u) - 1u);
 		uint2 size = max(uint2(width, height) >> mip, 1u);
 		uint2 texel = min(uint2(frac(uv) * float2(size)), size - 1u);
-		float3 normal = TexModelNormal.Load(int3(texel, mip)).xzy * 2.0 - 1.0;
+		float3 normal = modelNormal.Load(int3(texel, mip)).xzy * 2.0 - 1.0;
 		return normal * rsqrt(max(dot(normal, normal), 1e-6));
 	}
 #endif
 
-	float GetShell(uint instanceID)
+#if defined(VSHADER)
+	// The shells worth drawing at a distance from the bound. Never more than the cull drew (ShellCull::Shells), whose fields are rounded up.
+	float GetShellCount(float distance, float pixelScale)
 	{
-		return saturate((ShellCount - float(instanceID)) / max(ShellCount, 1.0));
+		const float fade = saturate((Fur.FadeEnd - distance) / max(Fur.FadeEnd - Fur.FadeStart, 1.0));
+		return min(round(float(Fur.ShellCount) * fade), max(ceil(Fur.Length * pixelScale / max(distance, 1.0)), 1.0));
 	}
+
+	// The shell's height, 1 for the outermost. 0 or less for a shell that is not drawn.
+	float GetShell(uint index)
+	{
+		return (ShellCount - float(index)) / max(ShellCount, 1.0);
+	}
+#endif
 
 	float GetDroop(float shell)
 	{
-		return min(Droop, 0.5 * Length) * shell * shell;
+		return min(Fur.Droop, 0.5 * Fur.Length) * shell * shell;
 	}
 
 	float GetDarkening(float shell, float facing)
 	{
-		return lerp(1.0, lerp(RootDarkening, 1.0, shell), smoothstep(0.0, 0.5, facing));
+		return lerp(1.0, lerp(Fur.RootDarkening, 1.0, shell), smoothstep(0.0, 0.5, facing));
 	}
 }
 

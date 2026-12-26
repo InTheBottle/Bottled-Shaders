@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "SceneRenderer/Api/FurMaterial.h"
 #include "SceneRenderer/Api/RayScene.h"
 
 /**
@@ -193,6 +194,24 @@ struct DrawcallLimitFix : Feature
 	};
 	/** @brief Main thread. Draws a geometry with a_mesh in place of its own, or with its own again for null. The caller holds the geometry while it has one. */
 	static void SetGeometryMesh(const RE::BSGeometry& a_geometry, const GeometryMesh* a_mesh);
+	using FurMaterial = SceneRenderer::Api::FurMaterial;
+	/** @brief A geometry's fur: AcquireFur's row and the material's values that cull it. No shells for none. */
+	struct Fur
+	{
+		std::uint32_t row = 0;
+		std::uint32_t shellCount = 0;
+		float length = 0.0f, fadeStart = 0.0f, fadeEnd = 0.0f;
+		bool operator==(const Fur&) const = default;
+	};
+	/** @brief Any thread. a_material's row, held until ReleaseFur. */
+	static Fur AcquireFur(const FurMaterial& a_material);
+	static void ReleaseFur(const Fur& a_fur);
+	/** @brief Gives a geometry's fur at a capture of it, on any thread, while its property, material and skin hold still. */
+	using FurSource = Fur (*)(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material);
+	/** @brief Once, at install. */
+	static void SetFurSource(FurSource a_source);
+	/** @brief Main thread. The source has another answer for a_geometry, which the caller holds. */
+	static void RefreshFur(const RE::BSGeometry& a_geometry);
 	/** @brief Render thread. Heap indices of Snow Deformation's trail map, far trail map and blanket. False when one is not published. */
 	static bool SnowDeformationMaps(std::array<std::uint32_t, 3>& a_out);
 	/** @brief A spot shadow light's map as this frame's shadow epoch draws it. */

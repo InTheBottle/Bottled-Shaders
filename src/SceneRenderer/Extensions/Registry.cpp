@@ -649,7 +649,7 @@ namespace SceneRenderer::Extensions
 				RequireFreeRegister(lists, feature, fmt::format("frame binding {}", a_binding.name), a_binding.textureRegister);
 				if (lists.frameBindings.size() >= kFrameBindingSlots)
 					::RenderGraph::Fatal("Drawcall Limit Fix", fmt::format("{}'s frame binding {} is one past kFrameBindingSlots: grow it first", feature, a_binding.name));
-				lists.frameBindings.push_back({ std::string(a_binding.name), a_binding.textureRegister, a_binding.select });
+				lists.frameBindings.push_back({ std::string(a_binding.name), a_binding.textureRegister, a_binding.select, a_binding.vertex });
 			}
 
 			Api::SwitchId RegisterSwitch(const Api::FeatureSwitch& a_switch) override

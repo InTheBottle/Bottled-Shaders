@@ -193,8 +193,7 @@ namespace SIE
 			const bool furShells = globals::features::furShells.loaded && has(Flags::FurShells) && !pbrMato;
 			const bool softBody = globals::features::softBody.loaded && has(Flags::Skinned) && has(Flags::SoftBody);
 			const bool treeInstancing = globals::features::treeInstancing.loaded && has(Flags::TreeInstancing) && technique == Techniques::TreeAnim;
-			const uint32_t ours = static_cast<uint32_t>(Flags::PbrMato) | (furShells ? static_cast<uint32_t>(Flags::FurShellsDepth) : 0u) |
-			                      (softBody ? static_cast<uint32_t>(Flags::SoftBody) : 0u) | (treeInstancing ? static_cast<uint32_t>(Flags::TreeInstancing) : 0u);
+			const uint32_t ours = static_cast<uint32_t>(Flags::PbrMato) | (softBody ? static_cast<uint32_t>(Flags::SoftBody) : 0u) | (treeInstancing ? static_cast<uint32_t>(Flags::TreeInstancing) : 0u);
 			VanillaGetLightingShaderDefines(descriptor & ~ours, defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
@@ -216,9 +215,6 @@ namespace SIE
 			}
 			if (furShells) {
 				defines[lastIndex++] = { "FUR_SHELLS", nullptr };
-				if (has(Flags::FurShellsDepth)) {
-					defines[lastIndex++] = { "FUR_SHELLS_DEPTH", nullptr };
-				}
 			}
 			if (softBody) {
 				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };

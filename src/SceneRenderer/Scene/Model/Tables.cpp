@@ -23,6 +23,7 @@ namespace SceneRenderer
 		objectGroup.resize(a_count, 0);
 		ancestorValue.resize(a_count, ObjectAncestorValue{});
 		drawnRanges.resize(a_count, 0);
+		shells.resize(a_count);
 		draws.resize(a_count, DrawSequence{});
 		boneOffset.resize(a_count, 0);
 		boneRows.resize(a_count, 0);
@@ -78,6 +79,7 @@ namespace SceneRenderer
 		columns.streamRow = streamRow[a_slot];
 		columns.sceneFlags = sceneFlags[a_slot];
 		columns.drawnRanges = drawnRanges[a_slot];
+		columns.shells = shells[a_slot];
 		columns.shadowReject = shadowReject[a_slot];
 		columns.resident = residentSlot[a_slot];
 		return columns;
@@ -95,7 +97,7 @@ namespace SceneRenderer
 			causes |= kChangeBindings;
 		if (!same(a.ancestorValue, b.ancestorValue))
 			causes |= kChangeAncestorValue;
-		if (a.drawnRanges != b.drawnRanges || a.boneOffset != b.boneOffset || a.boneRows != b.boneRows)
+		if (a.drawnRanges != b.drawnRanges || a.shells != b.shells || a.boneOffset != b.boneOffset || a.boneRows != b.boneRows)
 			causes |= kChangeSkin;
 		if (a.extraOffset != b.extraOffset || !same(a.extras, b.extras))
 			causes |= kChangeExtras;
@@ -178,6 +180,7 @@ namespace SceneRenderer
 		slotGeneration[a_slot] = ++ownerSerial;
 		ancestorValue[a_slot] = ObjectAncestorValue{};
 		drawnRanges[a_slot] = 0;
+		shells[a_slot] = {};
 		draws[a_slot] = DrawSequence{};
 		shadowTechnique[a_slot] = 0;
 		shadowReject[a_slot] = 0;
@@ -288,6 +291,7 @@ namespace SceneRenderer
 		for (auto& members : classMembers)
 			members.objects.clear();
 		drawnRanges.clear();
+		shells.clear();
 		geometryTemplate.clear();
 		techniqueKeys.clear();
 		techniqueRow.clear();

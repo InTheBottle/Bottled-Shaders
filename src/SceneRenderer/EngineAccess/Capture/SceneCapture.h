@@ -16,6 +16,7 @@
 #include "SceneRenderer/Api/EntryRanges.h"
 #include "SceneRenderer/EngineAccess/Capture/NodeKinds.h"
 #include "SceneRenderer/EngineAccess/SkinMesh.h"
+#include "SceneRenderer/Extensions/ShellLayers.h"
 #include "SceneRenderer/Shading/VertexInput.h"
 
 struct ID3D11Buffer;
@@ -132,7 +133,7 @@ namespace SceneRenderer::SceneCapture
 			kDismember = 1u << 3,
 			kProperty = 1u << 4,
 			kAlpha = 1u << 5,
-			kLayer = 1u << 6,  // the additional property, the alt index buffer and its count
+			kLayer = 1u << 6,  // the additional property, the alt index buffer and its count, or the shells
 			kExtra = 1u << 7,
 			kMultiParams = 1u << 8,
 			kRanges = 1u << 9,  // object LOD's segments
@@ -171,6 +172,8 @@ namespace SceneRenderer::SceneCapture
 		ID3D11Buffer* altIndexBuffer = nullptr;
 		winrt::com_ptr<ID3D11Buffer> altIndexHeld;
 		std::uint32_t altPrimCount = 0;
+		// The geometry's own mesh and property as its layer, once per shell. layerProperty is then null.
+		Extensions::ShellLayer shells;
 		static constexpr std::int64_t kNoExtra = -1, kWrongExtra = -2;
 		std::array<std::int64_t, kGeometryExtraSlots> extraValues = { kNoExtra, kNoExtra, kNoExtra };  // by GeometryExtraId::index
 		// materialProjection (16), materialParams (4), materialScale, normalDampener.
@@ -199,8 +202,8 @@ namespace SceneRenderer::SceneCapture
 
 		std::uint32_t Differ(const GeometryRecord& a_other) const;
 		void Assign(const GeometryRecord& a_from, std::uint32_t a_fields);
-		/** @brief The layer the engine draws: the additional property, if there are triangles for it: a skin's own, else an alt index buffer and count. */
-		const void* Layer() const { return mesh || (altIndexBuffer && altPrimCount) ? layerProperty : nullptr; }
+		/** @brief The layer the engine draws: the additional property, if there are triangles for it: a skin's own, else an alt index buffer and count. Or the shells'. */
+		const void* Layer() const { return shells ? property : mesh || (altIndexBuffer && altPrimCount) ? layerProperty : nullptr; }
 	};
 
 	struct PropertyRecord
@@ -334,6 +337,10 @@ namespace SceneRenderer::SceneCapture
 		bool AlphaTesting() const { return alpha && (alpha->flags & (1u << 9)); }
 		/** @brief The alpha's flags and threshold in one word, 0 without one. */
 		std::uint32_t AlphaState() const { return alpha ? (static_cast<std::uint32_t>(alpha->flags) << 8) | alpha->threshold : 0u; }
+		/** @brief Whether the layer is the geometry's own shells, not a multi-index shape's second property. */
+		bool Shells() const { return geometry && geometry->shells; }
+		/** @brief The alpha property a draw applies: none for a multi-index layer, the geometry's own for the rest. */
+		const AlphaRecord* AppliedAlpha(bool a_layer) const { return a_layer && !Shells() ? nullptr : alpha; }
 		/** @brief a_property if a BSLightingShaderProperty, else null. */
 		static const PropertyRecord* Lighting(const PropertyRecord* a_property) { return a_property && a_property->lighting ? a_property : nullptr; }
 		/** @brief a_property if a material port's, else null. */

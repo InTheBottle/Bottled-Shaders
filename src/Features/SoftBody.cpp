@@ -3,7 +3,6 @@
 #include <imgui.h>
 
 #include "../I18n/I18n.h"
-#include "Features/FurShells.h"
 #include "Globals.h"
 #include "Profiler.h"
 #include "ShaderCache.h"
@@ -598,7 +597,7 @@ const SoftBody::CurveStages& SoftBody::GetCurveStages(const RE::BSShader& a_shad
 void SoftBody::PreDraw()
 {
 	if (curvePending && !globals::state->IsTessellating())
-		BeginCurve(globals::features::furShells.GetBoundVertexFlags());
+		BeginCurve(0);
 }
 
 void SoftBody::SwitchCurve(uint32_t a_vertexFlags)

@@ -483,7 +483,7 @@ namespace SceneRenderer::Scene
 	{
 		const auto& descriptors = a_descriptors;
 		const PipelineKey& key = a_result.key;
-		const auto* alpha = a_layer ? nullptr : a_result.leaf.alpha;
+		const auto* alpha = a_result.leaf.AppliedAlpha(a_layer);
 		const bool alphaBlending = alpha && (alpha->flags & 1u);  // GetAlphaBlending
 		const std::uint32_t slot = AllocatePipelineSlot();
 		tables.pipelines[slot] = key;
@@ -947,7 +947,8 @@ namespace SceneRenderer::Scene
 			return;
 		}
 		r.pass = membership.pass;
-		if (const auto* fadeNode = r.leaf.fadeNode) {
+		// A shell layer's cull word holds its distances (SetShellRow).
+		if (const auto* fadeNode = layer && r.leaf.Shells() ? nullptr : r.leaf.fadeNode) {
 			Api::RootTestOutput test;
 			Extensions::RootStatesTest(*fadeNode, FrameGlobals::Current(), test);
 			r.pass.fadeDistance = test.distance;
@@ -976,7 +977,7 @@ namespace SceneRenderer::Scene
 		r.flags = propertyRecord->flags;
 		r.alphaBelowOne = propertyRecord->materialAlpha < 1.0f;  // 1 without a material, or for a port without an alpha
 		// A flora's harvest raises the threshold in place.
-		r.alphaState = layer ? 0u : r.leaf.AlphaState();
+		r.alphaState = r.leaf.AppliedAlpha(layer) ? r.leaf.AlphaState() : 0u;
 		const bool interior = frameInterior;
 		const auto& decalBiasMode = frameDecalBias;
 		const std::uint32_t biasWitness = decalBiasMode[1] | (decalBiasMode[2] << 8) | (decalBiasMode[3] << 16);
@@ -989,8 +990,9 @@ namespace SceneRenderer::Scene
 		Ineligible reason = Ineligible::None;
 		if (r.classified)
 			reason = layer ? Eligibility::Layer(r.leaf, &r.descriptors, accumulated) : Eligibility::Static(r.leaf, &r.descriptors, accumulated, RootAdmitted(entry, r.leaf.Type()));
-		if (r.classified && reason == Ineligible::None && !layer)
-			ViewDecalForward(entry, r.descriptors);
+		// A view root has no multi-index layer.
+		if (r.classified && reason == Ineligible::None && (!layer || r.leaf.Shells()))
+			ViewDecalForward(entry, layer, r.descriptors);
 		// Every time, since an object just hidden must lose its bindings now or DCLF keeps drawing what the engine stopped.
 		if (reason == Ineligible::None)
 			reason = ClassifyFrame(entry);
@@ -1033,15 +1035,15 @@ namespace SceneRenderer::Scene
 		using PropertyFlag = RE::BSShaderProperty::EShaderPropertyFlag;
 		const bool twoSided = (a_property.flags & static_cast<std::uint64_t>(PropertyFlag::kTwoSided)) != 0 || descriptors.twoSided;
 		// A layer's draws apply no alpha property.
-		const auto* alpha = a_layer ? nullptr : r.leaf.alpha;
+		const auto* alpha = r.leaf.AppliedAlpha(a_layer);
 		const bool alphaTest = alpha && (alpha->flags & (1u << 9));  // GetAlphaTesting
 		const bool alphaBlending = alpha && (alpha->flags & 1u);     // GetAlphaBlending
 		// A decal's key carries the engine's fixed-function state indices.
 		std::uint32_t rasterFlags = twoSided ? kRasterTwoSided : 0u;
 		if (descriptors.decalGroup)
-			rasterFlags |= PackDecalRasterFlags(descriptors.decalGroup, descriptors.opaqueInDecalGroup ? 0u : decalBiasMode[descriptors.decalGroup & 3], descriptors.decalBlendMode,
+			rasterFlags |= PackDecalRasterFlags(descriptors.decalGroup, descriptors.opaqueInDecalGroup || (a_layer && r.leaf.Shells()) ? 0u : decalBiasMode[descriptors.decalGroup & 3], descriptors.decalBlendMode,
 				               descriptors.decalWriteMode) |  // an opaque effect in decal group 1 has no bias (DeriveEffectDescriptors)
-			               (descriptors.opaqueInDecalGroup ? 0u : kRasterDecalNudge);
+			               (descriptors.opaqueInDecalGroup || (a_layer && r.leaf.Shells()) ? 0u : kRasterDecalNudge);
 		// As Terrain Blending's replay sets it.
 		if (descriptors.terrainGroup)
 			rasterFlags |= PackTerrainRasterFlags(descriptors.terrainGroup, descriptors.terrainGroup == 1 ? 1u : 0u, 1u);
@@ -1095,7 +1097,7 @@ namespace SceneRenderer::Scene
 		const auto* property = record ? static_cast<const RE::BSShaderProperty*>(record->key) : nullptr;
 		const auto* material = record ? static_cast<const RE::BSShaderMaterial*>(record->material) : nullptr;
 		const bool alphaBelowOne = record && record->materialAlpha < 1.0f;
-		const std::uint32_t alphaState = layer ? 0u : leaf.AlphaState();
+		const std::uint32_t alphaState = leaf.AppliedAlpha(layer) ? leaf.AlphaState() : 0u;
 		// A blended fade starting or ending changes the synthetic pass's hint, so the binding goes with it.
 		const bool fading = !layer && BlendFading(leaf, record) && Extensions::ObjectClassOn(Api::ObjectClass::Forward);
 		return derived.valid && (derived.hint == kFadingHint) == fading && derived.alphaState == alphaState && derived.generation == tablesGeneration && derived.geometrySlot == tables.objects[a_slot].geometryIndex &&

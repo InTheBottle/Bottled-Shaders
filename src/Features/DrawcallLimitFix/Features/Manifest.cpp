@@ -25,6 +25,7 @@
 #include "Features/DrawcallLimitFix/Integrations/ExponentialHeightFog/ExponentialHeightFog.h"
 #include "Features/DrawcallLimitFix/Integrations/ExtendedMaterials/ExtendedMaterials.h"
 #include "Features/DrawcallLimitFix/Integrations/EyeShading/EyeShading.h"
+#include "Features/DrawcallLimitFix/Integrations/FurShells/FurShells.h"
 #include "Features/DrawcallLimitFix/Integrations/HairSpecular/HairSpecular.h"
 #include "Features/DrawcallLimitFix/Integrations/IBL/IBL.h"
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/InteriorSun.h"
@@ -85,6 +86,7 @@ namespace DCLF::Features
 			Water::WaterScene::kFrameRowRegister,
 			Water::Indirect::kObjectRowsRegister,
 			TreeWind::kLodWindRegister,
+			Integrations::FurShells::kRowsRegister,
 		};
 
 		constexpr bool FrameBindingRegistersValid()

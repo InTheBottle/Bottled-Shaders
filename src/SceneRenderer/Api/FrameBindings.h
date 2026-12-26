@@ -26,6 +26,7 @@ namespace SceneRenderer::Api
 		std::string_view name;  // name used by the named-address parity
 		std::uint32_t textureRegister = ~0u;
 		void (*select)(FrameBindingSelect& a_select) = nullptr;
+		bool vertex = false;  // the main layouts' vertex stages map it too, for a register outside their object-buffer run
 	};
 
 	/** @brief Most published graph ids one frame texture may list. */

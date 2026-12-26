@@ -769,8 +769,7 @@ namespace SIE
 			LandscapeSeams = 1 << 5,  // Runtime pixel bit on land: stripped from lookups, read by Lighting.hlsl
 			EyeShading = 1 << 5,      // Envmap and Eye pixel descriptors
 			PbrMato = 1 << 6,         // Pixel descriptor only; raw techniques carry a shadow light count here.
-			FurShells = 1 << 6,       // Never with PbrMato, which needs ProjectedUV without TruePbr
-			FurShellsDepth = 1 << 7,
+			FurShells = 1 << 6,       // Never with ProjectedUV without TruePbr, which reads as PbrMato
 			// Bottled Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,

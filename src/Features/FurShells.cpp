@@ -2,13 +2,12 @@
 
 #include <DirectXTex.h>
 
-#include "Features/SoftBody.h"
+#include "EnginePorts/MainTick.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
-#include "ShaderCache.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Holders.h"
 #include "State.h"
-#include "TruePBR.h"
-#include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 
@@ -45,65 +44,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 namespace
 {
-	constexpr uint32_t FurFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::FurShells);
-	constexpr uint32_t FurDepthFlag = FurFlag | static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::FurShellsDepth);
-	constexpr uint32_t ModelSpaceNormalsFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::ModelSpaceNormals);
-	constexpr uint32_t ReflectionsFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
-
 	constexpr uint32_t MaxShells = 32;
-	constexpr uint32_t ShellTextureSlot = 122;
-	constexpr uint32_t NormalTextureSlot = 122;
-	constexpr uint32_t DepthTextureSlot = 123;
-	constexpr uint32_t PerPassVertexSlot = 13;
-	constexpr uint32_t PerPassPixelSlot = 9;
 	constexpr uint32_t ResolvesPerFrame = 16;
-	constexpr uint32_t DepthCopyIdleReleaseFrames = 600;
+	constexpr uint32_t PruneInterval = 30;
+	constexpr uint32_t GhostInterval = 8;
 	constexpr size_t MaxEntries = 8192;
 	constexpr size_t MaxMissingShells = 65536;
 	constexpr uint32_t MaxOverrideSize = 65536;
-	constexpr float PixelsPerShell = 1.0f;
-	constexpr uint32_t FirstPersonRenderMode = 0x16;
 	constexpr std::string_view EmptyOverlayPath = "textures\\actors\\character\\overlays\\default.dds";
-
-	bool IsPbrMatoPixel(uint32_t a_descriptor)
-	{
-		using Flags = SIE::ShaderCache::LightingShaderFlags;
-		return (a_descriptor & static_cast<uint32_t>(Flags::PbrMato)) && (a_descriptor & static_cast<uint32_t>(Flags::ProjectedUV)) && !(a_descriptor & static_cast<uint32_t>(Flags::TruePbr));
-	}
-
-	bool IsFirstPersonPass()
-	{
-		auto* accumulator = *globals::game::currentAccumulator.get();
-		return accumulator && static_cast<uint32_t>(accumulator->GetRuntimeData().renderMode) == FirstPersonRenderMode;
-	}
-
-	bool CanDrawShells(RE::BSGeometry* a_geometry)
-	{
-		if (a_geometry->GetGeometryRuntimeData().skinInstance)
-			return true;
-
-		const auto type = a_geometry->GetType().get();
-		return type == RE::BSGeometry::Type::kTriShape || type == RE::BSGeometry::Type::kMeshLODTriShape;
-	}
-
-	bool IsFurTechnique(uint32_t a_descriptor)
-	{
-		using enum SIE::ShaderCache::LightingShaderTechniques;
-
-		switch (static_cast<SIE::ShaderCache::LightingShaderTechniques>((a_descriptor >> 24) & 0x3F)) {
-		case None:
-		case Envmap:
-		case Glowmap:
-		case Parallax:
-		case Facegen:
-		case FacegenRGBTint:
-		case ParallaxOcc:
-		case MultilayerParallax:
-			return true;
-		default:
-			return false;
-		}
-	}
 
 	bool HasGhostTexture(const RE::TESTexture& a_texture)
 	{
@@ -127,24 +75,6 @@ namespace
 		return nullptr;
 	}
 
-	bool IsSkinTechnique(uint32_t a_descriptor)
-	{
-		using enum SIE::ShaderCache::LightingShaderTechniques;
-
-		const auto technique = static_cast<SIE::ShaderCache::LightingShaderTechniques>((a_descriptor >> 24) & 0x3F);
-		return technique == Facegen || technique == FacegenRGBTint;
-	}
-
-	uint32_t GetResolvableShells(float a_length, float a_distance)
-	{
-		const float projection = std::abs(globals::game::shadowState->GetRuntimeData().cameraData.getEye().projMat.m[1][1]);
-		const float height = Util::RenderSize().y;
-		const float pixels = a_length * 0.5f * height * projection / std::max(a_distance, 1.0f);
-		if (!std::isfinite(pixels))
-			return MaxShells;
-		return static_cast<uint32_t>(std::clamp(std::ceil(pixels / PixelsPerShell), 1.0f, static_cast<float>(MaxShells)));
-	}
-
 	std::string NormalizeTexturePath(const char* a_path)
 	{
 		std::string path = a_path;
@@ -156,6 +86,19 @@ namespace
 		if (!path.starts_with("textures\\"))
 			path.insert(0, "textures\\");
 		return path;
+	}
+
+	ID3D11ShaderResourceView* GetView(const RE::NiSourceTexture* a_texture)
+	{
+		return a_texture && a_texture->rendererTexture ? REX::W32::AsReal(a_texture->rendererTexture->resourceView) : nullptr;
+	}
+
+	template <class Key>
+	Key GetSkinKey(const RE::BSGeometry& a_geometry)
+	{
+		const auto* skin = a_geometry.GetGeometryRuntimeData().skinInstance.get();
+		const auto* partition = skin ? skin->skinPartition.get() : nullptr;
+		return partition ? Key{ partition, skin->rootParent } : Key{};
 	}
 
 	DXGI_FORMAT GetViewFormat(ID3D11ShaderResourceView* a_view)
@@ -185,22 +128,6 @@ namespace
 		const bool shellSRGB = DirectX::IsSRGB(a_shellFormat);
 		const bool diffuseSRGB = DirectX::IsSRGB(GetViewFormat(a_diffuseView));
 		return shellSRGB == diffuseSRGB ? 0.0f : (shellSRGB ? 1.0f : -1.0f);
-	}
-
-	DXGI_FORMAT GetDepthViewFormat(DXGI_FORMAT a_format)
-	{
-		switch (a_format) {
-		case DXGI_FORMAT_R24G8_TYPELESS:
-			return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-		case DXGI_FORMAT_R32G8X24_TYPELESS:
-			return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-		case DXGI_FORMAT_R32_TYPELESS:
-			return DXGI_FORMAT_R32_FLOAT;
-		case DXGI_FORMAT_R16_TYPELESS:
-			return DXGI_FORMAT_R16_UNORM;
-		default:
-			return DXGI_FORMAT_UNKNOWN;
-		}
 	}
 
 	std::string GetOverridePath(const std::string& a_shellPath)
@@ -332,7 +259,7 @@ void FurShells::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("overlay_fur_tooltip"), "Carries RaceMenu overlays such as tattoos, body paint and fur patterns up through the fur, so they color it instead of staying hidden under it. Each overlay in use draws the fur once more."));
 
-	ImGui::Text("%s: %u", T(TKEY("fur_passes"), "Fur passes last frame"), lastPassCount);
+	ImGui::Text("%s: %u", T(TKEY("fur_shapes"), "Shapes with fur"), furCount.load(std::memory_order_relaxed));
 
 	DrawOverrideSettings();
 }
@@ -342,14 +269,14 @@ void FurShells::DrawOverrideSettings()
 	if (!ImGui::TreeNodeEx(T(TKEY("shell_overrides"), "Shell Texture Overrides"), ImGuiTreeNodeFlags_DefaultOpen))
 		return;
 
-	if (Util::SearchableCombo(T(TKEY("shell_texture"), "Shell Texture"), selectedShellName, shellTextures)) {
-		selectedShell = &shellTextures[selectedShellName];
+	const std::scoped_lock hold(lock);
+	if (Util::SearchableCombo(T(TKEY("shell_texture"), "Shell Texture"), selectedShellName, shellTextures))
 		overrideStatus.clear();
-	}
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("shell_texture_tooltip"), "Shell textures drawn this session. If one is missing, bring its armor or creature on screen first."));
 
-	if (selectedShell) {
+	const auto selected = shellTextures.find(selectedShellName);
+	if (auto* selectedShell = selected != shellTextures.end() ? &selected->second : nullptr) {
 		auto& values = selectedShell->values;
 		if (!selectedShell->overridden)
 			values = GetGlobalValues(selectedShell->skin);
@@ -399,12 +326,12 @@ void FurShells::DrawOverrideSettings()
 
 		if (edited) {
 			selectedShell->overridden = true;
-			UpdateOverrideFadeEnd();
+			valuesChanged = true;
 		}
 
 		if (ImGui::Button(T(TKEY("create_override"), "Create Override"))) {
 			selectedShell->overridden = true;
-			UpdateOverrideFadeEnd();
+			valuesChanged = true;
 			overrideStatusFailed = !SaveOverride(selectedShellName, values, overrideStatus);
 		}
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -413,6 +340,7 @@ void FurShells::DrawOverrideSettings()
 		ImGui::SameLine();
 		if (ImGui::Button(T(TKEY("discard_override"), "Discard Changes"))) {
 			LoadOverride(selectedShellName, *selectedShell);
+			valuesChanged = true;
 			overrideStatus.clear();
 		}
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -467,8 +395,6 @@ void FurShells::LoadOverride(const std::string& a_shellPath, ShellData& a_data)
 			logger::warn("[Fur Shells] Failed to read {}", path);
 		}
 	}
-
-	UpdateOverrideFadeEnd();
 }
 
 bool FurShells::SaveOverride(const std::string& a_shellPath, const ShellOverride& a_values, std::string& a_outputPath)
@@ -495,41 +421,10 @@ bool FurShells::SaveOverride(const std::string& a_shellPath, const ShellOverride
 	return true;
 }
 
-void FurShells::UpdateOverrideFadeEnd()
-{
-	overrideFadeEnd = 0.0f;
-	for (const auto& shellTexture : shellTextures)
-		if (shellTexture.second.overridden)
-			overrideFadeEnd = std::max(overrideFadeEnd, shellTexture.second.values.FadeEnd);
-}
-
-void FurShells::Reset()
-{
-	resolveBudget = ResolvesPerFrame;
-	lastPassCount = passCount;
-	passCount = 0;
-	lastDiffuse = nullptr;
-	lastLookup = {};
-	if (depthCopy && ++depthCopyIdleFrames > DepthCopyIdleReleaseFrames) {
-		ID3D11ShaderResourceView* none = nullptr;
-		globals::d3d::context->PSSetShaderResources(DepthTextureSlot, 1, &none);
-		depthCopy = nullptr;
-		depthCopyView = nullptr;
-		rootTest = false;
-	}
-	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen())
-		entries.clear();
-	deferredPasses.clear();
-	deferredOverlayPasses.clear();
-	frameBodies.clear();
-	deferralClosed = false;
-	UpdateGhostActors();
-}
-
 void FurShells::UpdateGhostActors()
 {
 	ghostActors.clear();
-	auto* processLists = settings.Enabled ? RE::ProcessLists::GetSingleton() : nullptr;
+	auto* processLists = settings.Enabled ? CS_ENGINE_READ(Data, CapturePoint, RE::ProcessLists::GetSingleton()) : nullptr;
 	if (!processLists)
 		return;
 	processLists->ForEachShaderEffect([this](RE::ShaderReferenceEffect* a_effect) {
@@ -543,602 +438,332 @@ void FurShells::UpdateGhostActors()
 	});
 }
 
-bool FurShells::IsGhostGeometry(RE::BSGeometry* a_geometry) const
+bool FurShells::IsGhostGeometry(const RE::BSGeometry* a_geometry) const
 {
 	const auto* actor = GetOwnerActor(a_geometry);
 	return actor && (actor->IsGhost() || std::ranges::find(ghostActors, actor) != ghostActors.end());
 }
 
-void FurShells::GenerateShaderPermutations(RE::BSShader* a_shader)
+DrawcallLimitFix::Fur FurShells::FurOf(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material)
 {
-	using Flags = SIE::ShaderCache::LightingShaderFlags;
-	using Techniques = SIE::ShaderCache::LightingShaderTechniques;
-
-	if (a_shader->shaderType != RE::BSShader::Type::Lighting)
-		return;
-
-	constexpr uint32_t vertexColor = static_cast<uint32_t>(Flags::VC);
-	constexpr std::array techniques{ Techniques::None, Techniques::Envmap };
-	constexpr std::array alphaTestFlags{ 0u, static_cast<uint32_t>(Flags::DoAlphaTest) };
-	constexpr std::array deferredFlags{ 0u, static_cast<uint32_t>(Flags::Deferred) };
-	constexpr std::array vertexColorFlags{ 0u, vertexColor };
-	constexpr std::array skinnedFlags{ 0u, static_cast<uint32_t>(Flags::Skinned) };
-
-	auto* shaderCache = globals::shaderCache;
-	for (const auto technique : techniques) {
-		const uint32_t type = static_cast<uint32_t>(technique) << 24;
-		for (const uint32_t alphaTest : alphaTestFlags)
-			for (const uint32_t deferred : deferredFlags) {
-				std::ignore = shaderCache->GetPixelShader(*a_shader, type | vertexColor | alphaTest | deferred | FurFlag, true);
-				std::ignore = shaderCache->GetPixelShader(*a_shader, type | vertexColor | alphaTest | deferred | FurDepthFlag, true);
-			}
-		for (const uint32_t color : vertexColorFlags)
-			for (const uint32_t skinned : skinnedFlags)
-				std::ignore = shaderCache->GetVertexShader(*a_shader, type | color | skinned | FurFlag, true);
-	}
-
-	if (globals::features::truePBR.loaded) {
-		for (const uint32_t alphaTest : alphaTestFlags)
-			for (const uint32_t deferred : deferredFlags) {
-				std::ignore = shaderCache->GetPixelShader(*a_shader, static_cast<uint32_t>(Flags::TruePbr) | vertexColor | alphaTest | deferred | FurFlag, true);
-				std::ignore = shaderCache->GetPixelShader(*a_shader, static_cast<uint32_t>(Flags::TruePbr) | vertexColor | alphaTest | deferred | FurDepthFlag, true);
-			}
-	}
+	return globals::features::furShells.Lookup(a_geometry, a_material);
 }
 
-FurShells::ShellLookup FurShells::FindShell(RE::BSRenderPass* a_pass)
+DrawcallLimitFix::Fur FurShells::Lookup(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material)
 {
-	auto* property = a_pass->shaderProperty;
-	auto* material = property ? static_cast<RE::BSLightingShaderMaterialBase*>(property->material) : nullptr;
-	auto* diffuse = material ? material->diffuseTexture.get() : nullptr;
+	const auto* diffuse = a_material.diffuseTexture.get();
 	if (!diffuse)
 		return {};
-	if (diffuse == lastDiffuse)
-		return lastLookup;
+	const SkinKey skin = GetSkinKey<SkinKey>(a_geometry);
 
-	auto it = entries.find(diffuse);
-	if (it == entries.end() || it->second.name != diffuse->name) {
-		RE::NiSourceTexturePtr shell;
-		ShellData* data = nullptr;
-		std::string previousPath;
-		const char* setPath = material->textureSet ? material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
-		for (const char* diffusePath : { diffuse->name.c_str(), setPath }) {
-			if (shell || !diffusePath || !*diffusePath)
-				continue;
+	const std::scoped_lock hold(lock);
+	const auto shape = shapes.find(&a_geometry);
+	if (shape != shapes.end()) {
+		if (shape->second.diffuse == diffuse && shape->second.normal == a_material.normalTexture.get() && shape->second.skin == skin)
+			return shape->second.fur;
+	} else {
+		const auto entry = entries.find(diffuse);
+		if (entry != entries.end() && entry->second.name == diffuse->name && !entry->second.shell && !(skin.partition && bodies.contains(skin)))
+			return {};
+	}
+	// An object no owner references yet would be freed with the reference taken here. It is captured again when it is attached.
+	if (a_geometry.GetRefCount() > 0)
+		queue.emplace_back(const_cast<RE::BSGeometry*>(&a_geometry));
+	return {};
+}
 
-			std::string path = NormalizeTexturePath(diffusePath);
-			if (path == previousPath || missingShells.contains(path))
-				continue;
-			if (resolveBudget == 0)
-				return {};
-			--resolveBudget;
+const FurShells::Entry* FurShells::FindEntry(const RE::BSLightingShaderMaterialBase& a_material)
+{
+	auto* diffuse = a_material.diffuseTexture.get();
+	if (const auto it = entries.find(diffuse); it != entries.end() && it->second.name == diffuse->name)
+		return &it->second;
 
-			bool exists = false;
-			std::string shellPath;
-			shell = LoadShell(path, exists, shellPath);
-			if (shell) {
-				const auto [dataIt, inserted] = shellTextures.try_emplace(shellPath);
-				if (inserted)
-					LoadOverride(shellPath, dataIt->second);
-				data = &dataIt->second;
-			}
-			if (!exists) {
-				if (missingShells.size() >= MaxMissingShells)
-					missingShells.clear();
-				missingShells.emplace(path);
-			}
-			previousPath = std::move(path);
+	RE::NiSourceTexturePtr shell;
+	std::string shellPath;
+	std::string previousPath;
+	const char* setPath = a_material.textureSet ? a_material.textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
+	for (const char* diffusePath : { diffuse->name.c_str(), setPath }) {
+		if (shell || !diffusePath || !*diffusePath)
+			continue;
+
+		std::string path = NormalizeTexturePath(diffusePath);
+		if (path == previousPath || missingShells.contains(path))
+			continue;
+		if (resolveBudget == 0)
+			return nullptr;
+		--resolveBudget;
+
+		bool exists = false;
+		shell = LoadShell(path, exists, shellPath);
+		if (!exists) {
+			if (missingShells.size() >= MaxMissingShells)
+				missingShells.clear();
+			missingShells.emplace(path);
 		}
-
-		const bool emptyOverlay = NormalizeTexturePath(diffuse->name.c_str()) == EmptyOverlayPath || (setPath && NormalizeTexturePath(setPath) == EmptyOverlayPath);
-		if (entries.size() >= MaxEntries)
-			entries.clear();
-		it = entries.insert_or_assign(diffuse, Entry{ diffuse->name, std::move(shell), data, emptyOverlay }).first;
+		previousPath = std::move(path);
 	}
 
-	lastDiffuse = diffuse;
-	lastLookup = { it->second.shell.get(), it->second.data, true, it->second.emptyOverlay };
-	return lastLookup;
+	const bool emptyOverlay = NormalizeTexturePath(diffuse->name.c_str()) == EmptyOverlayPath || (setPath && NormalizeTexturePath(setPath) == EmptyOverlayPath);
+	const std::scoped_lock hold(lock);
+	ShellData* data = nullptr;
+	if (shell) {
+		const auto [it, inserted] = shellTextures.try_emplace(shellPath);
+		if (inserted)
+			LoadOverride(shellPath, it->second);
+		data = &it->second;
+	}
+	if (entries.size() >= MaxEntries)
+		entries.clear();
+	return &entries.insert_or_assign(diffuse, Entry{ diffuse->name, std::move(shell), data, emptyOverlay }).first->second;
 }
 
-const FurShells::FrameBody* FurShells::FindFrameBody(RE::BSGeometry* a_geometry) const
+void FurShells::DropShape(const RE::BSGeometry* a_geometry)
 {
-	if (frameBodies.empty())
-		return nullptr;
-
-	auto* skinInstance = a_geometry->GetGeometryRuntimeData().skinInstance.get();
-	auto* partition = skinInstance ? skinInstance->skinPartition.get() : nullptr;
-	if (!partition)
-		return nullptr;
-
-	for (const auto& body : frameBodies)
-		if (body.partition == partition && body.rootParent == skinInstance->rootParent && body.geometry != a_geometry)
-			return &body;
-
-	return nullptr;
+	const auto it = shapes.find(a_geometry);
+	if (it == shapes.end())
+		return;
+	const Shape shape = std::move(it->second);
+	{
+		const std::scoped_lock hold(lock);
+		shapes.erase(a_geometry);
+	}
+	SetBody(shape.skin, a_geometry, nullptr);
+	if (shape.fur.row) {
+		DrawcallLimitFix::RefreshFur(*a_geometry);
+		DrawcallLimitFix::ReleaseFur(shape.fur);
+	}
 }
 
-void FurShells::RecordFrameBody(RE::NiSkinInstance* a_skinInstance, RE::BSGeometry* a_geometry, const PerPass& a_perPass, ID3D11ShaderResourceView* a_shellView, ID3D11ShaderResourceView* a_normalView, bool a_deferred)
+void FurShells::SetShape(Shape a_shape, const DrawcallLimitFix::FurMaterial* a_material)
 {
-	auto* partition = a_skinInstance->skinPartition.get();
-	if (!partition)
-		return;
-
-	auto it = std::ranges::find_if(frameBodies, [&](const FrameBody& a_body) { return a_body.geometry == a_geometry; });
-	if (it == frameBodies.end())
-		it = frameBodies.emplace(frameBodies.end());
-
-	it->partition = partition;
-	it->rootParent = a_skinInstance->rootParent;
-	it->geometry = a_geometry;
-	it->shellView.copy_from(a_shellView);
-	it->normalView.copy_from(a_normalView);
-	it->perPass = a_perPass;
-	it->deferred = a_deferred;
+	const auto geometry = a_shape.geometry;
+	DrawcallLimitFix::Fur previous;
+	if (const auto it = shapes.find(geometry.get()); it != shapes.end())
+		previous = it->second.fur;
+	if (a_material)
+		a_shape.fur = DrawcallLimitFix::AcquireFur(*a_material);
+	const bool changed = a_shape.fur != previous;
+	{
+		const std::scoped_lock hold(lock);
+		shapes.insert_or_assign(geometry.get(), std::move(a_shape));
+	}
+	if (changed)
+		DrawcallLimitFix::RefreshFur(*geometry);
+	DrawcallLimitFix::ReleaseFur(previous);
 }
 
-void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
+void FurShells::SetBody(const SkinKey& a_key, const RE::BSGeometry* a_geometry, const DrawcallLimitFix::FurMaterial* a_material)
 {
-	using enum RE::BSGraphics::DepthStencilDepthMode;
-
-	if (instanceCount != 0)
-		EndPass();
-
-	if (!settings.Enabled || !perPassCB || !noColorWrite || !a_pass)
+	if (!a_key.partition)
 		return;
-
-	auto* state = globals::state;
-	if ((state->permutationData.ExtraShaderDescriptor & ReflectionsFlag) != 0 || !IsFurTechnique(state->currentPixelDescriptor))
+	const auto it = bodies.find(a_key);
+	const bool ours = it != bodies.end() && it->second.geometry == a_geometry;
+	if (a_material ? ours && it->second.material == *a_material : !ours)
 		return;
+	{
+		const std::scoped_lock hold(lock);
+		if (a_material)
+			bodies.insert_or_assign(a_key, Body{ a_geometry, *a_material });
+		else
+			bodies.erase(it);
+	}
+	QueueSkin(a_key, *a_geometry);
+}
 
-	auto* geometry = a_pass->geometry;
-	if (!geometry)
+void FurShells::QueueSkin(const SkinKey& a_key, const RE::BSGeometry& a_body)
+{
+	RE::NiAVObject* root = a_body.parent;
+	while (root && root->parent && !root->GetUserData())
+		root = root->parent;
+	if (!root)
 		return;
+	const std::scoped_lock hold(lock);
+	RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+		if (a_geometry != &a_body && GetSkinKey<SkinKey>(*a_geometry) == a_key)
+			queue.emplace_back(a_geometry);
+		return RE::BSVisit::BSVisitControl::kContinue;
+	});
+}
 
-	if (const auto* body = FindFrameBody(geometry)) {
-		BeginOverlayPass(a_shader, a_pass, *body);
-		return;
+FurShells::Resolve FurShells::ResolveShape(const RE::NiPointer<RE::BSGeometry>& a_geometry)
+{
+	auto& data = a_geometry->GetGeometryRuntimeData();
+	const auto* property = data.shaderProperty.get();
+	const auto* base = property ? property->material : nullptr;
+	const auto* material = base && base->GetType() == RE::BSShaderMaterial::Type::kLighting ? static_cast<const RE::BSLightingShaderMaterialBase*>(base) : nullptr;  // lifetime-ok: the held geometry's own, on the main thread between the frame's jobs
+	auto* diffuse = material ? material->diffuseTexture.get() : nullptr;
+	if (!diffuse) {
+		DropShape(a_geometry.get());
+		return Resolve::Done;
 	}
 
-	const auto depthMode = globals::game::shadowState->GetRuntimeData().depthStencilDepthMode;
-	if (depthMode != kTestEqual && depthMode != kTestWrite)
-		return;
+	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+	Shape shape{ .geometry = a_geometry, .diffuse = diffuse, .normal = material->normalTexture.get(), .skin = GetSkinKey<SkinKey>(*a_geometry) };
+	const auto* entry = FindEntry(*material);
+	if (!entry)
+		return Resolve::Later;
 
-	const float distance = IsFirstPersonPass() ? 0.0f : std::max(0.0f, geometry->worldBound.center.GetDistance(Util::GetEyePosition()) - geometry->worldBound.radius);
-	if (distance >= std::max(settings.FadeEnd, overrideFadeEnd) || !CanDrawShells(geometry))
-		return;
-
-	auto* skinInstance = geometry->GetGeometryRuntimeData().skinInstance.get();
-	const bool modelSpaceNormals = (state->modifiedVertexDescriptor & ModelSpaceNormalsFlag) != 0;
-	if (modelSpaceNormals && !skinInstance)
-		return;
-
-	const auto lookup = FindShell(a_pass);
-	auto* data = lookup.data;
-	auto* shellView = lookup.shell && lookup.shell->rendererTexture ? REX::W32::AsReal(lookup.shell->rendererTexture->resourceView) : nullptr;
-	if (!shellView || !data || IsGhostGeometry(geometry))
-		return;
-
-	data->skin = IsSkinTechnique(state->currentPixelDescriptor);
-	const ShellOverride values = data->overridden ? data->values : GetGlobalValues(data->skin);
-	if (!values.Enabled)
-		return;
-
-	const float fade = std::clamp((values.FadeEnd - distance) / std::max(values.FadeEnd - values.FadeStart, 1.0f), 0.0f, 1.0f);
-	auto shells = static_cast<uint32_t>(std::lround(static_cast<float>(std::min(values.ShellCount, MaxShells)) * fade));
-	if (shells == 0)
-		return;
-
-	ID3D11ShaderResourceView* normalView = nullptr;
-	if (modelSpaceNormals) {
-		auto* normal = static_cast<RE::BSLightingShaderMaterialBase*>(a_pass->shaderProperty->material)->normalTexture.get();
-		normalView = normal && normal->rendererTexture ? REX::W32::AsReal(normal->rendererTexture->resourceView) : nullptr;
-		if (!normalView)
-			return;
+	auto* normalView = property->flags.any(Flag::kModelSpaceNormals) ? GetView(material->normalTexture.get()) : nullptr;
+	const auto body = shape.skin.partition ? bodies.find(shape.skin) : bodies.end();
+	if (body != bodies.end() && body->second.geometry != a_geometry.get()) {
+		if (entry->emptyOverlay || property->flags.any(Flag::kModelSpaceNormals) != static_cast<bool>(body->second.material.normals)) {
+			DropShape(a_geometry.get());
+			return Resolve::Done;
+		}
+		auto fur = body->second.material;
+		fur.shellColor = 0.0f;
+		fur.shellEncoding = 0.0f;
+		fur.flags |= DrawcallLimitFix::FurMaterial::kOverlay;
+		shape.overlay = true;
+		SetShape(std::move(shape), &fur);
+		return Resolve::Done;
 	}
 
-	shells = std::min(shells, GetResolvableShells(values.Length, distance));
+	// Fur grows on opaque shapes alone.
+	const auto* alpha = data.alphaProperty.get();
+	const bool decal = property->flags.any(Flag::kDecal, Flag::kDynamicDecal);
+	if (!entry->shell || !entry->data || decal || (alpha && alpha->GetAlphaBlending())) {
+		DropShape(a_geometry.get());
+		return Resolve::Done;
+	}
+	auto* shellView = GetView(entry->shell.get());
+	if (!shellView || (property->flags.any(Flag::kModelSpaceNormals) && !normalView))
+		return Resolve::Later;
 
-	if (IsPbrMatoPixel(state->modifiedPixelDescriptor))
-		return;
-	auto* shaderCache = globals::shaderCache;
-	auto* vertexShader = shaderCache->GetVertexShader(*a_shader, state->modifiedVertexDescriptor | FurFlag);
-	auto* pixelShader = shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor | FurFlag);
-	auto* depthShader = shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor | FurDepthFlag);
-	if (!vertexShader || !pixelShader || !depthShader)
-		return;
+	ShellOverride values;
+	{
+		const std::scoped_lock hold(lock);
+		const auto feature = material->GetFeature();
+		entry->data->skin = feature == RE::BSShaderMaterial::Feature::kFaceGen || feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint;
+		values = entry->data->overridden ? entry->data->values : GetGlobalValues(entry->data->skin);
+	}
+	shape.shell = entry->shell;
+	shape.ghost = IsGhostGeometry(a_geometry.get());
+	if (!settings.Enabled || !values.Enabled || shape.ghost) {
+		SetBody(shape.skin, a_geometry.get(), nullptr);
+		SetShape(std::move(shape), nullptr);
+		return Resolve::Done;
+	}
 
-	const bool defer = !replaying && !deferralClosed && settings.HideCoveredFur && state->inWorld && currentPass.pass == a_pass;
-
+	using Fur = DrawcallLimitFix::FurMaterial;
 	const auto shellFormat = GetViewFormat(shellView);
 	const bool singleChannel = IsSingleChannelFormat(shellFormat);
-	const float shellColor = singleChannel ? 0.0f : values.ShellColor;
-	float shellEncoding = 0.0f;
-	if (shellColor > 0.0f) {
-		auto* diffuse = static_cast<RE::BSLightingShaderMaterialBase*>(a_pass->shaderProperty->material)->diffuseTexture.get();
-		shellEncoding = GetShellEncoding(shellFormat, diffuse && diffuse->rendererTexture ? REX::W32::AsReal(diffuse->rendererTexture->resourceView) : nullptr);
-	}
-	PerPass perPass{ values.Length, static_cast<float>(shells), values.Droop, values.RootThreshold, values.TipThreshold, values.RootDarkening, shellColor, 0.0f, singleChannel ? 1.0f : 0.0f, shellEncoding, {} };
-	if (skinInstance && settings.OverlayFur)
-		RecordFrameBody(skinInstance, geometry, perPass, shellView, normalView, defer || replaying);
-
-	if (defer) {
-		deferredPasses.push_back(currentPass);
-		return;
-	}
-
-	perPass.RootTest = replaying && rootTest ? 1.0f : 0.0f;
-	furVertexShader = reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader);
-	furPixelShader = reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader);
-	depthPixelShader = reinterpret_cast<ID3D11PixelShader*>(depthShader->shader);
-	BindPass(perPass, shellView, normalView);
+	Fur fur{ .shellCount = std::min(values.ShellCount, MaxShells), .length = values.Length, .droop = values.Droop, .rootThreshold = values.RootThreshold, .tipThreshold = values.TipThreshold, .rootDarkening = values.RootDarkening, .fadeStart = values.FadeStart, .fadeEnd = values.FadeEnd };
+	fur.shells.copy_from(shellView);
+	fur.normals.copy_from(normalView);
+	fur.flags = (singleChannel ? Fur::kSingleChannel : 0u) | (settings.HideCoveredFur ? Fur::kRootTest : 0u);
+	fur.shellColor = singleChannel ? 0.0f : values.ShellColor;
+	if (fur.shellColor > 0.0f)
+		fur.shellEncoding = GetShellEncoding(shellFormat, GetView(diffuse));
+	const SkinKey skin = shape.skin;
+	SetShape(std::move(shape), &fur);
+	SetBody(skin, a_geometry.get(), settings.OverlayFur ? &fur : nullptr);
+	return Resolve::Done;
 }
 
-void FurShells::BeginOverlayPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, const FrameBody& a_body)
+void FurShells::ApplySettings()
 {
-	const auto lookup = FindShell(a_pass);
-	if (!lookup.resolved || lookup.emptyOverlay || static_cast<RE::BSLightingShaderMaterialBase*>(a_pass->shaderProperty->material)->materialAlpha <= 0.0f)
+	const Settings current = settings;
+	const std::scoped_lock hold(lock);
+	if (current == applied && !valuesChanged)
 		return;
-
-	auto* state = globals::state;
-	const bool modelSpaceNormals = (state->modifiedVertexDescriptor & ModelSpaceNormalsFlag) != 0;
-	if (modelSpaceNormals != static_cast<bool>(a_body.normalView))
-		return;
-
-	if (IsPbrMatoPixel(state->modifiedPixelDescriptor))
-		return;
-	auto* shaderCache = globals::shaderCache;
-	auto* vertexShader = shaderCache->GetVertexShader(*a_shader, state->modifiedVertexDescriptor | FurFlag);
-	auto* pixelShader = shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor | FurFlag);
-	if (!vertexShader || !pixelShader)
-		return;
-
-	if (!replaying && !deferralClosed && a_body.deferred) {
-		if (currentPass.pass == a_pass)
-			deferredOverlayPasses.push_back(currentPass);
-		return;
-	}
-
-	PerPass perPass = a_body.perPass;
-	perPass.ShellColor = 0.0f;
-	perPass.RootTest = a_body.deferred && rootTest ? 1.0f : 0.0f;
-	if (perPass.RootTest > 0.0f) {
-		ID3D11ShaderResourceView* view = depthCopyView.get();
-		globals::d3d::context->PSSetShaderResources(DepthTextureSlot, 1, &view);
-	}
-
-	furVertexShader = reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader);
-	furPixelShader = reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader);
-	overlayPass = true;
-	BindPass(perPass, a_body.shellView.get(), a_body.normalView.get());
+	applied = current;
+	valuesChanged = false;
+	// The bodies first, whose fur their overlays take.
+	for (const bool overlays : { false, true })
+		for (const auto& [geometry, shape] : shapes)
+			if (shape.overlay == overlays)
+				queue.push_back(shape.geometry);
 }
 
-void FurShells::BindPass(const PerPass& a_perPass, ID3D11ShaderResourceView* a_shellView, ID3D11ShaderResourceView* a_normalView)
+void FurShells::PruneShapes()
 {
-	if (std::memcmp(&a_perPass, &lastPerPass, sizeof(PerPass)) != 0) {
-		perPassCB->Update(a_perPass);
-		lastPerPass = a_perPass;
+	std::vector<const RE::BSGeometry*> released;
+	for (const auto& [geometry, shape] : shapes)
+		if (geometry->GetRefCount() == 1)
+			released.push_back(geometry);
+	for (const auto* geometry : released) {
+		const auto held = shapes.find(geometry)->second.geometry;
+		DropShape(geometry);
 	}
-
-	auto* context = globals::d3d::context;
-	context->VSGetShader(savedVertexShader.put(), nullptr, nullptr);
-	context->PSGetShader(savedPixelShader.put(), nullptr, nullptr);
-	if (!overlayPass) {
-		context->VSSetShader(furVertexShader, nullptr, 0);
-		context->PSSetShader(furPixelShader, nullptr, 0);
-	}
-
-	ID3D11Buffer* buffer = perPassCB->CB();
-	context->VSSetConstantBuffers(PerPassVertexSlot, 1, &buffer);
-	context->PSSetConstantBuffers(PerPassPixelSlot, 1, &buffer);
-	context->PSSetShaderResources(ShellTextureSlot, 1, &a_shellView);
-	if (a_normalView)
-		context->VSSetShaderResources(NormalTextureSlot, 1, &a_normalView);
-
-	const auto shellInstances = static_cast<uint32_t>(a_perPass.ShellCount);
-	instanceCount = overlayPass || replaying ? shellInstances : shellInstances + 1;
-	++passCount;
 }
 
-void FurShells::EndPass()
+void FurShells::LeaveWorld()
 {
-	if (instanceCount == 0)
-		return;
-	instanceCount = 0;
-	overlayPass = false;
-
-	auto* context = globals::d3d::context;
-	context->VSSetShader(savedVertexShader.get(), nullptr, 0);
-	context->PSSetShader(savedPixelShader.get(), nullptr, 0);
-	savedVertexShader = nullptr;
-	savedPixelShader = nullptr;
-}
-
-uint32_t FurShells::GetBoundVertexFlags() const
-{
-	// An overlay pass binds the shell shader only around its own shell draw
-	return instanceCount != 0 && !overlayPass ? FurFlag : 0;
-}
-
-const FurShells::DepthStates* FurShells::GetDepthStates(ID3D11DepthStencilState* a_source)
-{
-	if (!a_source)
-		return nullptr;
-
-	auto it = depthStates.find(a_source);
-	if (it == depthStates.end()) {
-		DepthStates states;
-		states.source.copy_from(a_source);
-
-		D3D11_DEPTH_STENCIL_DESC desc;
-		a_source->GetDesc(&desc);
-
-		D3D11_DEPTH_STENCIL_DESC overlayDesc = desc;
-		overlayDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-		overlayDesc.StencilWriteMask = 0;
-
-		desc.DepthEnable = TRUE;
-		desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
-		desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
-
-		auto* device = globals::d3d::device;
-		if (SUCCEEDED(device->CreateDepthStencilState(&desc, states.prepass.put()))) {
-			desc.DepthFunc = D3D11_COMPARISON_EQUAL;
-			desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-			if (SUCCEEDED(device->CreateDepthStencilState(&desc, states.shade.put())) && SUCCEEDED(device->CreateDepthStencilState(&overlayDesc, states.overlay.put()))) {
-				Util::SetResourceName(states.prepass.get(), "FurShells::PrepassDepthState");
-				Util::SetResourceName(states.shade.get(), "FurShells::ShadeDepthState");
-				Util::SetResourceName(states.overlay.get(), "FurShells::OverlayDepthState");
-			} else {
-				states.prepass = nullptr;
-			}
-		}
-		if (!states.prepass)
-			logger::warn("[Fur Shells] Failed to create depth states");
-
-		it = depthStates.emplace(a_source, std::move(states)).first;
-	}
-
-	return it->second.prepass ? &it->second : nullptr;
-}
-
-bool FurShells::DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation)
-{
-	if (instanceCount == 0)
-		return replaying;
-
-	auto* context = globals::d3d::context;
-
-	winrt::com_ptr<ID3D11DepthStencilState> depthState;
-	UINT stencilRef = 0;
-	context->OMGetDepthStencilState(depthState.put(), &stencilRef);
-
-	const auto* states = GetDepthStates(depthState.get());
-	if (!states) {
-		EndPass();
-		return replaying;
-	}
-
-	if (overlayPass) {
-		context->OMSetDepthStencilState(states->overlay.get(), stencilRef);
-		context->VSSetShader(furVertexShader, nullptr, 0);
-		context->PSSetShader(furPixelShader, nullptr, 0);
-		globals::features::softBody.SwitchCurve(FurFlag);
-		context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
-		context->VSSetShader(savedVertexShader.get(), nullptr, 0);
-		context->PSSetShader(savedPixelShader.get(), nullptr, 0);
-		globals::features::softBody.SwitchCurve(0);
-		context->OMSetDepthStencilState(depthState.get(), stencilRef);
-		return replaying;
-	}
-
-	winrt::com_ptr<ID3D11BlendState> blendState;
-	FLOAT blendFactor[4]{};
-	UINT sampleMask = 0;
-	context->OMGetBlendState(blendState.put(), blendFactor, &sampleMask);
-
-	context->OMSetBlendState(noColorWrite.get(), nullptr, 0xFFFFFFFF);
-	context->OMSetDepthStencilState(states->prepass.get(), stencilRef);
-	context->PSSetShader(depthPixelShader, nullptr, 0);
-	context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
-
-	context->OMSetBlendState(blendState.get(), blendFactor, sampleMask);
-	context->OMSetDepthStencilState(states->shade.get(), stencilRef);
-	context->PSSetShader(furPixelShader, nullptr, 0);
-	context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
-
-	context->OMSetDepthStencilState(depthState.get(), stencilRef);
-	return true;
-}
-
-struct FurShells::Hooks
-{
-	struct BSLightingShader_SetupGeometry
+	ankerl::unordered_dense::map<const RE::BSGeometry*, Shape> left;
+	std::vector<RE::NiPointer<RE::BSGeometry>> waiting;
 	{
-		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
-		{
-			func(a_shader, a_pass, a_renderFlags);
-			globals::features::furShells.BeginPass(a_shader, a_pass);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct BSLightingShader_RestoreGeometry
-	{
-		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
-		{
-			globals::features::furShells.EndPass();
-			func(a_shader, a_pass, a_renderFlags);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct ID3D11DeviceContext_DrawIndexed
-	{
-		static void thunk(ID3D11DeviceContext* a_context, UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation)
-		{
-			auto& furShells = globals::features::furShells;
-			if (!furShells.IsDrawing() || a_context != globals::d3d::context || !furShells.DrawShells(a_indexCount, a_startIndexLocation, a_baseVertexLocation))
-				func(a_context, a_indexCount, a_startIndexLocation, a_baseVertexLocation);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct BSBatchRenderer_RenderPassImmediately
-	{
-		static void thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
-		{
-			auto& furShells = globals::features::furShells;
-			furShells.currentPass = { a_pass, a_technique, a_alphaTest, a_renderFlags, globals::game::shadowState->GetRuntimeData().rasterStateCullMode };
-			func(a_pass, a_technique, a_alphaTest, a_renderFlags);
-			furShells.currentPass.pass = nullptr;
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-};
-
-bool FurShells::CopySceneDepth()
-{
-	auto* texture = REX::W32::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].texture);
-	if (!texture || depthCopyFailed)
-		return false;
-
-	D3D11_TEXTURE2D_DESC desc{};
-	texture->GetDesc(&desc);
-
-	D3D11_TEXTURE2D_DESC copyDesc{};
-	if (depthCopy)
-		depthCopy->GetDesc(&copyDesc);
-
-	if (!depthCopyView || copyDesc.Width != desc.Width || copyDesc.Height != desc.Height || copyDesc.Format != desc.Format) {
-		depthCopy = nullptr;
-		depthCopyView = nullptr;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
-		viewDesc.Format = GetDepthViewFormat(desc.Format);
-		viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		viewDesc.Texture2D.MipLevels = 1;
-
-		auto* device = globals::d3d::device;
-		if (viewDesc.Format == DXGI_FORMAT_UNKNOWN || desc.SampleDesc.Count != 1 || FAILED(device->CreateTexture2D(&desc, nullptr, depthCopy.put())) || FAILED(device->CreateShaderResourceView(depthCopy.get(), &viewDesc, depthCopyView.put()))) {
-			depthCopy = nullptr;
-			depthCopyView = nullptr;
-			depthCopyFailed = true;
-			logger::warn("[Fur Shells] Failed to create depth copy, fur under clothing stays visible");
-			return false;
-		}
-		Util::SetResourceName(depthCopy.get(), "FurShells::DepthCopy");
-		Util::SetResourceName(depthCopyView.get(), "FurShells::DepthCopy SRV");
+		const std::scoped_lock hold(lock);
+		left.swap(shapes);
+		waiting.swap(queue);
+		bodies.clear();
 	}
-
-	depthCopyIdleFrames = 0;
-	globals::d3d::context->CopyResource(depthCopy.get(), texture);
-	return true;
+	for (const auto& [geometry, shape] : left)
+		DrawcallLimitFix::ReleaseFur(shape.fur);
 }
 
-void FurShells::RenderDeferredShells()
+void FurShells::Update()
 {
-	auto* state = globals::state;
-	if (!state->inWorld || (state->permutationData.ExtraShaderDescriptor & ReflectionsFlag) != 0)
-		return;
-
-	deferralClosed = true;
-	if (deferredPasses.empty())
-		return;
-
-	if (state->frameAnnotations)
-		state->BeginPerfEvent("Fur Shells - Deferred Shells");
-
-	rootTest = CopySceneDepth();
-	if (rootTest) {
-		ID3D11ShaderResourceView* view = depthCopyView.get();
-		globals::d3d::context->PSSetShaderResources(DepthTextureSlot, 1, &view);
+	resolveBudget = ResolvesPerFrame;
+	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen()) {
+		const std::scoped_lock hold(lock);
+		entries.clear();
+	}
+	ApplySettings();
+	if (++ticks % PruneInterval == 0)
+		PruneShapes();
+	if (ticks % GhostInterval == 0 && !shapes.empty()) {
+		UpdateGhostActors();
+		std::vector<RE::NiPointer<RE::BSGeometry>> changed;
+		for (const auto& [geometry, shape] : shapes)
+			if (!shape.overlay && IsGhostGeometry(geometry) != shape.ghost)
+				changed.push_back(shape.geometry);
+		const std::scoped_lock hold(lock);
+		queue.insert(queue.end(), changed.begin(), changed.end());
 	}
 
-	auto& shadowState = globals::game::shadowState->GetRuntimeData();
-	auto* stateUpdateFlags = globals::game::stateUpdateFlags;
-	const auto alphaBlendMode = shadowState.alphaBlendMode;
-	const auto alphaBlendWriteMode = shadowState.alphaBlendWriteMode;
-	const auto depthMode = shadowState.depthStencilDepthMode;
-	const auto alphaTestEnabled = shadowState.alphaTestEnabled;
-	const auto cullMode = shadowState.rasterStateCullMode;
-
-	shadowState.alphaBlendMode = 0;
-	shadowState.alphaBlendWriteMode = 1;
-	shadowState.depthStencilDepthMode = RE::BSGraphics::DepthStencilDepthMode::kTestEqual;
-	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND);
-	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
-
-	// The engine sets these per batch, outside RenderPassImmediately
-	const auto setBatchState = [&](bool a_alphaTest, uint32_t a_cullMode) {
-		shadowState.alphaTestEnabled = a_alphaTest;
-		shadowState.rasterStateCullMode = a_cullMode;
-		stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_TEST_REF);
-		stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RASTER_CULL_MODE);
-	};
-	const auto replay = [&](const std::vector<DeferredPass>& a_passes) {
-		for (const auto& deferred : a_passes) {
-			setBatchState(deferred.alphaTest, deferred.cullMode);
-			Hooks::BSBatchRenderer_RenderPassImmediately::func(deferred.pass, deferred.technique, deferred.alphaTest, deferred.renderFlags);
-		}
-	};
-
-	replaying = true;
-	replay(deferredPasses);
-	replay(deferredOverlayPasses);
-	replaying = false;
-	deferredPasses.clear();
-	deferredOverlayPasses.clear();
-
-	shadowState.alphaBlendMode = alphaBlendMode;
-	shadowState.alphaBlendWriteMode = alphaBlendWriteMode;
-	shadowState.depthStencilDepthMode = depthMode;
-	setBatchState(alphaTestEnabled, cullMode);
-	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND);
-	stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
-
-	if (state->frameAnnotations)
-		state->EndPerfEvent();
-}
-
-void FurShells::SetupResources()
-{
-	static bool drawHookInstalled = false;
-
-	perPassCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PerPass>(), "FurShells::PerPass");
-
-	noColorWrite = nullptr;
-	D3D11_BLEND_DESC blendDesc{};
-	blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
-	blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
-	blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-	blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-	blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
-	blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-	blendDesc.RenderTarget[0].RenderTargetWriteMask = 0;
-	if (SUCCEEDED(globals::d3d::device->CreateBlendState(&blendDesc, noColorWrite.put())))
-		Util::SetResourceName(noColorWrite.get(), "FurShells::NoColorWrite");
-	else
-		logger::warn("[Fur Shells] Failed to create blend state");
-
-	if (!drawHookInstalled && globals::d3d::context) {
-		drawHookInstalled = true;
-		stl::detour_vfunc<12, Hooks::ID3D11DeviceContext_DrawIndexed>(globals::d3d::context);
-		logger::info("[Fur Shells] Installed draw hook");
+	std::vector<RE::NiPointer<RE::BSGeometry>> pending;
+	{
+		const std::scoped_lock hold(lock);
+		pending.swap(queue);
 	}
+	ankerl::unordered_dense::set<const RE::BSGeometry*> seen;
+	std::vector<RE::NiPointer<RE::BSGeometry>> later;
+	for (auto& geometry : pending) {
+		if (!seen.insert(geometry.get()).second || geometry->GetRefCount() == (shapes.contains(geometry.get()) ? 2u : 1u))
+			continue;
+		if (ResolveShape(geometry) == Resolve::Later)
+			later.push_back(std::move(geometry));
+	}
+	if (!later.empty()) {
+		const std::scoped_lock hold(lock);
+		queue.insert(queue.end(), std::make_move_iterator(later.begin()), std::make_move_iterator(later.end()));
+	}
+
+	uint32_t count = 0;
+	for (const auto& [geometry, shape] : shapes)
+		count += shape.fur.row ? 1 : 0;
+	furCount.store(count, std::memory_order_relaxed);
 }
 
 void FurShells::PostPostLoad()
 {
-	stl::write_thunk_call<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-	logger::info("[Fur Shells] Installed render pass hook");
-}
-
-void FurShells::DataLoaded()
-{
-	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
-	logger::info("[Fur Shells] Installed geometry hooks");
+	if (!RenderGraph::Engine::MainTick::AddIdle("Fur Shells", [] {
+			if (globals::features::furShells.loaded)
+				globals::features::furShells.Update();
+		})) {
+		logger::error("[Fur Shells] The main thread's tick could not be hooked, so no fur is drawn");
+		return;
+	}
+	Snapshot::Holders::Register({ .name = "FurShells.Shapes", .bound = Snapshot::Holders::Bound::World, .side = Snapshot::Holders::Side::Game,
+		.count = [] {
+			auto& fur = globals::features::furShells;
+			const std::scoped_lock hold(fur.lock);
+			return Snapshot::Holders::Count{ .items = fur.shapes.size() + fur.queue.size() };
+		},
+		.holds = "a shape that wears fur, or one whose texture is still to be looked up",
+		.end = [] { globals::features::furShells.LeaveWorld(); } });
+	DrawcallLimitFix::SetFurSource(&FurOf);
 }
 
 #undef I18N_KEY_PREFIX

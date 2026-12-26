@@ -364,6 +364,7 @@ namespace SceneRenderer
 				a_latch.hzbUvScalePacked = scale(shape.width, resources->hzbWidth * 2) | (scale(shape.height, resources->hzbHeight * 2) << 16);
 			}
 			LatchCullCamera(a_latch, a_cull.viewProj, a_commit.capture.eye);
+			a_latch.pixelScale = 0.5f * static_cast<float>(shape.height) * std::hypot(a_cull.viewProj[4], a_cull.viewProj[5], a_cull.viewProj[6]);
 			// Set parity projects absolute bounds, so it keeps the folded form.
 			float foldedViewProj[16];
 			FoldEyeIntoViewProj(a_cull.viewProj, a_commit.capture.eye, foldedViewProj);

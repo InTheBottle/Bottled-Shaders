@@ -52,7 +52,7 @@ namespace SceneRenderer::Api
 namespace SceneRenderer::Extensions
 {
 	/** @brief Most frame bindings, because a build embeds their values. Grow this before registering more. */
-	inline constexpr std::size_t kFrameBindingSlots = 12;
+	inline constexpr std::size_t kFrameBindingSlots = 13;
 	/** @brief A binding value meaning select gave nothing, so the register keeps what the record set. */
 	inline constexpr std::uint32_t kNoFrameBinding = ~0u;
 	/** @brief The bindings' values for one frame, in registration order. */
@@ -99,7 +99,7 @@ namespace SceneRenderer::Extensions
 	std::span<const std::string_view> ColourGraphTextureIds();
 	/** @brief Any thread, after InstallFeatures. The graph ids of the frame textures the Z-prepass reads (Api::FrameTexture::depth). */
 	std::span<const std::string_view> DepthGraphTextureIds();
-	/** @brief Any thread, after InstallFeatures. Whether the main layouts' vertex stages map a_register for a registered texture (Api::FrameTexture::depth). */
+	/** @brief Any thread, after InstallFeatures. Whether the main layouts' vertex stages map a_register for a registered texture (Api::FrameTexture::depth) or binding (Api::FrameBinding::vertex). */
 	bool VertexFrameTexture(std::uint32_t a_register);
 	/**
 	 * @brief Any thread, after InstallFeatures. The reflection faces' graph ids: each frame texture's own faces ids when it has them

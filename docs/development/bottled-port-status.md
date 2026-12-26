@@ -12,7 +12,6 @@ feature's row here, when its port lands.
 | Feature | What it relied on | The port is |
 |---|---|---|
 | Neural Rendering | Compute, `SetupGeometry`, draws in `RenderPassImmediately` | Compute passes and a per-object record value |
-| Fur Shells | Repeated draws of a shape in `DrawIndexed` | A draw family |
 | Soft Body | Extra vertex data bound in `SetupGeometry` | A vertex stream in the scene renderer, in the depth, shadow and colour builds |
 
 ## Replaced by the scene renderer
@@ -42,6 +41,7 @@ These parts of a running feature have no port yet.
 | Snow Deformation | Decals that are their own geometry (blood pools, footprint meshes) aren't subdivided with the land, so a coarse one can sink into or float over a trail |
 | Light Limit Fix | Fire Color saturation, tint and brightness on placed fires |
 | Interior Sun | Its own depth slices for interior volumetric light |
+| Fur Shells | Fur on models in menus, such as the inventory |
 | TruePBR | Foliage subsurface scattering latch |
 | Deferred | Debug View |
 | Lighting shader | The cheaper lite and reflections variants |

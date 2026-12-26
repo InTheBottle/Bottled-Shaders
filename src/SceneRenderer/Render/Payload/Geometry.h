@@ -44,8 +44,18 @@ namespace SceneRenderer::Draws
 		const std::uint32_t links = a_ranges & kRangeChain ? a_ranges & kRangeChainCount : 1u;
 		for (std::uint32_t i = 0; i < links && slot < a_tables.geometries.size(); ++i) {
 			a_draw(slot);
-			slot = a_tables.geometries[slot].nextRange;
+			if (!ShellRanges(a_ranges))
+				slot = a_tables.geometries[slot].nextRange;
 		}
+	}
+
+	/** @brief Sets a shell layer's row and cull word, which its input holds in place of a fade distance. */
+	inline void SetShellRow(DrawInput& a_input, const SceneTables& a_tables, std::size_t a_object)
+	{
+		if (!ShellRanges(a_input.ranges) || a_object >= a_tables.shells.size())
+			return;
+		a_input.shellRow = a_tables.shells[a_object].row;
+		a_input.fadeDistance = std::bit_cast<float>(a_tables.shells[a_object].cull);
 	}
 
 	inline std::uint32_t DrawnRangesOf(const SceneTables& a_tables, std::uint32_t a_object)

@@ -87,6 +87,12 @@ namespace SceneRenderer
 		return static_cast<const RE::BSMultiIndexTriShape&>(a_geometry).GetMultiIndexTrishapeMaterialData().additionalShaderProperty.get();
 	}
 
+	RE::BSShaderProperty* DrawnLayerPropertyOf(const RE::BSGeometry& a_geometry)
+	{
+		auto* layer = LayerPropertyOf(a_geometry);
+		return layer ? layer : a_geometry.GetGeometryRuntimeData().shaderProperty.get();
+	}
+
 	std::uint32_t StaticShadowBits(const SceneCapture::LeafView& a_leaf, bool a_settled, const SceneCapture::PropertyRecord* a_property)
 	{
 		const auto& g = FrameGlobals::Current();
@@ -292,14 +298,23 @@ namespace SceneRenderer
 		Ineligible DeriveDecalGroup(const SceneCapture::PropertyRecord& a_property, const SceneCapture::LeafView& a_leaf, LightingDescriptors& a_out,
 			bool a_layer, std::uint64_t f, bool blending)
 		{
-			if (a_layer) {
+			if (a_layer && a_leaf.Shells() && (f & (Bit(Flag::kDecal) | Bit(Flag::kDynamicDecal)))) {
+				// An overlay's shells blend onto the shells of the shape it covers, after the layers.
+				if (!Extensions::ObjectClassOn(Api::ObjectClass::Decal))
+					return Ineligible::Decal;
+				if (!blending && a_property.materialAlpha >= 1.0f)
+					return Ineligible::Technique;
+				a_out.decalGroup = 2;
+				a_out.decalBlendMode = blending ? DrawnBlendModeOf(*a_leaf.alpha) : 1u;
+				a_out.decalWriteMode = (f & Bit(Flag::kZBufferWrite)) ? 1u : 11u;
+			} else if (a_layer) {
 				// A multi-index shape's layer: every pass goes in geometry group 2 with hint 12, and FUN_1414b3bb0 draws it after the opaque decals
 				// with their state. That is DCLF's decal group 3, between opaque and blended.
 				if (!Extensions::ObjectClassOn(Api::ObjectClass::Decal))
 					return Ineligible::Decal;
 				a_out.decalGroup = 3;
 				a_out.decalBlendMode = 0;
-				a_out.decalWriteMode = 10;
+				a_out.decalWriteMode = a_leaf.Shells() ? 1 : 10;
 			} else if (f & (Bit(Flag::kDecal) | Bit(Flag::kDynamicDecal))) {
 				// Decals. Hint 2 is depth test and write, opaque bias, no blending, alpha property not applied.
 				// Hint 3 is depth test only, blended bias, alpha property applied, write mode 1 with kZBufferWrite or else 11.
@@ -400,6 +415,29 @@ namespace SceneRenderer
 			return Ineligible::None;
 		}
 
+		/** @brief Whether Lighting.hlsl has a FUR_SHELLS variant for the descriptors. */
+		bool ShellsSupported(const LightingDescriptors& a_descriptors, const SceneCapture::LeafView& a_leaf)
+		{
+			using enum SIE::ShaderCache::LightingShaderTechniques;
+			switch (static_cast<SIE::ShaderCache::LightingShaderTechniques>(a_descriptors.technique)) {
+			case None:
+			case Envmap:
+			case Glowmap:
+			case Parallax:
+			case Facegen:
+			case FacegenRGBTint:
+			case ParallaxOcc:
+			case MultilayerParallax:
+				break;
+			default:
+				return false;
+			}
+			// FurShells is PbrMato's bit, which ProjectedUV gives its meaning.
+			const bool pbrMato = (a_descriptors.pixel & Bit(LightingFlag::ProjectedUV)) && !(a_descriptors.pixel & Bit(LightingFlag::TruePbr));
+			// The shell offset samples the model space normals of a skinned shape alone.
+			return !pbrMato && (!(a_descriptors.vertex & Bit(LightingFlag::ModelSpaceNormals)) || a_leaf.Skinned());
+		}
+
 		// The descriptor as GetRenderPasses builds it, or why the object is not drawn.
 		Ineligible DeriveRenderPassDescriptor(const SceneCapture::PropertyRecord& a_property, const SceneCapture::LeafView& a_leaf, LightingDescriptors& a_out,
 			std::uint64_t f, std::uint32_t& a_derived)
@@ -479,7 +517,7 @@ namespace SceneRenderer
 		if (a_accumulated) {
 			// A registered pass gives only kRegisteredPassBits. The rest is the derivation's, and the shadow bits StaticShadowBits'.
 			// A layer's pass has no shadow bits, because the registrations write light masks on the main property alone (FUN_1414b2140).
-			d = (derived & ~kRegisteredPassBits) | (a_accumulated->technique & kRegisteredPassBits) | (a_layer ? 0u : StaticShadowBits(a_leaf, false, &a_property));
+			d = (derived & ~kRegisteredPassBits) | (a_accumulated->technique & kRegisteredPassBits) | (a_layer && !a_leaf.Shells() ? 0u : StaticShadowBits(a_leaf, false, &a_property));
 			// Screen-door fade: Lighting.hlsl discards against a 4x4 pattern, so the object stays opaque and the Z-prepass dithers identically.
 		}
 
@@ -495,6 +533,12 @@ namespace SceneRenderer
 		a_out.projectedUV = (d & Bit(LightingFlag::ProjectedUV)) != 0;
 		a_out.vertex = vertex;
 		a_out.pixel = pixel;
+		if (a_layer && a_leaf.Shells()) {
+			if (!ShellsSupported(a_out, a_leaf))
+				return Ineligible::Technique;
+			a_out.vertex |= Bit(LightingFlag::FurShells);
+			a_out.pixel |= Bit(LightingFlag::FurShells);
+		}
 		return Ineligible::None;
 	}
 

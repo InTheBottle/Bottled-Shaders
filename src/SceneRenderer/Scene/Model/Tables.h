@@ -19,6 +19,7 @@
 #include "SceneRenderer/Api/MainRanges.h"
 #include "SceneRenderer/Api/VertexStreams.h"
 #include "SceneRenderer/Extensions/ShadingFields.h"
+#include "SceneRenderer/Extensions/ShellLayers.h"
 #include "SceneRenderer/Extensions/TableFamilies.h"
 #include "SceneRenderer/Runtime/KeptState.h"
 #include <ORGModuleServices/Async/SlotTable.h>
@@ -145,6 +146,7 @@ namespace SceneRenderer
 		}
 		// What each object draws of its geometry slot (kRangeChain, kRangeLod), 0 for the whole mesh.
 		std::vector<std::uint16_t> drawnRanges;            // parallel to objects
+		std::vector<Extensions::ShellLayer> shells;        // parallel to objects: a shell layer's row and cull word
 		// The property that supplied each pipeline's per-frame constants. The coordinator's alone, empty in a publication.
 		std::vector<RE::BSShaderProperty*> geometryTemplate;  // parallel to pipelines
 		// One row per TechniqueKey, shared by its pipelines. Never freed, there are only a few dozen.
@@ -331,6 +333,7 @@ namespace SceneRenderer
 			std::uint32_t boneOffset = 0, boneRows = 0, extraOffset = kNoExtraRows, shadowTechnique = 0, streamRow = kNoStreamRow;
 			std::array<std::uint32_t, kOcclusionViews> occlusionTechnique{};
 			std::uint32_t sceneFlags = 0;
+			Extensions::ShellLayer shells;
 			std::uint16_t drawnRanges = 0;
 			std::uint8_t shadowReject = 0, resident = 0, hasFadeNode = 0;
 		};

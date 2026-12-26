@@ -76,7 +76,7 @@ namespace SceneRenderer::Eligibility
 		// or a skin's own partitions (Coordinator::ResolveLayerGeometrySlot), as DCLF's layer object. Shadow modes register only the main property's passes (FUN_1414b2a60), so it casts as a tri-shape.
 		const bool multiIndex = MultiIndexGeometryType(g.type);
 		const auto layerVerdict = [&] {
-			if (!g.layerProperty || EmptyLayer(a_leaf))
+			if (!(g.layerProperty || g.shells) || EmptyLayer(a_leaf))
 				return Ineligible::None;  // nothing but its own passes: a tri-shape
 			return Extensions::ObjectClassOn(Api::ObjectClass::Layer) && Layer(a_leaf, nullptr, nullptr) == Ineligible::None ? Ineligible::None : Ineligible::MultiIndex;
 		};
@@ -141,7 +141,7 @@ namespace SceneRenderer::Eligibility
 				a_descriptors->rejectedTechnique = descriptors.rejectedTechnique;
 			}
 		}
-		return reason == Ineligible::None && multiIndex ? layerVerdict() : reason;
+		return reason == Ineligible::None && (multiIndex || g.shells) ? layerVerdict() : reason;
 	}
 
 	Ineligible Layer(const SceneCapture::LeafView& a_leaf, LightingDescriptors* a_descriptors, const AccumulatedPass* a_accumulated)
@@ -159,6 +159,11 @@ namespace SceneRenderer::Eligibility
 				a_descriptors->rejectedTechnique = descriptors.rejectedTechnique;
 		}
 		return reason;
+	}
+
+	bool ShellsRefused(const SceneCapture::LeafView& a_leaf)
+	{
+		return Layer(a_leaf, nullptr, nullptr) != Ineligible::None;
 	}
 
 	bool Owned(const EntryVerdict& a_entry, const SceneCapture::LeafView& a_leaf)

@@ -995,6 +995,7 @@ namespace SceneRenderer::Draws
 			drawable ? DrawableInputFlags(object.flags, tables.pipelines[object.pipelineIndex].rasterFlags) : object.flags,
 			{ MainMaskOf(tables, o) }, o, ordinal, ranges, StreamGeometry(tables, o, in.addresses.streamBuffer) };
 		SetFadeRow(a_input, objectRoots, tables, o);
+		SetShellRow(a_input, tables, o);
 		if (!drawable)
 			return 0;
 		return decal ? kRegionDecal : static_cast<std::uint8_t>(RangeDraws(ranges));
@@ -1823,6 +1824,7 @@ namespace SceneRenderer::Draws
 			decalSlot.inputs = nullptr;  // drawn: the blank is not needed
 			drawInputs.push_back({ blocks.setIndex, recordIndex, object.geometryIndex, object.flags | kInputDrawable, { MainMaskOf(tables, o) },
 				static_cast<std::uint32_t>(o), ordinal, ranges, streamIndex });
+			SetShellRow(drawInputs.back(), tables, o);
 			decalTemplates[decalGroup - 1][ordinal] = sequence;
 			++body.decalsDrawn;
 			if (o < body.objectState.size())
@@ -1834,6 +1836,7 @@ namespace SceneRenderer::Draws
 				DrawableInputFlags(object.flags, tables.pipelines[object.pipelineIndex].rasterFlags), { MainMaskOf(tables, o) },
 				static_cast<std::uint32_t>(o), 0, ranges, streamIndex });
 			SetFadeRow(drawInputs.back(), objectRoots, tables, o);
+			SetShellRow(drawInputs.back(), tables, o);
 			if (!ranges) {
 				sequences.push_back(sequence);
 			} else {

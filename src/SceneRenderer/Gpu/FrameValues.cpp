@@ -167,7 +167,7 @@ namespace SceneRenderer
 		const auto* geometry = a_slot < a_tables.objectGeometry.size() ? a_tables.objectGeometry[a_slot] : nullptr;
 		if (!geometry)
 			return false;
-		const RE::BSShaderProperty* fadeProperty = a_tables.IsLayer(a_slot) ? LayerPropertyOf(*geometry) : geometry->GetGeometryRuntimeData().shaderProperty.get();
+		const RE::BSShaderProperty* fadeProperty = a_tables.IsLayer(a_slot) ? DrawnLayerPropertyOf(*geometry) : geometry->GetGeometryRuntimeData().shaderProperty.get();
 		// The engine holds no row to compare with under a billboard: its worlds there are the last cull's.
 		return !SampleRow(*geometry, a_slot < a_tables.listedRoot.size() ? a_tables.listedRoot[a_slot] : nullptr, fadeProperty, a_out);
 	}
@@ -347,7 +347,7 @@ namespace SceneRenderer
 			sample.turn = SampleRow(geometry, a_item.listedRoot.get(), geometry.GetGeometryRuntimeData().shaderProperty.get(), sample.row);
 			if (a_item.layerSlot != kNoObjectSlot) {
 				sample.layer = sample.row;
-				StoreFadeNode(geometry, LayerPropertyOf(geometry), sample.layer.lodFadeNode);
+				StoreFadeNode(geometry, DrawnLayerPropertyOf(geometry), sample.layer.lodFadeNode);
 			}
 			if (!a_item.boneRows)
 				return;

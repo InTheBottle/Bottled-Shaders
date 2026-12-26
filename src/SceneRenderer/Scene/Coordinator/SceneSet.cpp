@@ -1315,6 +1315,7 @@ namespace SceneRenderer::Scene
 			a_column(a_left.streamRow, a_right.streamRow, kChangeAll);
 			a_column(a_left.sceneFlags, a_right.sceneFlags, kChangeAll);
 			a_column(a_left.drawnRanges, a_right.drawnRanges, kChangeSkin);
+			a_column(a_left.shells, a_right.shells, kChangeSkin);
 			a_column(a_left.shadowReject, a_right.shadowReject, kChangeShadow);
 			// Residency is written ahead of the accumulate phase's snapshot, so any cause.
 			a_column(a_left.residentSlot, a_right.residentSlot, kChangeAll);

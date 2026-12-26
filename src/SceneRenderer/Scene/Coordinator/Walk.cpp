@@ -676,11 +676,13 @@ namespace SceneRenderer::Scene
 		tables.shadowDiffuse[slot] = nullptr;
 		tables.shadowMaterial[slot] = nullptr;
 		tables.sceneFlags[slot] = object.flags;
+		const auto& shells = a_leaf.geometry->shells;
+		tables.shells[slot] = shells;
 		tables.objectGeometry[slot] = a_geometry;
 		ComponentsSlotWritten(slot);
 		tables.objectIdentity[slot] = a_tracked.identity;
 		tables.objectGroup[slot] = a_tracked.groupIdentity;
-		const std::uint16_t ranges = LevelRangesOf(a_leaf, 1);
+		const std::uint16_t ranges = shells ? static_cast<std::uint16_t>(kRangeShells | Extensions::ShellsOf(shells.cull)) : LevelRangesOf(a_leaf, 1);
 		ComponentsRewritten(slot, true, tables.drawnRanges[slot], ranges);
 		tables.layerBase[slot] = a_base;
 		// Replayed by slot only when noted, and the base's write may note no change.
@@ -805,7 +807,7 @@ namespace SceneRenderer::Scene
 	{
 		// The engine draws every pass of a skinned shape by its skin's partitions (BSBatchRenderer::RenderPassImmediately, AE 0x1414f3dc0,
 		// and NiSkinPartition::Unk_25), a layer's too: it covers the whole shape.
-		if (a_geometry.mesh)
+		if (a_geometry.mesh || a_geometry.shells)
 			return ResolveGeometrySlot(a_geometry, a_timer);
 		// Any other shape as the engine's hint-12 draw (FUN_140e465d0): the second index list (altIndexBuffer) as R16, from index 0.
 		if (!a_geometry.rendererData || !a_geometry.altIndexBuffer || !a_geometry.altPrimCount)

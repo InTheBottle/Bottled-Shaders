@@ -49,8 +49,8 @@ namespace SceneRenderer
 			// opaque pass. A blended fade (hint 9) is handled below.
 			const bool translucent = lighting->materialAlpha < 1.0f || blended;
 			// The ShadowDir and DefShadow bits (13, 14), for the settled state, because a member's fade is the GPU's. BuildDraws drops them on a
-			// cascade miss. A layer takes none, since registrations write light masks on the main property alone (FUN_1414b2140).
-			std::uint32_t sun = a_layer ? 0u : StaticShadowBits(a_leaf, true);
+			// cascade miss. A multi-index layer takes none, since registrations write light masks on the main property alone (FUN_1414b2140).
+			std::uint32_t sun = a_layer && !a_leaf.Shells() ? 0u : StaticShadowBits(a_leaf, true);
 			std::uint32_t hint = 0;
 			if (a_layer) {
 				// Every pass of a layer is hint 12 (FUN_1414b2330), whose draw applies no alpha property and does not blend.

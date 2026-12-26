@@ -80,6 +80,7 @@ namespace SceneRenderer::Extensions
 		std::string name;
 		std::uint32_t textureRegister = ~0u;
 		decltype(Api::FrameBinding::select) select = nullptr;
+		bool vertex = false;
 	};
 	/** @brief A registered frame constant row. */
 	struct FrameConstantRowEntry

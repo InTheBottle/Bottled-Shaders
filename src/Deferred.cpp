@@ -40,7 +40,6 @@
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/LightSet.h"
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/NativeCasters.h"
 #include "Features/CapsuleShadows.h"
-#include "Features/FurShells.h"
 #include "Features/NeuralRendering.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
@@ -958,9 +957,6 @@ void Deferred::WorldOpaqueEnd(const std::function<void()>* a_decals)
 		if (globals::features::neuralRendering.loaded)
 			globals::features::neuralRendering.CaptureCategories();
 	}
-
-	if (globals::features::furShells.loaded)
-		globals::features::furShells.RenderDeferredShells();
 
 	// Deferred blended decals
 	if (a_decals)

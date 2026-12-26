@@ -76,15 +76,19 @@ namespace SceneRenderer::Eligibility
 	 */
 	Ineligible Static(const SceneCapture::LeafView& a_leaf, LightingDescriptors* a_descriptors, const AccumulatedPass* a_accumulated = nullptr,
 		bool a_rootAdmitted = false);
+	/** @brief Whether the shells of a leaf that has them have no shader for its material. Its base is drawn without them. */
+	bool ShellsRefused(const SceneCapture::LeafView& a_leaf);
 	/** @brief Whether a multi-index shape's layer draws nothing: it has no triangles, or a material alpha of 0, for which GetRenderPasses registers no pass. */
 	inline bool EmptyLayer(const SceneCapture::LeafView& a_leaf)
 	{
 		if (a_leaf.geometry && !a_leaf.geometry->Layer())
 			return true;
+		if (a_leaf.Shells() && ShellsRefused(a_leaf))
+			return true;
 		const auto* layer = SceneCapture::LeafView::Lighting(a_leaf.layer);
 		return layer && layer->materialAlpha <= 0.0f;
 	}
-	/** @brief Static eligibility of a geometry's main-pass layer, drawn as decal group 3. */
+	/** @brief Static eligibility of a geometry's main-pass layer, drawn as decal group 3, or a blended decal's shells as group 2. */
 	Ineligible Layer(const SceneCapture::LeafView& a_leaf, LightingDescriptors* a_descriptors, const AccumulatedPass* a_accumulated);
 
 	struct EntryVerdict

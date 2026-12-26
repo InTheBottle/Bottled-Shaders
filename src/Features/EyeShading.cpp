@@ -21,8 +21,7 @@ namespace
 	using Techniques = SIE::ShaderCache::LightingShaderTechniques;
 
 	constexpr uint32_t kExcludedFlags = static_cast<uint32_t>(Flags::EyeShading) | static_cast<uint32_t>(Flags::WorldMap) |
-	                                    static_cast<uint32_t>(Flags::TruePbr) | static_cast<uint32_t>(Flags::FurShells) |
-	                                    static_cast<uint32_t>(Flags::FurShellsDepth);
+	                                    static_cast<uint32_t>(Flags::TruePbr) | static_cast<uint32_t>(Flags::FurShells);
 }
 
 // The iris and lid maths follow the human eye texture; beast races and creatures lay theirs out differently.

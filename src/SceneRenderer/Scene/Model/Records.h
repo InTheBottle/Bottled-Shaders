@@ -114,6 +114,9 @@ namespace SceneRenderer
 	 */
 	inline constexpr std::uint32_t kRangeLod = 1u << 14;
 	inline constexpr std::uint32_t kRangeChainCount = kRangeLod - 1;
+	/** @brief The whole mesh once per shell (Extensions/ShellLayers.h), counted as a chain's slots are. */
+	inline constexpr std::uint32_t kRangeShells = kRangeChain | kRangeLod;
+	inline constexpr bool ShellRanges(std::uint32_t a_ranges) { return (a_ranges & kRangeShells) == kRangeShells; }
 	/** @brief The slots a decal takes, which BuildDrawsCS writes every frame. */
 	inline constexpr std::uint32_t RangeSlots(std::uint32_t a_ranges) { return a_ranges & kRangeChain ? std::max(a_ranges & kRangeChainCount, 1u) : 1u; }
 	/** @brief The most draws a view makes of it. A LOD skin that crosses levels in a main view also draws the cross-fade copy. */
@@ -559,7 +562,7 @@ namespace SceneRenderer
 		RenderGraph::BufferRef streamBufferRef;  // slot 1: a face shape's positions, else the slot 0 view again
 		std::uint32_t streamBufferSize;  // written; no draw reads it
 		std::uint32_t streamStride;
-		std::uint32_t blockPad;  // 0: the block addresses after it start at an even push word (BasicRHI: pushed addresses 8-aligned)
+		std::uint32_t blockPad;  // a shell's word (Extensions::PackShell), else 0. The block addresses after it start at an even push word (BasicRHI: pushed addresses 8-aligned)
 		std::uint64_t psTechniqueAddress;  // PS b0: pipeline row + kPipelineRowTechniquePS
 		std::uint64_t vsGeometryAddress;  // VS b2: pipeline row + kPipelineRowGeometryVS
 		std::uint64_t psGeometryAddress;  // PS b2: pipeline row + kPipelineRowGeometryPS

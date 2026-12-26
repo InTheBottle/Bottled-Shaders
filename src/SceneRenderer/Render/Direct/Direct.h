@@ -156,7 +156,7 @@ namespace SceneRenderer::Direct
 		std::uint32_t* flags = nullptr;           // LaneFlags
 		std::uint32_t* fadeRoot = nullptr;        // 0 without one, else root + 1
 		float* fadeDistance = nullptr;
-		// DrawInput::ranges. The cull picks a LOD skin's sequences (kLodSequences). Any other lane draws all of its own.
+		// DrawInput::ranges. The cull picks a LOD skin's sequences (kLodSequences) and a shell layer's outer shells. Any other lane draws all of its own.
 		std::uint32_t* ranges = nullptr;
 		// Snapshot spheres, read by static lanes.
 		float *cx = nullptr, *cy = nullptr, *cz = nullptr, *r = nullptr;

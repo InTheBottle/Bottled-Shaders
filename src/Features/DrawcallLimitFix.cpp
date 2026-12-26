@@ -32,6 +32,7 @@
 #include "SceneRenderer/Extensions/MeshOverrides.h"
 #include "SceneRenderer/Extensions/Registry.h"
 #include "SceneRenderer/Extensions/ShadowViews.h"
+#include "SceneRenderer/Extensions/ShellLayers.h"
 #include "SceneRenderer/Extensions/Views.h"
 #include "SceneRenderer/Gpu/BuildExecutor.h"
 #include "SceneRenderer/Gpu/Pipelines/DeclaredTargets.h"
@@ -50,6 +51,7 @@
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/LightSet.h"
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/NativeCasters.h"
 #include "Features/DrawcallLimitFix/Features/Water/Port/WaterPort.h"
+#include "Features/DrawcallLimitFix/Integrations/FurShells/FurShells.h"
 #include "Features/DrawcallLimitFix/Integrations/IntegrationList.h"
 #include "Features/DrawcallLimitFix/Integrations/InteriorSun/WindowEntries.h"
 #include "Features/DrawcallLimitFix/Integrations/LightLimitFix/LocalShadowViews.h"
@@ -968,8 +970,47 @@ void DrawcallLimitFix::NoteMaterialWritten(const RE::BSShaderMaterial* a_materia
 void DrawcallLimitFix::SetGeometryMesh(const RE::BSGeometry& a_geometry, const GeometryMesh* a_mesh)
 {
 	SceneRenderer::Extensions::SetMeshOverride(a_geometry, a_mesh ? std::make_shared<SceneRenderer::Extensions::MeshOverride>(a_mesh->vertices, a_mesh->indices, a_mesh->vertexDesc, a_mesh->vertexCount, a_mesh->triangleCount) : nullptr);
+	SceneRenderer::LoadedCapture::NoteWrite(&a_geometry);
 	if (SceneRenderer::SceneCapture::InWorld(&a_geometry))
 		SceneRenderer::Scene::PushGeometryUpdate(&a_geometry, SceneRenderer::SceneCapture::GeometryRecord::kRenderer);
+}
+
+DrawcallLimitFix::Fur DrawcallLimitFix::AcquireFur(const FurMaterial& a_material)
+{
+	const auto row = DCLF::Integrations::FurShells::AcquireRow(a_material);
+	return row ? Fur{ row, a_material.shellCount, a_material.length, a_material.fadeStart, a_material.fadeEnd } : Fur{};
+}
+
+void DrawcallLimitFix::ReleaseFur(const Fur& a_fur)
+{
+	DCLF::Integrations::FurShells::ReleaseRow(a_fur.row);
+}
+
+void DrawcallLimitFix::SetFurSource(FurSource a_source)
+{
+	static std::atomic<FurSource> source;
+	source.store(a_source, std::memory_order_release);
+	SceneRenderer::Extensions::SetShellLayerSource([](const RE::BSGeometry& a_geometry) -> SceneRenderer::Extensions::ShellLayer {
+		const auto* property = a_geometry.GetGeometryRuntimeData().shaderProperty.get();
+		const auto taken = property ? SceneRenderer::MaterialPort::TakeMaterial(*property) : SceneRenderer::MaterialPort::TakenMaterial{};
+		if (!taken.referenced)
+			return {};
+		Fur fur;
+		if (taken.material->GetType() == RE::BSShaderMaterial::Type::kLighting)
+			fur = source.load(std::memory_order_acquire)(a_geometry, *static_cast<const RE::BSLightingShaderMaterialBase*>(taken.material));
+		SceneRenderer::MaterialPort::ReleaseTaken(taken.material);
+		if (!fur.row || !fur.shellCount)
+			return {};
+		return { fur.row, SceneRenderer::Extensions::PackShellCull(fur.shellCount, fur.fadeStart, fur.fadeEnd, fur.length) };
+	});
+}
+
+void DrawcallLimitFix::RefreshFur(const RE::BSGeometry& a_geometry)
+{
+	// A geometry that waits for its attach has a capture from its load.
+	SceneRenderer::LoadedCapture::NoteWrite(&a_geometry);
+	if (SceneRenderer::SceneCapture::InWorld(&a_geometry))
+		SceneRenderer::Scene::PushGeometryUpdate(&a_geometry, SceneRenderer::SceneCapture::GeometryRecord::kLayer);
 }
 
 bool DrawcallLimitFix::SnowDeformationMaps(std::array<std::uint32_t, 3>& a_out)
