@@ -2408,6 +2408,7 @@
     "feature.neural_rendering.detail_luminosity_tooltip": "Adjust changes to local contrast and fine detail. Match Broad Luminosity to adjust all lighting changes equally.",
     "feature.neural_rendering.enabled": "Enable Neural Rendering",
     "feature.neural_rendering.enabled_tooltip": "Enhances lighting, color, and detail with DLSS Neural Rendering. Requires a compatible nvngx_dlssnr.dll.",
+    "feature.neural_rendering.failed": "Neural Rendering stopped after an error. Turn it off and on to try again. BottledShaders.log names the cause.",
     "feature.neural_rendering.frame_hold": "Frame Hold",
     "feature.neural_rendering.frame_hold_tooltip": "Freeze the image to compare tuning changes while the game and HUD keep running. Available with Finished Image and After Upscaling. Combine with Split Screen for an on/off comparison. Not saved.",
     "feature.neural_rendering.group_creatures": "Creatures",

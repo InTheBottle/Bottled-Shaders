@@ -842,6 +842,11 @@ void NeuralRendering::DrawSettings()
 	const bool featureAvailable = IsFeatureAvailable();
 	if (backendAvailable && featureAvailable) {
 		ImGui::TextUnformatted(T(TKEY("available"), "DLSS Neural Rendering is available."));
+	} else if (backendAvailable && settings.enabled && backend->HasFailed()) {
+		ImGui::PushStyleColor(ImGuiCol_Text, Menu::GetSingleton()->GetTheme().StatusPalette.Error);
+		ImGui::TextWrapped("%s", T(TKEY("failed"),
+									 "Neural Rendering stopped after an error. Turn it off and on to try again. BottledShaders.log names the cause."));
+		ImGui::PopStyleColor();
 	} else if (backendAvailable) {
 		ImGui::TextDisabled("%s", T(TKEY("backend_ready"),
 									  "Enable Neural Rendering to check compatibility."));
@@ -1651,9 +1656,18 @@ Texture2D* NeuralRendering::EnsureOutputTexture()
 	REX::W32::AsReal(main.UAV)->GetDesc(&uavDesc);
 	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-	outputTexture = new Texture2D(texDesc, "NeuralRendering::Output");
-	outputTexture->CreateSRV(srvDesc);
-	outputTexture->CreateUAV(uavDesc);
+	try {
+		outputTexture = new Texture2D(texDesc, "NeuralRendering::Output");
+		outputTexture->CreateSRV(srvDesc);
+		outputTexture->CreateUAV(uavDesc);
+	} catch (const std::exception& e) {
+		static bool loggedFailure = false;
+		if (!loggedFailure) {
+			loggedFailure = true;
+			logger::warn("[NeuralRendering] Output texture creation failed ({})", e.what());
+		}
+		ReleaseTexture(outputTexture);
+	}
 	return outputTexture;
 }
 
@@ -1906,8 +1920,18 @@ void NeuralRendering::CaptureCategories()
 		srvDesc.Texture2D.MostDetailedMip = 0;
 		srvDesc.Texture2D.MipLevels = 1;
 
-		materialCategoriesSnapshot = new Texture2D(texDesc, "NeuralRendering::MaterialCategoriesSnapshot");
-		materialCategoriesSnapshot->CreateSRV(srvDesc);
+		try {
+			materialCategoriesSnapshot = new Texture2D(texDesc, "NeuralRendering::MaterialCategoriesSnapshot");
+			materialCategoriesSnapshot->CreateSRV(srvDesc);
+		} catch (const std::exception& e) {
+			static bool loggedFailure = false;
+			if (!loggedFailure) {
+				loggedFailure = true;
+				logger::warn("[NeuralRendering] Material categories disabled: snapshot creation failed ({})", e.what());
+			}
+			ReleaseTexture(materialCategoriesSnapshot);
+			return;
+		}
 	}
 
 	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
