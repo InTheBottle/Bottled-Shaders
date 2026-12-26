@@ -1,0 +1,330 @@
+diff --git a/source/plugins/sl.fsr/fsrEntry.cpp b/source/plugins/sl.fsr/fsrEntry.cpp
+index 1dd9dc6..1f4b20f 100644
+--- a/source/plugins/sl.fsr/fsrEntry.cpp
++++ b/source/plugins/sl.fsr/fsrEntry.cpp
+@@ -10,6 +10,7 @@
+ * plugin (kFeatureFSR_G / sl.fsr_g), a structural twin of sl.dlss_g — see source/plugins/sl.fsr_g.
+ */
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <cstring>
+ #include <cstdlib>
+@@ -65,6 +66,12 @@ struct FSRContext
+     uint32_t ctxRenderW = 0, ctxRenderH = 0, ctxDisplayW = 0, ctxDisplayH = 0;
+     bool ctxColorHDR = false;
+     bool dispatchFaulted = false;
++    // AMD's runtime upscaler on D3D12, once the host has loaded it: newer providers than ffxModule's, FSR 4 first.
++    ffxFunctions runtimeApi{};
++    bool runtimeFailed = false;
++    std::atomic<int> runtimeState{ 0 };  // csFsrRuntimeState's
++    // The contexts runtimeApi made. Every other one is ffxApi's.
++    std::vector<ffxContext> runtimeContexts;
+     // Replaced contexts and the frame they were replaced on. Frames still in flight may run them.
+     std::vector<std::pair<ffxContext, uint32_t>> retiredContexts;
+ 
+@@ -90,11 +97,21 @@ namespace
+ // Shared by the upscale and FG-prepare dispatches so both describe the scene at the same scale.
+ constexpr float kSkyrimViewSpaceToMeters = 0.01428222656f;
+ 
++// The functions of the DLL that made a context.
++ffxFunctions& functionsOf(fsr::FSRContext& ctx, ffxContext context)
++{
++    const auto& made = ctx.runtimeContexts;
++    return std::find(made.begin(), made.end(), context) != made.end() ? ctx.runtimeApi : ctx.ffxApi;
++}
++
+ // Destroys a context whose frames the GPU has finished, its image views at once.
+ ffxReturnCode_t destroyContext(fsr::FSRContext& ctx, ffxContext* context)
+ {
+     const ffxvk::DestroyViewsNow now;
+-    return ctx.ffxApi.DestroyContext(context, nullptr);
++    ffxFunctions& functions = functionsOf(ctx, *context);
++    auto& made = ctx.runtimeContexts;
++    made.erase(std::remove(made.begin(), made.end(), *context), made.end());
++    return functions.DestroyContext(context, nullptr);
+ }
+ 
+ // SEH-guarded FFX calls — kept in their OWN functions so __try has no C++ objects requiring unwinding
+@@ -196,6 +213,102 @@ bool loadFFX(fsr::FSRContext& ctx)
+     return true;
+ }
+ 
++// Loads the functions of the runtime upscaler the host loaded, once. The host loads it only when the user chose FSR 4.
++bool runtimeUpscalerReady(fsr::FSRContext& ctx)
++{
++    if (ctx.platform != RenderAPI::eD3D12 || ctx.runtimeFailed)
++        return false;
++    if (ctx.runtimeApi.CreateContext)
++        return true;
++    HMODULE loader = GetModuleHandleW(L"amd_fidelityfx_loader_dx12.dll");
++    if (!loader || !GetModuleHandleW(L"amd_fidelityfx_upscaler_dx12.dll"))
++        return false;
++    ffxFunctions functions{};
++    ffxLoadFunctions(&functions, loader);
++    if (!functions.CreateContext || !functions.DestroyContext || !functions.Query || !functions.Dispatch) {
++        SL_LOG_WARN("sl.fsr: the runtime upscaler's loader misses FFX-API entry points");
++        ctx.runtimeFailed = true;
++        ctx.runtimeState = 2;
++        return false;
++    }
++    ctx.runtimeApi = functions;
++    return true;
++}
++
++// FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION of the SDK the runtime upscaler ships in, which this SDK predates.
++struct UpscaleVersionDesc
++{
++    ffxCreateContextDescHeader header;
++    uint32_t version;
++};
++constexpr uint64_t kUpscaleVersionDescType = 0x0001000bu;
++constexpr uint32_t kFsr4Version = (4u << 22) | (1u << 12) | 1u;  // FFX_UPSCALER_VERSION 4.1.1
++
++// Makes the upscale context with the runtime upscaler's FSR 4 provider. False, once and for the session, when the GPU or its driver has none.
++bool createRuntimeContext(fsr::FSRContext& ctx, const ffxCreateContextDescUpscale& upscale, void* device)
++{
++    const auto isFsr4 = [](const char* name) {
++        // "4.1.1", with or without a prefix.
++        const char* digit = name;
++        while (digit && *digit && (*digit < '0' || *digit > '9'))
++            ++digit;
++        return digit && std::atoi(digit) >= 4;
++    };
++
++    uint64_t count = 0;
++    ffxQueryDescGetVersions query{};
++    query.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
++    query.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
++    query.device = device;
++    query.outputCount = &count;
++    ffxOverrideVersion provider{};
++    provider.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
++    if (ctx.runtimeApi.Query(nullptr, &query.header) == FFX_API_RETURN_OK && count) {
++        std::vector<uint64_t> ids(count, 0);
++        std::vector<const char*> names(count, nullptr);
++        query.versionIds = ids.data();
++        query.versionNames = names.data();
++        if (ctx.runtimeApi.Query(nullptr, &query.header) == FFX_API_RETURN_OK)
++            for (size_t i = 0; i < std::min<size_t>(ids.size(), count) && !provider.versionId; ++i)
++                if (isFsr4(names[i]))
++                    provider.versionId = ids[i];
++    }
++
++    ffxReturnCode_t rc = FFX_API_RETURN_ERROR;
++    for (const bool overridden : { true, false }) {
++        if (overridden && !provider.versionId)
++            continue;
++        ffxCreateContextDescUpscale desc = upscale;
++        UpscaleVersionDesc version{};
++        version.header.type = kUpscaleVersionDescType;
++        version.header.pNext = overridden ? &provider.header : nullptr;
++        version.version = kFsr4Version;
++        ffxCreateContextDescHeader* backend = fsr::backendDescDX12(device);
++        backend->pNext = &version.header;
++        desc.header.pNext = backend;
++        ffxContext context = nullptr;
++        rc = ffxCreateContextSEH(ctx.runtimeApi, &context, &desc.header);
++        if (rc != FFX_API_RETURN_OK || !context)
++            continue;
++        ctx.runtimeContexts.push_back(context);
++        ffxQueryGetProviderVersion made{};
++        made.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
++        const bool named = ctx.runtimeApi.Query(&context, &made.header) == FFX_API_RETURN_OK && made.versionName;
++        if (named && isFsr4(made.versionName)) {
++            SL_LOG_INFO("sl.fsr: the runtime upscaler's provider is %s", made.versionName);
++            ctx.upscaleContext = context;
++            ctx.runtimeState = 1;
++            return true;
++        }
++        SL_LOG_WARN("sl.fsr: the runtime upscaler gave provider %s, not FSR 4", named ? made.versionName : "unknown");
++        destroyContext(ctx, &context);
++    }
++    SL_LOG_WARN("sl.fsr: no FSR 4 context (0x%08X), FSR 3.1 runs instead", (uint32_t)rc);
++    ctx.runtimeFailed = true;
++    ctx.runtimeState = 2;
++    return false;
++}
++
+ // Destroys the retired contexts no frame in flight can still run. All of them when all is set (shutdown).
+ bool destroyRetired(fsr::FSRContext& ctx, uint32_t frame, bool all)
+ {
+@@ -261,7 +374,10 @@ bool ensureUpscaleContext(fsr::FSRContext& ctx, uint32_t renderW, uint32_t rende
+     upscaleDesc.maxUpscaleSize = { displayW, displayH };
+     upscaleDesc.fpMessage = nullptr;
+ 
+-    ffxReturnCode_t rc = ffxCreateContextSEH(ctx.ffxApi, &ctx.upscaleContext, &upscaleDesc.header);
++    const bool runtime = runtimeUpscalerReady(ctx) && createRuntimeContext(ctx, upscaleDesc, device);
++    if (!runtime && ctx.platform == RenderAPI::eD3D12)
++        backend->pNext = nullptr;
++    ffxReturnCode_t rc = runtime ? (ffxReturnCode_t)FFX_API_RETURN_OK : ffxCreateContextSEH(ctx.ffxApi, &ctx.upscaleContext, &upscaleDesc.header);
+     if (rc != FFX_API_RETURN_OK) {
+         SL_LOG_ERROR("sl.fsr: ffxCreateContext(upscale) failed 0x%08X", (uint32_t)rc);
+         ctx.upscaleContext = nullptr;
+@@ -339,6 +455,10 @@ sl::Result fsrEndEvaluation(chi::CommandList cmdList, const common::EventData& e
+     getTaggedResource(kBufferTypeMotionVectors, mvec, evd.frame, evd.id, false, inputs, numInputs);
+     if (!colorIn || !colorOut || !depth || !mvec)
+         return Result::eErrorMissingInputParameter;
++    // Optional masks at the render size: how much a pixel follows the current colour, and where transparency was composed.
++    CommonResource reactive{}, transparency{};
++    getTaggedResource(kBufferTypeBiasCurrentColorHint, reactive, evd.frame, evd.id, true, inputs, numInputs);
++    getTaggedResource(kBufferTypeTransparencyHint, transparency, evd.frame, evd.id, true, inputs, numInputs);
+ 
+     const uint32_t renderW = colorIn.getExtent().width;
+     const uint32_t renderH = colorIn.getExtent().height;
+@@ -402,8 +522,14 @@ sl::Result fsrEndEvaluation(chi::CommandList cmdList, const common::EventData& e
+         dp.motionVectors = mvecRes;
+         const FfxApiResource none = d3d12 ? fsr::resourceDX12(nullptr, FFX_API_RESOURCE_STATE_COMPUTE_READ) :
+             ffxApiGetResourceVK(nullptr, {}, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+-        dp.reactive = none;
+-        dp.transparencyAndComposition = none;
++        const auto wrapMask = [&](CommonResource& mask) -> FfxApiResource {
++            if (!mask)
++                return none;
++            return d3d12 ? wrapD3D12(mask) :
++                wrapAndTransition(ctx, cmd, mask, FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY, false, restore);
++        };
++        dp.reactive = wrapMask(reactive);
++        dp.transparencyAndComposition = wrapMask(transparency);
+         dp.exposure = none;
+         dp.output = d3d12 ? wrapD3D12(colorOut) :
+             wrapAndTransition(ctx, cmd, colorOut, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV, false, restore);
+@@ -437,7 +563,15 @@ sl::Result fsrEndEvaluation(chi::CommandList cmdList, const common::EventData& e
+         dp.reset = (consts->reset == Boolean::eTrue);
+         dp.preExposure = preExposure;
+         dp.flags = 0;
+-        rc = ffxDispatchSEH(ctx.ffxApi, &ctx.upscaleContext, &dp.header);
++        rc = ffxDispatchSEH(functionsOf(ctx, ctx.upscaleContext), &ctx.upscaleContext, &dp.header);
++        if (rc != FFX_API_RETURN_OK && &functionsOf(ctx, ctx.upscaleContext) == &ctx.runtimeApi) {
++            // The next frame makes an FSR 3.1 context.
++            SL_LOG_WARN("sl.fsr: the runtime upscaler failed (0x%08X), FSR 3.1 runs from the next frame", (uint32_t)rc);
++            ctx.runtimeFailed = true;
++            ctx.runtimeState = 2;
++            ctx.retiredContexts.emplace_back(ctx.upscaleContext, (uint32_t)evd.frame);
++            ctx.upscaleContext = nullptr;
++        }
+ 
+         static ffxReturnCode_t s_logged = ~0u;
+         if (rc != s_logged) {
+@@ -580,6 +714,12 @@ void slOnPluginShutdown()
+     plugin::onShutdown(api::getContext());
+ }
+ 
++//! What the runtime upscaler does, for the host's menu. 0: unused, 1: FSR 4 runs, 2: it failed and FSR 3.1 runs.
++extern "C" __declspec(dllexport) int csFsrRuntimeState()
++{
++    return fsr::getContext()->runtimeState;
++}
++
+ void updateEmbeddedJSON(json& config)
+ {
+     common::SystemCaps* caps = {};
+diff --git a/source/plugins/sl.xess/xessEntry.cpp b/source/plugins/sl.xess/xessEntry.cpp
+index d6cd20f..1ec3b38 100644
+--- a/source/plugins/sl.xess/xessEntry.cpp
++++ b/source/plugins/sl.xess/xessEntry.cpp
+@@ -76,6 +76,7 @@ struct XeSSContext
+     xess_context_handle_t xessContext = nullptr;
+     uint32_t ctxOutputWidth = 0, ctxOutputHeight = 0;
+     XeSSMode ctxMode = XeSSMode::eOff;
++    bool ctxMasked = false;
+     bool dispatchFaulted = false;
+     // Replaced contexts and the frame they were replaced on. Frames still in flight may run them.
+     std::vector<std::pair<xess_context_handle_t, uint32_t>> retired;
+@@ -197,11 +198,11 @@ bool destroyRetired(xess::XeSSContext& ctx, uint32_t frame, bool all)
+ }
+ 
+ //! (Re)create the XeSS context for the requested output size + quality. Returns false on failure.
+-bool ensureContext(xess::XeSSContext& ctx, uint32_t outputWidth, uint32_t outputHeight, XeSSMode mode, uint32_t frame)
++bool ensureContext(xess::XeSSContext& ctx, uint32_t outputWidth, uint32_t outputHeight, XeSSMode mode, bool masked, uint32_t frame)
+ {
+     if (!destroyRetired(ctx, frame, false))
+         return false;
+-    if (ctx.xessContext && ctx.ctxOutputWidth == outputWidth && ctx.ctxOutputHeight == outputHeight && ctx.ctxMode == mode)
++    if (ctx.xessContext && ctx.ctxOutputWidth == outputWidth && ctx.ctxOutputHeight == outputHeight && ctx.ctxMode == mode && ctx.ctxMasked == masked)
+         return true;
+ 
+     // Earlier frames may still run the old context on the GPU, so it is destroyed kRetireFrames later.
+@@ -242,7 +243,7 @@ bool ensureContext(xess::XeSSContext& ctx, uint32_t outputWidth, uint32_t output
+     //     reversed-Z. DLSS uses depthInverted=false and FSR sets no FFX_UPSCALE_ENABLE_DEPTH_INVERTED. With
+     //     the flag wrongly set, XeSS reads the depth convention backwards and fails disocclusion rejection,
+     //     so revealed geometry on large depth discontinuities keeps stale history → fuzzy/smeared.
+-    const uint32_t initFlags = XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
++    const uint32_t initFlags = XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE | (masked ? XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK : 0);
+     if (d3d12)
+     {
+         ctx.api.d3d12BuildPipelines(ctx.xessContext, nullptr, true, initFlags);
+@@ -271,6 +272,7 @@ bool ensureContext(xess::XeSSContext& ctx, uint32_t outputWidth, uint32_t output
+     ctx.ctxOutputWidth = outputWidth;
+     ctx.ctxOutputHeight = outputHeight;
+     ctx.ctxMode = mode;
++    ctx.ctxMasked = masked;
+     SL_LOG_INFO("sl.xess: context created (%ux%u, quality %u)", outputWidth, outputHeight, (uint32_t)mode);
+     return true;
+ }
+@@ -360,6 +362,10 @@ sl::Result xessEndEvaluation(chi::CommandList cmdList, const common::EventData&
+     getTaggedResource(kBufferTypeMotionVectors, mvec, evd.frame, evd.id, false, inputs, numInputs);
+     if (!colorIn || !colorOut || !depth || !mvec)
+         return Result::eErrorMissingInputParameter;
++    // Optional: how much a pixel follows the current colour, at the render size.
++    CommonResource reactive{};
++    getTaggedResource(kBufferTypeBiasCurrentColorHint, reactive, evd.frame, evd.id, true, inputs, numInputs);
++    const bool masked = static_cast<bool>(reactive);
+ 
+     const auto& inExt = colorIn.getExtent();
+     const auto& outExt = colorOut.getExtent();
+@@ -382,7 +388,7 @@ sl::Result xessEndEvaluation(chi::CommandList cmdList, const common::EventData&
+     if (mode == XeSSMode::eOff)
+         return Result::eOk;
+ 
+-    if (!ensureContext(ctx, outputW, outputH, mode, (uint32_t)evd.frame))
++    if (!ensureContext(ctx, outputW, outputH, mode, masked, (uint32_t)evd.frame))
+     {
+         ctx.dispatchFaulted = true;
+         return Result::eErrorExceptionHandler;
+@@ -410,6 +416,7 @@ sl::Result xessEndEvaluation(chi::CommandList cmdList, const common::EventData&
+         d3dParams.pVelocityTexture = native(mvec);
+         d3dParams.pDepthTexture = native(depth);
+         d3dParams.pOutputTexture = native(colorOut);
++        d3dParams.pResponsivePixelMaskTexture = masked ? native(reactive) : nullptr;
+         d3dParams.jitterOffsetX = consts->jitterOffset.x;
+         d3dParams.jitterOffsetY = consts->jitterOffset.y;
+         d3dParams.exposureScale = 1.0f;
+@@ -431,6 +438,8 @@ sl::Result xessEndEvaluation(chi::CommandList cmdList, const common::EventData&
+     params.depthTexture = makeViewInfo(ctx.compute, depth, renderW, renderH, true);
+     params.velocityTexture = makeViewInfo(ctx.compute, mvec, renderW, renderH, false);
+     params.outputTexture = makeViewInfo(ctx.compute, colorOut, outputW, outputH, false);
++    if (masked)
++        params.responsivePixelMaskTexture = makeViewInfo(ctx.compute, reactive, renderW, renderH, false);
+     // consts->jitterOffset is ALREADY negated by the host (CS EvaluateXeSS) — pass it straight through.
+     // Negating again here was a double-negation (+jitter) that ghosts under motion.
+     params.jitterOffsetX = consts->jitterOffset.x;
+@@ -447,20 +456,24 @@ sl::Result xessEndEvaluation(chi::CommandList cmdList, const common::EventData&
+     chi::Resource depthResource = depth;
+     chi::Resource mvecResource = mvec;
+     chi::Resource colorOutResource = colorOut;
++    chi::Resource reactiveResource = reactive;
+     const VkImageAspectFlags depthTransitionAspect = getDepthTransitionAspectMask(params.depthTexture.format);
+-    const ImageTransition transitions[] = {
++    ImageTransition transitions[5] = {
+         { params.colorTexture.image, static_cast<VkImageLayout>(colorInResource->state), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT },
+         { params.depthTexture.image, static_cast<VkImageLayout>(depthResource->state), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthTransitionAspect },
+         { params.velocityTexture.image, static_cast<VkImageLayout>(mvecResource->state), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT },
+         { params.outputTexture.image, static_cast<VkImageLayout>(colorOutResource->state), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT },
+     };
++    int transitionCount = 4;
++    if (masked)
++        transitions[transitionCount++] = { params.responsivePixelMaskTexture.image, static_cast<VkImageLayout>(reactiveResource->state), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT };
+     const VkCommandBuffer cmd = static_cast<VkCommandBuffer>(cmdList);
+-    for (const auto& transition : transitions)
+-        recordTransition(ctx, cmd, transition.image, transition.originalLayout, transition.xessLayout, transition.aspect);
++    for (int i = 0; i < transitionCount; ++i)
++        recordTransition(ctx, cmd, transitions[i].image, transitions[i].originalLayout, transitions[i].xessLayout, transitions[i].aspect);
+ 
+     xess_result_t r = ctx.api.vkExecute(ctx.xessContext, cmd, &params);
+ 
+-    for (int i = 3; i >= 0; --i)
++    for (int i = transitionCount - 1; i >= 0; --i)
+         recordTransition(ctx, cmd, transitions[i].image, transitions[i].xessLayout,
+             transitions[i].originalLayout, transitions[i].aspect);
+ 

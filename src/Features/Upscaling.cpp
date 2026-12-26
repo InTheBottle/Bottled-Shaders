@@ -10,6 +10,7 @@
 #include "EngineFixes/AutoDynamicResolutionFix.h"
 #include "EnginePorts/Tripwire/Tripwire.h"
 #include "HDRDisplay.h"
+#include "RenderGraph/Backend.h"
 #include "RenderGraph/DxvkOrgInterop.h"
 #include "RenderGraph/Frame/Declare.h"
 #include "RenderGraph/Frame/FrameDriver.h"
@@ -22,6 +23,7 @@
 #include "Testing/Testing.h"
 #include "Upscaling/FrameGenController.h"
 #include "Upscaling/FramePresenter.h"
+#include "Upscaling/Fsr4Runtime.h"
 #include "Upscaling/LegacyRenderScale.h"
 #include "Upscaling/ORGUpscaling.h"
 #include "Upscaling/PresentationRevision.h"
@@ -73,7 +75,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	vsync,
 	frameRateLimitDivisor,
 	reflexUseFPSLimit,
-	reflexFPSLimit);
+	reflexFPSLimit,
+	fsr4RuntimeEnable);
 
 HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 	IDXGIAdapter* pAdapter,
@@ -278,8 +281,29 @@ void Upscaling::DrawSettings()
 			if (DrawStepper(T(TKEY("upscale_preset"), "Upscale Preset"), &pIdx, presets))
 				settings.qualityMode = (uint)std::clamp(pIdx, 0, 4);
 
-			if (cur == UpscaleMethod::kFSR)
+			if (cur == UpscaleMethod::kFSR) {
 				ImGui::SliderFloat(T(TKEY("sharpness"), "Sharpness"), &settings.sharpnessFSR, 0.0f, 1.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+
+				if (Fsr4Runtime::SupportsAdapter(streamline->GpuVendor(), streamline->GpuName())) {
+					const bool d3d12 = RenderGraph::Backend::IsD3D12();
+					{
+						auto disabled = Util::DisableGuard(!d3d12);
+						ImGui::Checkbox(T(TKEY("fsr4_runtime_enable"), "Use Runtime FSR4"), &settings.fsr4RuntimeEnable);
+					}
+					if (!d3d12) {
+						ImGui::TextWrapped("%s", T(TKEY("fsr4_needs_d3d12"), "FSR4 needs the Direct3D 12 backend: AMD ships it for Direct3D 12 only."));
+					} else {
+						if (settings.fsr4RuntimeEnable != Fsr4Runtime::BootValue())
+							Util::Text::Warning("%s", T(TKEY("fsr4_restart_required"), "Restart the game to apply this change."));
+						if (settings.fsr4RuntimeEnable) {
+							const auto state = Fsr4Runtime::GetState();
+							ImGui::TextDisabled("%s: %s", T(TKEY("fsr4_active_path"), "Active path"), state == Fsr4Runtime::State::kRunning ? "FSR 4" : "FSR 3.1");
+							if (state == Fsr4Runtime::State::kFailed)
+								Util::Text::Warning("%s", T(TKEY("fsr4_failed_fallback"), "Runtime FSR4 failed this session -- using FSR3 fallback."));
+						}
+					}
+				}
+			}
 
 			if (cur == UpscaleMethod::kDLSS) {
 				Util::Checkbox(T(TKEY("enable_sharpening"), "Enable Sharpening"), settings.sharpnessEnabledDLSS);
@@ -865,6 +889,7 @@ void Upscaling::SetupResources()
 	Streamline::GetSingleton()->SetNativeDevice(onVulkan ? static_cast<void*>(vulkan.instance) : nullptr,
 		onVulkan ? reinterpret_cast<void*>(vulkan.getInstanceProcAddr) : nullptr, onVulkan ? static_cast<void*>(vulkan.physicalDevice) : nullptr,
 		RenderGraph::Engine::Native::AdapterLuid());
+	Fsr4Runtime::Boot(settings.fsr4RuntimeEnable, Streamline::GetSingleton()->GpuVendor(), Streamline::GetSingleton()->GpuName());
 	// Frame generation's plugins load and unload between a replacement's destroy and create.
 	FrameGen::ActivePresenter().SetTornDown(&Streamline::CompleteSwapchainTeardown);
 	ApplyHardwareDefaults();

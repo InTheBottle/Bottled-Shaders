@@ -56,6 +56,8 @@ public:
 	[[nodiscard]] bool IsOtherVendorGPU() const { return gpuVendor != 0 && gpuVendor != kVendorNvidia; }
 	/** @brief The name of the GPU the game runs on, after InitializeForNative. Empty when it could not be read. */
 	[[nodiscard]] const std::string& GpuName() const { return gpuName; }
+	/** @brief The adapter's PCI vendor, 0 where it is unknown. */
+	[[nodiscard]] uint32_t GpuVendor() const { return gpuVendor; }
 	[[nodiscard]] bool IsDLSSSupported() const { return featureDLSS; }
 	[[nodiscard]] bool IsReflexSupported() const { return featureReflex; }
 	[[nodiscard]] bool IsDLSSGSupported() const { return featureDLSSG; }

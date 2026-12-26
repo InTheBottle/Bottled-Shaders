@@ -81,7 +81,7 @@ public:
 
 	/**
 	* @brief Records the SDK's commands on the native list, a VkCommandBuffer or ID3D12GraphicsCommandList.
-	* Images in order: colour in (kMAIN), colour out, depth, motion vectors, and for DLSS the reactive and transparency masks. False when the SDK refused, which is logged once a label.
+	* Images in order: colour in (kMAIN), colour out, depth, motion vectors, the reactive and transparency masks. False when the SDK refused, which is logged once a label.
 	*/
 	using EvaluateRecord = std::function<bool(void* a_nativeList, std::span<const RenderGraph::Engine::Native::ExternalImageInfo> a_images)>;
 

@@ -253,7 +253,6 @@ namespace StreamlineDetail
 				sl::ResourceTag{ &resources[4], sl::kBufferTypeBiasCurrentColorHint, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent },
 				sl::ResourceTag{ &resources[5], sl::kBufferTypeTransparencyHint, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent }
 			};
-			// Only DLSS has the masks.
 			const auto tagCount = static_cast<uint32_t>(std::min(a_infos.size(), tags.size()));
 			auto* commandBuffer = static_cast<sl::CommandBuffer*>(a_list);
 			if (const sl::Result tagRes = g_sl.slSetTagForFrame(*token, viewport, tags.data(), tagCount, commandBuffer); tagRes != sl::Result::eOk) {

@@ -28,7 +28,6 @@ These parts of a running feature have no port yet.
 | Feature | Missing |
 |---|---|
 | Effects 11 | Encrypted KIEFX presets such as Silent Horizons: their extender hands out compiled D3D11 effects, and the graph needs the source |
-| Upscaling | Reactive masks for FSR and XeSS, and the runtime FSR 4 choice: the Streamline fork's `sl.fsr` and `sl.xess` plugins take neither |
 | Snow Deformation | Dynamic Bloodpool Framework's pools are skinned meshes, which take no stand-in mesh, so a coarse one can sink into or float over a trail |
 | Neural Rendering | With the Vulkan renderer: an answer in the same frame, Alternate Frames and Separate Upscaling. NVIDIA's model has no Vulkan entry point, so it runs on its own D3D12 device and its answer is applied one frame later. The D3D12 renderer has all three |
 | Soft Body | Curved triangles, which need a tessellation stage the renderer's RHI doesn't have; vertex buffers a plugin keeps on the GPU (it gets "not ready" and has to send them from the CPU) |

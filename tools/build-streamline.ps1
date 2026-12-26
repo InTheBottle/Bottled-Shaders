@@ -66,6 +66,19 @@ if ((-not (Test-Path $ffxInc)) -or (-not (Test-Path $xessInc))) {
     }
 }
 
+# Our changes to the plugins, applied for the build alone so the submodule stays at its commit.
+$Patch = Join-Path $ScriptDir 'patches\streamline-masks-fsr4.patch'
+function Invoke-PluginPatch([string[]]$Mode) {
+    $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & git -C $SlSrc apply @Mode $Patch 2>&1 | Out-Null
+    $applied = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = $previous
+    return $applied
+}
+# Left by a build that was cut short.
+if (Invoke-PluginPatch @('-R', '--check')) { [void](Invoke-PluginPatch @('-R')) }
+$patchHash = (Get-FileHash $Patch -Algorithm SHA256).Hash.Substring(0, 16)
+
 # Dirty tracked sources bypass the commit-based incremental skip.
 $sha = ''
 try { $sha = (& git -C $SlSrc rev-parse HEAD 2>$null) } catch {}
@@ -93,7 +106,7 @@ $Stamp = Join-Path $Artifacts ".cs-sl-sha-$Config"
 $dlls     = $plugins | ForEach-Object { Get-PluginDll $_ }
 $haveDlls = ($dlls | ForEach-Object { Test-Path $_ }) -notcontains $false
 
-if (-not $dirty -and $haveDlls -and (Test-Path $Stamp) -and ((Get-Content $Stamp -Raw).Trim() -eq $sha)) {
+if (-not $dirty -and $haveDlls -and (Test-Path $Stamp) -and ((Get-Content $Stamp -Raw).Trim() -eq "$sha+$patchHash")) {
     Write-Host "[build-streamline] fork plugins up to date ($short) - skipping"
     exit 0
 }
@@ -142,11 +155,21 @@ if (Test-Path $Stamp) { Remove-Item $Stamp -Force }
 Write-Host "[build-streamline] building fork plugins [$($plugins -join ', ')] ($short, ${Config}_x64)..."
 
 # Build projects directly because the generated solution rejects plugin target names.
-foreach ($p in $plugins) {
-    $vcxproj = Join-Path $ProjDir "$p.vcxproj"
-    if (-not (Test-Path $vcxproj)) { Write-Error "[build-streamline] missing project $vcxproj"; exit 1 }
-    & $msbuild $vcxproj /m /p:Configuration=$Config /p:Platform=x64 /v:minimal /nologo
-    if ($LASTEXITCODE -ne 0) { Write-Error "[build-streamline] msbuild failed for $p"; exit 1 }
+$patched = Invoke-PluginPatch @()
+if (-not $patched) {
+    Write-Warning "[build-streamline] $Patch does not apply to $short`: FSR and XeSS run without masks, and FSR 4 is not available"
+}
+try {
+    foreach ($p in $plugins) {
+        $vcxproj = Join-Path $ProjDir "$p.vcxproj"
+        if (-not (Test-Path $vcxproj)) { Write-Error "[build-streamline] missing project $vcxproj"; exit 1 }
+        & $msbuild $vcxproj /m /p:Configuration=$Config /p:Platform=x64 /v:minimal /nologo
+        if ($LASTEXITCODE -ne 0) { Write-Error "[build-streamline] msbuild failed for $p"; exit 1 }
+    }
+} finally {
+    if ($patched -and -not (Invoke-PluginPatch @('-R'))) {
+        Write-Warning "[build-streamline] $Patch could not be taken back out of extern/Streamline"
+    }
 }
 
 $missing = $plugins | Where-Object { -not (Test-Path (Get-PluginDll $_)) }
@@ -156,7 +179,7 @@ if ($missing) {
 }
 
 # A dirty build matches no commit: its stamp keeps the next clean build from being skipped.
-$stampValue = if ($dirty) { "$sha-dirty" } else { $sha }
+$stampValue = if ($dirty) { "$sha-dirty" } else { "$sha+$patchHash" }
 Set-Content -Path $Stamp -Value $stampValue -Encoding ascii
 Write-Host "[build-streamline] done ($short)"
 exit 0

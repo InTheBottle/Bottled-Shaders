@@ -86,6 +86,8 @@ public:
 		// A cap at any frame rate, in place of the divisor.
 		bool reflexUseFPSLimit = false;
 		float reflexFPSLimit = 60.0f;
+		// FSR 4 on native Direct3D 12 with a Radeon card that runs it. Read at startup.
+		bool fsr4RuntimeEnable = false;
 	};
 
 	Settings settings;

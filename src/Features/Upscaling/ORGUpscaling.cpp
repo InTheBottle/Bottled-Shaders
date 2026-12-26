@@ -114,6 +114,13 @@ namespace
 		ShaderBindings::Latch evaluate;
 	};
 
+	// The encode's under MASKS_ONLY.
+	struct EncodeMasksBlock
+	{
+		ShaderBindings::Handle taaMask, normals, reactive, transparency;
+		ShaderBindings::Latch evaluate;
+	};
+
 	struct SharpenBlock
 	{
 		ShaderBindings::Handle source, dest;
@@ -139,7 +146,7 @@ namespace
 		return rhi::helpers::ToRHI(Targets::ViewFormat(a_target));
 	}
 
-	/** @brief The textures the evaluate reads. The masks are set for DLSS alone. */
+	/** @brief The textures the evaluate reads. */
 	struct EvaluateInputs
 	{
 		FrameAnchors::Texture main, depth, motion, reactive, transparency;
@@ -148,7 +155,7 @@ namespace
 	/** @brief What the evaluate's client is made for. */
 	struct EvaluateKey
 	{
-		bool dlss = false;     // the encode's masks and motion vectors go in
+		bool dlss = false;     // DLSS takes the encode's motion vectors too, the others only its masks
 		bool sharpen = false;  // the evaluate writes the sharpening's source, not the display pair's colour
 		bool operator==(const EvaluateKey&) const = default;
 	};
@@ -213,7 +220,7 @@ struct ORGUpscaling::Impl
 	// The display pair's fill when the world is smaller than the display and nothing upscaled the frame.
 	RenderGraph::Programs::Fixed<RasterProgram> sampledCopyProgram;
 	RenderGraph::Programs::Fixed<RasterProgram> depthOnlyProgram;
-	RenderGraph::Programs::Fixed<ComputeProgram> encodeProgram, sharpenProgram;
+	RenderGraph::Programs::Fixed<ComputeProgram> encodeProgram, encodeMasksProgram, sharpenProgram;
 	org::OwnedDescriptorBinding linearSampler;
 	std::shared_ptr<org::LatchBlock> latch, evaluateLatch;
 	std::shared_ptr<RenderGraph::RunGate> hudlessGate, displayGate, evaluateGate;
@@ -222,7 +229,7 @@ struct ORGUpscaling::Impl
 	FrameAnchors::Texture output;
 	// Declared on variables. Their extents change only at adoption.
 	std::array<RenderGraph::Frame::DeclaredTexture2D, kHudlessFormats.size()> hudless;
-	// DLSS's: the encode's outputs at the render size, and the evaluate's output while it is sharpened.
+	// The encode's outputs at the render size, of which the motion vectors are DLSS's alone, and the evaluate's output while DLSS's is sharpened.
 	RenderGraph::Frame::DeclaredTexture2D reactiveMask, transparencyMask, dilatedMotion, sharpenSource;
 	RenderGraph::Frame::DeclaredClient hudlessClient;
 	// The evaluate's own client, under an SDK upscaler only.
@@ -339,7 +346,7 @@ namespace
 
 	struct EvaluateBindings
 	{
-		// Colour in, colour out, depth, motion vectors, then DLSS's reactive and transparency masks.
+		// Colour in, colour out, depth, motion vectors, then the reactive and transparency masks.
 		std::array<org::ResourceBindingToken, 6> images;
 		std::uint32_t count = 0;
 	};
@@ -601,7 +608,7 @@ namespace
 
 	/**
 	* @brief The evaluate's registration: first at the Upscale anchor, recorded at execution and not gated. Its commit hands the run
-	* the frame's evaluate. For DLSS the encode goes before it and the sharpening, while it is on, after it.
+	* the frame's evaluate. The encode goes before it, and DLSS's sharpening, while it is on, after it.
 	*/
 	bool MakeEvaluateClient(const std::shared_ptr<Impl>& a_impl, const EvaluateKey& a_key, FrameAnchors::ClientDesc& a_evaluate)
 	{
@@ -611,22 +618,29 @@ namespace
 		auto shared = impl.evaluateShared;
 		auto inputs = impl.inputs;
 		auto output = impl.output;
-		if (a_key.dlss) {
+		{
 			Builder encode(FrameAnchors::Anchor::Upscale, kEvaluateClientId, kOrderBase - 10, impl.evaluateLatch, impl.evaluateGate);
 			constexpr std::array kNormals{ RE::RENDER_TARGETS::kNORMAL_TAAMASK_SSRMASK, RE::RENDER_TARGETS::kNORMAL_TAAMASK_SSRMASK_SWAP };
-			for (std::uint32_t i = 0; i < kNormals.size(); ++i)
-				encode.Add(Dispatch{ .name = fmt::format("encode.n{}", i),
-					.program = impl.encodeProgram.Get(),
-					.bindings = { Bind::Shared(), Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGETS::kTEMPORAL_AA_MASK))),
-						Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Colour(kNormals[i]))), Bind::Srv(inputs.motion), Bind::Srv(inputs.depth),
-						Bind::Uav(*impl.reactiveMask), Bind::Uav(*impl.transparencyMask), Bind::Uav(*impl.dilatedMotion), Bind::Latch(0) },
-					.gate = kEncodeEntry + i,
-					.mayNotWrite = true });
+			const auto taaMask = FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGETS::kTEMPORAL_AA_MASK));
+			for (std::uint32_t i = 0; i < kNormals.size(); ++i) {
+				const auto normals = FrameAnchors::EngineTexture(FrameAnchors::Colour(kNormals[i]));
+				Dispatch dispatch{ .name = fmt::format("encode.n{}", i), .gate = kEncodeEntry + i, .mayNotWrite = true };
+				if (a_key.dlss) {
+					dispatch.program = impl.encodeProgram.Get();
+					dispatch.bindings = { Bind::Shared(), Bind::Srv(taaMask), Bind::Srv(normals), Bind::Srv(inputs.motion), Bind::Srv(inputs.depth),
+						Bind::Uav(*impl.reactiveMask), Bind::Uav(*impl.transparencyMask), Bind::Uav(*impl.dilatedMotion), Bind::Latch(0) };
+				} else {
+					dispatch.program = impl.encodeMasksProgram.Get();
+					dispatch.bindings = { Bind::Srv(taaMask), Bind::Srv(normals), Bind::Uav(*impl.reactiveMask), Bind::Uav(*impl.transparencyMask), Bind::Latch(0) };
+				}
+				encode.Add(std::move(dispatch));
+			}
 			a_evaluate.passes = encode.TakeOrFatal("Upscaling");
-			inputs.motion = SlotOf(impl.dilatedMotion);
+			if (a_key.dlss)
+				inputs.motion = SlotOf(impl.dilatedMotion);
 			inputs.reactive = SlotOf(impl.reactiveMask);
 			inputs.transparency = SlotOf(impl.transparencyMask);
-			a_evaluate.sharedConstants = true;
+			a_evaluate.sharedConstants = a_key.dlss;
 			a_evaluate.gates = { impl.evaluateGate };
 			a_evaluate.registerResources = [weak](org::RenderGraph& a_graph) {
 				if (const auto current = weak.lock())
@@ -662,8 +676,6 @@ namespace
 				return;
 			const auto run = RenderGraph::RunGate::Current();
 			impl->evaluateShared->runs.Store(run, impl->evaluate);
-			if (!a_key.dlss)
-				return;
 			const auto groups = [](float a_texels) { return (static_cast<std::uint32_t>(a_texels) + 7u) / 8u; };
 			const auto render = Util::RenderSize();
 			// FSR3's slider to RCAS conversion (ffx_fsr3upscaler.cpp, FsrRcasCon): exp2(-stops), stops = 2 - 2 * slider.
@@ -827,8 +839,9 @@ namespace
 		};
 		const GraphResources::Options persistent{ .lifetime = GraphResources::Lifetime::Persistent };
 		const auto whileDlss = ExistsWhen(DependsOn(Vars::UpscaleMethod()), dlss);
-		a_impl->reactiveMask = DeclareTexture2D("Upscaling::ReactiveMask", RenderSized(storage(DXGI_FORMAT_R8_UNORM)), persistent, whileDlss);
-		a_impl->transparencyMask = DeclareTexture2D("Upscaling::TransparencyCompositionMask", RenderSized(storage(DXGI_FORMAT_R8_UNORM)), persistent, whileDlss);
+		const auto whileSdk = ExistsWhen(DependsOn(Vars::UpscaleMethod()), [](const Inputs& a_in) { return SdkMethod(a_in.Get(Vars::UpscaleMethod())); });
+		a_impl->reactiveMask = DeclareTexture2D("Upscaling::ReactiveMask", RenderSized(storage(DXGI_FORMAT_R8_UNORM)), persistent, whileSdk);
+		a_impl->transparencyMask = DeclareTexture2D("Upscaling::TransparencyCompositionMask", RenderSized(storage(DXGI_FORMAT_R8_UNORM)), persistent, whileSdk);
 		a_impl->dilatedMotion = DeclareTexture2D("Upscaling::DilatedMotionVectors",
 			RenderSized(storage(Targets::ViewFormat(Targets::Colour(RE::RENDER_TARGETS::kMOTION_VECTOR)))), persistent, whileDlss);
 		a_impl->sharpenSource = DeclareTexture2D("Upscaling::SharpenSource", DisplaySized(storage(Targets::ViewFormat(Targets::Colour(RE::RENDER_TARGETS::kMAIN)))),
@@ -1005,6 +1018,8 @@ void ORGUpscaling::Setup()
 			DepthOnlyDesc(FormatOf(Targets::Depth(RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN, Targets::View::Dsv))));
 		next->encodeProgram = RenderGraph::Programs::Queue("Upscaling encode",
 			ComputeProgram::Desc{ .source = kEncodeShader, .constantWords = ShaderBindings::Words<EncodeBlock>() });
+		next->encodeMasksProgram = RenderGraph::Programs::Queue("Upscaling masks",
+			ComputeProgram::Desc{ .source = kEncodeShader, .constantWords = ShaderBindings::Words<EncodeMasksBlock>(), .defines = { { L"MASKS_ONLY", L"" } } });
 		next->sharpenProgram = RenderGraph::Programs::Queue("Upscaling sharpening",
 			ComputeProgram::Desc{ .source = kSharpenShader, .constantWords = ShaderBindings::Words<SharpenBlock>() });
 		for (const auto format : kHudlessFormats)

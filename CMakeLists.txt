@@ -956,6 +956,15 @@ if(EXISTS "${_FFX_DX12_PINNED}")
     endif()
 endif()
 
+# FSR 4 on native D3D12 (sl.fsr with tools/patches/streamline-masks-fsr4.patch): AMD's signed runtime upscaler and its loader, which
+# are downloaded once into the build directory.
+include(cmake/FidelityFX-Runtime.cmake)
+install(
+    FILES ${CS_FSR4_RUNTIME_DLLS}
+    DESTINATION SKSE/Plugins/CommunityShaders/bin
+    COMPONENT Streamline
+)
+
 # Reject legacy backend binaries in package inputs: any D3D12 runtime but the pinned FidelityFX one above.
 file(GLOB_RECURSE _LEGACY_UPSCALING_RUNTIMES
     "${CMAKE_SOURCE_DIR}/package/*dx12*.dll"
@@ -1045,6 +1054,7 @@ set(
     _AIO_RUNTIME_INPUTS
     ${_DXVK_RUNTIME_DLLS}
     ${_SL_FORK_DLLS}
+    ${CS_FSR4_RUNTIME_DLLS}
     "${_DXVK_LICENSE}"
     "${_FFX_LICENSE}"
     "${_XESS_LICENSE}"
@@ -1245,7 +1255,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     endforeach()
 
     # Stage locally built Streamline fork plugins.
-    foreach(_sl IN LISTS _SL_FORK_DLLS)
+    foreach(_sl IN LISTS _SL_FORK_DLLS CS_FSR4_RUNTIME_DLLS)
         list(APPEND _prepare_aio_cmds COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_sl}" "${_aio_runtime_dir}/")
     endforeach()
 
