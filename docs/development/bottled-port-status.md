@@ -34,7 +34,7 @@ These parts of a running feature have no port yet.
 
 | Feature | Missing |
 |---|---|
-| Effects 11 | Passes that run before the upscaler; `enbeffectprepass.fx`, `enbsunsprite.fx` and `enbunderwater.fx`; encrypted KIEFX presets such as Silent Horizons; ambient occlusion and indirect light amounts driven by the preset |
+| Effects 11 | Encrypted KIEFX presets such as Silent Horizons: their extender hands out compiled D3D11 effects, and the graph needs the source |
 | Upscaling | Reactive masks for FSR and XeSS, and the runtime FSR 4 choice: the Streamline fork's `sl.fsr` and `sl.xess` plugins take neither |
 | Snow Deformation | Dynamic Bloodpool Framework's pools are skinned meshes, which take no stand-in mesh, so a coarse one can sink into or float over a trail |
 | Soft Body | Curved triangles, which need a tessellation stage the renderer's RHI doesn't have; vertex buffers a plugin keeps on the GPU (it gets "not ready" and has to send them from the CPU); refraction draws and the ray scene use the undeformed shape |

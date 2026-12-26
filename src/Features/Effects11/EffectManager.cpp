@@ -28,7 +28,7 @@ EffectManager& EffectManager::GetSingleton()
 uint32_t EffectManager::GetFailedEffectCount() const
 {
 	uint32_t count = 0;
-	const Effect* allEffects[] = { &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbEffect, &enbEffectPostPass };
+	const Effect* allEffects[] = { &enbEffectPrePass, &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbSunSprite, &enbEffect, &enbUnderwater, &enbEffectPostPass };
 	for (const auto* effect : allEffects)
 		if (effect->IsFilePresent() && !effect->GetErrors().empty())
 			count++;
@@ -38,7 +38,7 @@ uint32_t EffectManager::GetFailedEffectCount() const
 std::vector<std::string> EffectManager::GetAllErrors() const
 {
 	std::vector<std::string> result;
-	const Effect* allEffects[] = { &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbEffect, &enbEffectPostPass };
+	const Effect* allEffects[] = { &enbEffectPrePass, &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbSunSprite, &enbEffect, &enbUnderwater, &enbEffectPostPass };
 	for (const auto* effect : allEffects)
 		if (effect->IsFilePresent() && !effect->GetErrors().empty())
 			for (const auto& err : effect->GetErrors())
@@ -87,12 +87,8 @@ void EffectManager::Apply()
 	if (auto& realRain = globals::features::realRain; realRain.loaded)
 		realRain.LoadPresetRaindrops(PresetManager::GetSingleton().GetENBSeriesPath());
 
-	enbDepthOfField.Apply();
-	enbBloom.Apply();
-	enbLens.Apply();
-	enbAdaptation.Apply();
-	enbEffect.Apply();
-	enbEffectPostPass.Apply();
+	for (auto* effect : AllEffects())
+		effect->Apply();
 
 #ifdef ENABLE_ENB_EXTENDER
 	for (auto* effect : AllEffects()) {
@@ -138,6 +134,9 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterBoolSetting("EnableBloom", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableLens", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnablePostPassShader", "EFFECT", false, false);
+	settingManager.RegisterBoolSetting("EnablePrepass", "EFFECT", false, false);
+	settingManager.RegisterBoolSetting("EnableSunGlare", "EFFECT", false, false);
+	settingManager.RegisterBoolSetting("EnableUnderwaterShader", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableCloudShadows", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableCloudsScattering", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableImageBasedLighting", "EFFECT", false, false);
@@ -359,6 +358,9 @@ void EffectManager::RegisterSettings()
 	ids.useLens = settingManager.GetSettingID("EnableLens", "EFFECT");
 	ids.useAdaptation = settingManager.GetSettingID("EnableAdaptation", "EFFECT");
 	ids.usePostPass = settingManager.GetSettingID("EnablePostPassShader", "EFFECT");
+	ids.usePrepass = settingManager.GetSettingID("EnablePrepass", "EFFECT");
+	ids.useSunGlare = settingManager.GetSettingID("EnableSunGlare", "EFFECT");
+	ids.useUnderwater = settingManager.GetSettingID("EnableUnderwaterShader", "EFFECT");
 	ids.useDepthOfField = settingManager.GetSettingID("EnableDepthOfField", "EFFECT");
 
 	ids.enableMultipleWeathers = settingManager.GetSettingID("EnableMultipleWeathers", "WEATHER");
@@ -621,6 +623,7 @@ void EffectManager::UpdateCursorData()
 
 void EffectManager::UpdateLightParameters()
 {
+	std::ranges::fill(commonData.lightParameters, 0.0f);
 	const auto& frame = Effects11::FrameBlock();
 	if (!frame.hasSun || !frame.sunPlaced)
 		return;

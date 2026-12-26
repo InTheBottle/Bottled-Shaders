@@ -25,8 +25,16 @@ difference (lookup order, states a pass leaves unset, unbound textures), the run
 | 8    | `enbeffectpostpass.fx`            | step 7's result                                                                              | the other SDR texture, or `TextureScratch`                             |
 | 9    | Dithered copy (CS's own)          | the last result                                                                              | the tonemap's output                                                   |
 
-`enbeffectprepass.fx`, `enbunderwater.fx`, `enbsunsprite.fx` and `enbsmaa.fx` exist in presets but Effects11 does not run
-them (`enbsmaa.fx` is only included by postpass). The volumetric and sun rays passes are CS's own shaders with a port of
+Three more files run between these steps when the preset has them and turns them on:
+
+-   `enbeffectprepass.fx` after step 1, on the scene, with the G-buffer's normals and skin mask in `TextureNormal` and
+    `TextureMask`. With an upscaler it runs before the upscale instead, at the render size, on a colour corrected copy of kMAIN;
+    the correction is taken back off its result, which replaces kMAIN.
+-   `enbsunsprite.fx` after step 6, added onto the scene while the sun is in view. `TextureMask` is the sun's visibility (1x1).
+-   `enbunderwater.fx` after step 7, on its result, while the camera is under water. `TextureMask` is the underwater mask while
+    the camera is partly under water, else white.
+
+`enbsmaa.fx` exists in presets too but is only included by postpass. The volumetric and sun rays passes are CS's own shaders with a port of
 their own (`ORGSunRays`).
 
 ### How techniques chain
@@ -147,7 +155,9 @@ before Effects11 reloads its effects.
   `UIBinding` toggles as they stand after the settings, overlay and weather writes, so no writer has to announce a change. The
   shape (`FxShape`) is what of that the plan depends on. The images' textures and the display size are looked up when the client is
   assembled (`Impl::Assemble`), so a resize keeps the plan. A new plan and its textures' new versions switch in together. Value
-  edits never plan again. The plan is one client, `cs.effects11`, declared on the display size and what is observed, with one pass per
+  edits never plan again. The sun sprites and the underwater effect come and go with the scene, so their steps are
+  always in the plan and a run gate decides in each run whether they draw. The plan is one client, `cs.effects11`, and a second,
+  `cs.effects11.prepass` at the Upscale anchor, while the prepass runs before an upscaler. They are declared on the display size and what is observed, with one pass per
   step made through `RenderGraph::AnchorPasses`: CS's own draws (the copies, the downsamples, the sun mask), the colour
   correction dispatch and the plain copies are its `Draw`, `Dispatch` and `Copy`. The .fx passes stay a pass of their own: they
   draw Effects11's six-vertex quad, and one texture may fill several slots (black for every unbound one), which must stay one
@@ -191,7 +201,6 @@ the runtime can parse, and "Post Processing Mode" set to "Effects11" in the save
 - DX9-style render states (`ZEnable`, `AlphaBlendEnable`) and `sampler_state` initializers: parsed and reported.
 - The CS-owned Effects11 shaders (volumetric rays, sun rays, colour correction) are ordinary dual-target shaders with
   their own graph passes; this runtime only schedules colour correction and the sun mask in the same anchor.
-- `enbeffectprepass.fx`, `enbunderwater.fx`, `enbsunsprite.fx`: Effects11 does not run them.
 
 ## 5. Risks
 

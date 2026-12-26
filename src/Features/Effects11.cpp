@@ -436,6 +436,11 @@ void Effects11::Capture(Snapshot::Builder& a_builder)
 			block.sunDirection = toFloat3(skySync.GetCelestialDirection(sky, SkySync::Caster::Sun));
 			if (block.sunPlaced)
 				block.sunOffset = toFloat3(sun->root->world.translate - sky->root->world.translate);
+			if (sun->light) {
+				const auto& diffuse = sun->light->GetLightRuntimeData().diffuse;
+				block.hasSunLight = true;
+				block.sunLightColor = float3{ diffuse.red, diffuse.green, diffuse.blue };
+			}
 			if (sun->sunBase)
 				if (const auto* property = skyrim_cast<RE::BSSkyShaderProperty*>(sun->sunBase->GetGeometryRuntimeData().shaderProperty.get())) {
 					const auto& blend = property->kBlendColor;
@@ -461,6 +466,10 @@ void Effects11::Capture(Snapshot::Builder& a_builder)
 			                      .GetColor();
 			block.moonDirection = toFloat3(skySync.GetCelestialDirection(sky, caster));
 		}
+	}
+	if (const auto* water = CS_ENGINE_READ(Water, CapturePoint, RE::TESWaterSystem::GetSingleton())) {
+		block.underwater = water->playerUnderwater;
+		block.partlyUnderwater = water->partiallyUnderwater;
 	}
 	// The FOV the world is drawn with, fovOffset included.
 	block.worldFOV = Util::GetWorldFOVDegrees();

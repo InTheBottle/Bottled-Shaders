@@ -16,7 +16,8 @@ namespace RenderGraph::Engine
 
 /**
 * @brief Effects11's ORG FX runtime. The preset's .fx passes run as graph passes at the Tonemap anchor in place of the game's
-* tonemap. See docs/development/org-fx-runtime.md.
+* tonemap. With an upscaler, enbeffectprepass.fx runs at the Upscale anchor instead, at the render size.
+* See docs/development/org-fx-runtime.md.
 *
 * Effect::LoadFXFile parses each effect from its preprocessed text; the runtime lowers it to bindless HLSL.
 * Prepare observes what the chain is planned from: the tonemap's targets, the effects that run, and each one's selected techniques
@@ -45,6 +46,9 @@ public:
 	* is made on the first call, so IsActive is true from then on.
 	*/
 	void Prepare(const RenderGraph::Engine::TonemapTargets& a_targets);
+
+	/** @brief Before the Upscale anchor runs: whether the graph runs enbeffectprepass.fx on the world before the upscaler. */
+	void PrepareUpscale();
 
 	/** @brief Whether the chain drew this frame's tonemap. */
 	bool RanThisFrame() const;

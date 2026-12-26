@@ -289,6 +289,12 @@ namespace
 			return &effectManager.enbDepthOfField;
 		if (a_setting.key == "EnablePostPassShader")
 			return &effectManager.enbEffectPostPass;
+		if (a_setting.key == "EnablePrepass")
+			return &effectManager.enbEffectPrePass;
+		if (a_setting.key == "EnableSunGlare")
+			return &effectManager.enbSunSprite;
+		if (a_setting.key == "EnableUnderwaterShader")
+			return &effectManager.enbUnderwater;
 		return nullptr;
 	}
 
@@ -311,6 +317,9 @@ namespace
 			{ &effectManager.enbAdaptation, ids.useAdaptation, T("feature.effects11.editor.file_adaptation", "Adaptation") },
 			{ &effectManager.enbDepthOfField, ids.useDepthOfField, T("feature.effects11.editor.file_depthoffield", "Depth of Field") },
 			{ &effectManager.enbEffectPostPass, ids.usePostPass, T("feature.effects11.editor.file_postpass", "Post Pass") },
+			{ &effectManager.enbEffectPrePass, ids.usePrepass, T("feature.effects11.editor.file_prepass", "Prepass") },
+			{ &effectManager.enbSunSprite, ids.useSunGlare, T("feature.effects11.editor.file_sunsprite", "Sun Sprite") },
+			{ &effectManager.enbUnderwater, ids.useUnderwater, T("feature.effects11.editor.file_underwater", "Underwater") },
 		};
 	}
 

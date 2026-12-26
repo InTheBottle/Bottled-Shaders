@@ -18,9 +18,12 @@
 #include "EnginePorts/Targets/DisplayFill.h"
 #include "EnginePorts/Targets/EngineTargetSet.h"
 #include "EnginePorts/TonemapAnchor.h"
+#include "Deferred.h"
 #include "Features/Effects11.h"
 #include "Features/Effects11/EffectManager.h"
 #include "Features/Effects11/SettingManager.h"
+#include "Features/CloudShadows.h"
+#include "Features/CloudShadows/ORGCloudShadows.h"
 #include "Features/LinearLighting.h"
 #include "Globals.h"
 #include "RenderGraph/AnchorPasses.h"
@@ -68,6 +71,8 @@ namespace
 {
 	constexpr const char* kClientId = "cs.effects11";
 	constexpr std::int32_t kFirstOrder = 100;
+	constexpr const char* kPrepassClientId = "cs.effects11.prepass";
+	constexpr std::int32_t kPrepassOrder = -1000;  // before the upscaler's own passes
 	constexpr std::uint32_t kRegionAlignment = 16;
 
 	static_assert(OrgFx::kMaxPushWords == ShaderBindings::kMaxPushWords, "OrgFx::kMaxPushWords must match ShaderBindings::kMaxPushWords");
@@ -80,17 +85,37 @@ namespace
 	/** @brief In the order they run. */
 	enum class Fx : std::uint8_t
 	{
+		PrePass,
 		DepthOfField,
 		Bloom,
 		Lens,
 		Adaptation,
+		SunSprite,
 		Effect,
+		Underwater,
 		PostPass,
 		Count
 	};
 	constexpr std::size_t kEffects = static_cast<std::size_t>(Fx::Count);
 
-	/** @brief A texture the chain draws into or keeps. Size 0 means the screen's. */
+	constexpr std::uint32_t kDisplaySize = 0;           // as TextureSpec::size
+	constexpr std::uint32_t kRenderSize = UINT32_MAX;  // as TextureSpec::size, for what draws before the upscale
+
+	/** @brief The sizes a chain draws at. */
+	struct ChainSizes
+	{
+		RF::Vars::Extent2D display{};
+		RF::Vars::Extent2D render{};
+
+		RF::Vars::Extent2D Of(std::uint32_t a_size) const
+		{
+			return a_size == kDisplaySize ? display : a_size == kRenderSize ? render : RF::Vars::Extent2D{ a_size, a_size };
+		}
+
+		bool operator==(const ChainSizes&) const = default;
+	};
+
+	/** @brief A texture the chain draws into or keeps. */
 	struct TextureSpec
 	{
 		std::string_view name;
@@ -135,6 +160,15 @@ namespace
 		{ "PassInput1024", 1024, DXGI_FORMAT_R16G16B16A16_FLOAT, Lifetime::Transient },
 		// What a name with no texture reads.
 		{ "Black", 1, DXGI_FORMAT_R8G8B8A8_UNORM, Lifetime::Persistent },
+		// The prepass: normals and the skin mask, and its chain while it runs before the upscaler.
+		{ "PrepassGBuffer", 0, DXGI_FORMAT_R8G8B8A8_UNORM, Lifetime::Transient },
+		{ "RenderColor", kRenderSize, DXGI_FORMAT_UNKNOWN, Lifetime::Transient, true },
+		{ "RenderTemp", kRenderSize, DXGI_FORMAT_UNKNOWN, Lifetime::Transient },
+		{ "RenderTemp2", kRenderSize, DXGI_FORMAT_UNKNOWN, Lifetime::Transient },
+		{ "RenderPassInput", kRenderSize, DXGI_FORMAT_UNKNOWN, Lifetime::Transient },
+		{ "RenderGBuffer", kRenderSize, DXGI_FORMAT_R8G8B8A8_UNORM, Lifetime::Transient },
+		{ "SunSpriteMask", 1, DXGI_FORMAT_R16_FLOAT, Lifetime::Transient },
+		{ "UnderwaterMask", 0, DXGI_FORMAT_R8_UNORM, Lifetime::Transient },
 		{ "RenderTargetRGBA32", 0, DXGI_FORMAT_R8G8B8A8_UNORM, Lifetime::History },
 		{ "RenderTargetRGBA64", 0, DXGI_FORMAT_R16G16B16A16_UNORM, Lifetime::History },
 		{ "RenderTargetRGBA64F", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, Lifetime::History },
@@ -217,6 +251,14 @@ namespace
 		return display;
 	}
 
+	ChainSizes SizesOf(const RF::Inputs& a_in)
+	{
+		ChainSizes sizes{ .display = DisplayOf(a_in), .render = a_in.Get(RF::Vars::RenderSize()) };
+		if (!sizes.render.width || !sizes.render.height)
+			sizes.render = sizes.display;
+		return sizes;
+	}
+
 	/** @brief A texture's row in kTextures. */
 	std::uint32_t RowOf(const TextureSpec& a_spec)
 	{
@@ -235,12 +277,13 @@ namespace
 		std::array<RF::DeclaredTexture2D, kTextureRows> declared{};
 		std::array<RF::DeclaredTransient2D, kTextureRows> transients{};
 
-		/** @brief A row's description at a_display. */
-		static D3D11_TEXTURE2D_DESC DescOf(const TextureSpec& a_spec, RF::Vars::Extent2D a_display)
+		/** @brief A row's description at a_sizes. */
+		static D3D11_TEXTURE2D_DESC DescOf(const TextureSpec& a_spec, const ChainSizes& a_sizes)
 		{
+			const auto size = a_sizes.Of(a_spec.size);
 			const UINT bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | (a_spec.uav ? D3D11_BIND_UNORDERED_ACCESS : 0u);
-			return { .Width = a_spec.size ? a_spec.size : a_display.width,
-				.Height = a_spec.size ? a_spec.size : a_display.height,
+			return { .Width = size.width,
+				.Height = size.height,
 				.MipLevels = 1,
 				.ArraySize = 1,
 				.Format = FormatOf(a_spec),
@@ -257,7 +300,7 @@ namespace
 				return texture.Get();
 			texture = RF::DeclareTexture2D(
 				fmt::format("Effects11::{}", a_spec.name), RF::DependsOn(RF::Vars::DisplaySize()),
-				[&a_spec](const RF::Inputs& a_in) { return DescOf(a_spec, DisplayOf(a_in)); },
+				[&a_spec](const RF::Inputs& a_in) { return DescOf(a_spec, SizesOf(a_in)); },
 				// A kept row is born zero: an effect may read it before anything wrote it.
 				GraphResources::Options{ .lifetime = a_spec.lifetime, .birth = RF::Birth::Zero() });
 			if (!texture || !*texture) {
@@ -268,17 +311,17 @@ namespace
 		}
 
 		/**
-		* @brief Render thread. A Transient row's new transient for one plan at a_display. It is written before it is read in the
+		* @brief Render thread. A Transient row's new transient for one plan at a_sizes. It is written before it is read in the
 		* tonemap's run, so it starts Undefined.
 		*/
-		std::shared_ptr<GraphResources::Texture2D> Make(const TextureSpec& a_spec, RF::Vars::Extent2D a_display)
+		std::shared_ptr<GraphResources::Texture2D> Make(const TextureSpec& a_spec, const ChainSizes& a_sizes)
 		{
 			auto& transient = transients[RowOf(a_spec)];
 			if (!transient)
 				transient = RF::DeclareTransient2D(fmt::format("Effects11::{}", a_spec.name),
-					RF::SizedDesc2D{ RF::DependsOn(RF::Vars::DisplaySize()), [&a_spec](const RF::Inputs& a_in) { return DescOf(a_spec, DisplayOf(a_in)); } },
+					RF::SizedDesc2D{ RF::DependsOn(RF::Vars::DisplaySize(), RF::Vars::RenderSize()), [&a_spec](const RF::Inputs& a_in) { return DescOf(a_spec, SizesOf(a_in)); } },
 					GraphResources::Options{ .lifetime = Lifetime::Transient });
-			const auto desc = DescOf(a_spec, a_display);
+			const auto desc = DescOf(a_spec, a_sizes);
 			return transient.Make({ desc.Width, desc.Height, 1 });
 		}
 	};
@@ -349,6 +392,26 @@ namespace
 		ShaderBindings::Latch colorCorrection;
 	};
 
+	// The source, the UAV, then the latch.
+	struct ColorCorrectionCopyBlock
+	{
+		ShaderBindings::Handle sourceTexture;
+		ShaderBindings::Handle outputTexture;
+		ShaderBindings::Latch colorCorrection;
+	};
+
+	struct GBufferConstants
+	{
+		float2 resolutionScale;
+		float2 pad;
+	};
+
+	struct UnderwaterMaskConstants
+	{
+		float partial;
+		float pad[3];
+	};
+
 	struct ColorCorrectionConstants
 	{
 		float brightness;
@@ -367,15 +430,32 @@ namespace
 	constexpr std::uint32_t kDownsampleWords = 2;
 	constexpr std::uint32_t kSunMaskWords = 4;
 	constexpr std::uint32_t kCopyWords = 3;
+	constexpr std::uint32_t kGBufferWords = 4;
+	constexpr std::uint32_t kSunSpriteWords = 3;
+	constexpr std::uint32_t kSunSpriteCloudWords = 5;
+	constexpr std::uint32_t kUnderwaterMaskWords = 4;
 
 	// CS's own programs in a plan, by key. The .fx passes' keys start with "fx|".
 	constexpr std::string_view kColorCorrectionKey = "cs|color-correction";
+	constexpr std::string_view kColorCorrectionCopyKey = "cs|color-correction|copy";
+	constexpr std::string_view kColorCorrectionInverseKey = "cs|color-correction|inverse";
+	constexpr std::string_view kGBufferKey = "cs|prepass-gbuffer";
+	constexpr std::string_view kSunSpriteKey = "cs|sun-sprite-mask";
+	constexpr std::string_view kSunSpriteCloudKey = "cs|sun-sprite-mask|clouds";
+	constexpr std::string_view kUnderwaterMaskKey = "cs|underwater-mask";
 	constexpr std::string_view kDownsampleKey = "cs|downsample";
 	constexpr std::string_view kSunMaskKey = "cs|sun-mask";
 
 	ComputeProgram::Desc ColorCorrectionDesc()
 	{
 		return { .source = "Effects11/ColorCorrectionCS.hlsl", .constantWords = ShaderBindings::Words<ColorCorrectionBlock>() };
+	}
+
+	ComputeProgram::Desc ColorCorrectionCopyDesc(bool a_inverse)
+	{
+		ComputeProgram::Desc desc{ .source = "Effects11/ColorCorrectionCS.hlsl", .constantWords = ShaderBindings::Words<ColorCorrectionCopyBlock>() };
+		desc.defines = a_inverse ? AP::Defines({ { "COPY_SOURCE", "" }, { "INVERSE", "" } }) : AP::Defines({ { "COPY_SOURCE", "" } });
+		return desc;
 	}
 
 	RasterProgram::Desc CsRasterDesc(const char* a_source, std::uint32_t a_words, rhi::Format a_format)
@@ -389,6 +469,15 @@ namespace
 
 	RasterProgram::Desc DownsampleDesc() { return CsRasterDesc("Effects11/DownsamplePS.hlsl", kDownsampleWords, rhi::Format::R11G11B10_Float); }
 	RasterProgram::Desc SunMaskDesc() { return CsRasterDesc("Effects11/AdaptationSunMaskPS.hlsl", kSunMaskWords, rhi::Format::R11G11B10_Float); }
+	RasterProgram::Desc GBufferDesc() { return CsRasterDesc("Effects11/PrepassGBufferPS.hlsl", kGBufferWords, rhi::Format::R8G8B8A8_UNorm); }
+	RasterProgram::Desc UnderwaterMaskDesc() { return CsRasterDesc("Effects11/UnderwaterMaskPS.hlsl", kUnderwaterMaskWords, rhi::Format::R8_UNorm); }
+	RasterProgram::Desc SunSpriteDesc(bool a_clouds)
+	{
+		auto desc = CsRasterDesc("Effects11/SunSpriteMaskPS.hlsl", a_clouds ? kSunSpriteCloudWords : kSunSpriteWords, rhi::Format::R16_Float);
+		if (a_clouds)
+			desc.defines = AP::Defines({ { "SUN_SPRITE_CLOUDS", "" } });
+		return desc;
+	}
 	RasterProgram::Desc CopyDesc(rhi::Format a_format) { return CsRasterDesc("Effects11/CopyPS.hlsl", kCopyWords, a_format); }
 	std::string CopyKey(rhi::Format a_format) { return fmt::format("cs|copy|{}", static_cast<int>(a_format)); }
 
@@ -420,6 +509,8 @@ namespace
 		std::uint32_t vertexCount = 3;
 		std::vector<org::OwnedDescriptorBinding> samplers;  // kept while the pass lives
 		std::optional<std::array<float, 4>> blendFactor;    // set before the draw when the blend reads it
+		std::shared_ptr<const RenderGraph::RunGate> gate;   // null: every run draws
+		std::uint32_t gateEntry = 0;
 
 		std::uint32_t Input(const Res& a_resource)
 		{
@@ -441,12 +532,30 @@ namespace
 			ColorCorrection,
 			SunMask,
 			Dither,
+			GBuffer,
+			SunSprite,
+			UnderwaterMask,
 		};
 		Kind kind = Kind::FxValues;
 		Fx effect = Fx::Effect;
 		std::uint32_t offset = 0;
 		float screenSize[4]{};  // FxValues: the display's for every pass, as ENB gives it
 		float amplitude = 0.0f;
+	};
+
+	/** @brief What decides in each run whether a step is drawn, for effects that come and go with the scene without a new plan. */
+	enum class When : std::uint8_t
+	{
+		Always,
+		SunInView,
+		Underwater,
+		Count
+	};
+
+	struct GateEntry
+	{
+		When when = When::Always;
+		std::uint32_t vertices = 3;
 	};
 
 	/** @brief Taken when the frame is made, because a reload may reset the runtime's effects while an older shape still runs. */
@@ -467,6 +576,8 @@ namespace
 		std::vector<RegionWrite> writes;
 		std::shared_ptr<org::LatchBlock> latch;
 		std::uint32_t latchBytes = 0;
+		std::shared_ptr<RenderGraph::RunGate> gate;  // null when every step always draws
+		std::vector<GateEntry> gateEntries;
 		std::array<bool, kEffects> runs{};
 		std::array<EffectValues, kEffects> effects{};
 		Res input;
@@ -555,7 +666,9 @@ namespace
 												.viewport = { .width = draw.width, .height = draw.height },
 												.constants = { words.data(), count },
 												.vertexCount = draw.vertexCount,
-												.debugName = draw.name.c_str() });
+												.debugName = draw.name.c_str(),
+												.indirect = draw.gate ? &draw.gate->Latch() : nullptr,
+												.indirectOffset = draw.gate ? draw.gate->Offset(draw.gateEntry) : 0 });
 		}
 
 	private:
@@ -765,6 +878,12 @@ namespace
 	{
 		auto& manager = EffectManager::GetSingleton();
 		switch (a_fx) {
+		case Fx::PrePass:
+			return &manager.enbEffectPrePass;
+		case Fx::SunSprite:
+			return &manager.enbSunSprite;
+		case Fx::Underwater:
+			return &manager.enbUnderwater;
 		case Fx::DepthOfField:
 			return &manager.enbDepthOfField;
 		case Fx::Bloom:
@@ -786,6 +905,12 @@ namespace
 	{
 		auto& manager = EffectManager::GetSingleton();
 		switch (a_fx) {
+		case Fx::PrePass:
+			return manager.WillEffectRun(manager.enbEffectPrePass, manager.ids.usePrepass);
+		case Fx::SunSprite:
+			return manager.WillEffectRun(manager.enbSunSprite, manager.ids.useSunGlare);
+		case Fx::Underwater:
+			return manager.WillEffectRun(manager.enbUnderwater, manager.ids.useUnderwater);
 		case Fx::DepthOfField:
 			return manager.WillEffectRun(manager.enbDepthOfField, manager.ids.useDepthOfField);
 		case Fx::Bloom:
@@ -854,6 +979,8 @@ namespace
 		rhi::Format adaptedFormat = rhi::Format::Unknown;  // CS's adapted luminance pair's, Unknown when CS does not own it
 		bool inputCopies = false;                          // same format and size as Original, so a plain copy
 		bool mainCopies = false;
+		bool prepassBeforeUpscale = false;
+		bool cloudShadows = false;
 		std::array<EffectShape, kEffects> effects{};
 
 		bool operator==(const FxShape&) const = default;
@@ -922,6 +1049,11 @@ namespace
 			Depth,    // the main depth, at the display size
 			Adapted,  // CS's adapted luminance pair, index is the parity
 			File,     // a ResourceName texture of effect, index is the resource slot
+			World,    // kMAIN before the upscale, at the render size
+			WorldDepth,
+			Normals,
+			Masks,
+			Underwater,
 		};
 		Kind kind = Kind::None;
 		Fx effect = Fx::Count;
@@ -930,8 +1062,6 @@ namespace
 		explicit operator bool() const { return kind != Kind::None; }
 		bool operator==(const PlanImage&) const = default;
 	};
-
-	constexpr std::uint32_t kDisplaySize = 0;  // as TextureSpec::size
 
 	/** @brief One .fx pass. */
 	struct PlanFxDraw
@@ -971,6 +1101,7 @@ namespace
 			Srv,
 			LinearSampler,
 			Latch,
+			CloudShadows,
 		};
 		Kind kind = Kind::Srv;
 		PlanImage image;
@@ -992,17 +1123,39 @@ namespace
 		std::uint32_t size = kDisplaySize;
 	};
 
-	/** @brief The colour correction of a_target in place. */
+	/** @brief The colour correction of target, in place or from source, or its inverse from source. */
 	struct PlanCorrection
 	{
 		PlanImage target;
 		std::uint32_t region = 0;
+		PlanImage source;
+		bool inverse = false;
+		std::uint32_t size = kDisplaySize;
 	};
 
 	struct PlanStep
 	{
 		std::string name;
 		std::variant<PlanFxDraw, PlanDraw, PlanCopy, PlanCorrection> work;
+		When when = When::Always;
+	};
+
+	/** @brief Where a chain runs. */
+	enum class Part : std::uint8_t
+	{
+		BeforeUpscale,
+		Tonemap,
+		Count
+	};
+	constexpr std::size_t kParts = static_cast<std::size_t>(Part::Count);
+
+	struct PlanChain
+	{
+		std::array<bool, kEffects> runs{};
+		std::vector<PlanStep> steps;
+		std::vector<RegionWrite> writes;
+		std::uint32_t latchBytes = 0;
+		std::uint32_t fxPasses = 0;
 	};
 
 	/** @brief A .fx pass's program: lowered and compiled on the lane. */
@@ -1038,11 +1191,9 @@ namespace
 	{
 		std::uint64_t generation = 0;
 		bool draws = false;  // false: no preset runs, or enbeffect.fx did not build
-		std::array<bool, kEffects> runs{};
-		std::vector<PlanStep> steps;
-		std::vector<RegionWrite> writes;
-		std::uint32_t latchBytes = 0;
-		std::uint32_t fxPasses = 0;
+		std::array<PlanChain, kParts> chains;
+
+		const PlanChain& Chain(Part a_part) const { return chains[static_cast<std::size_t>(a_part)]; }
 		std::unordered_map<std::string, std::shared_ptr<const RasterProgram>> raster;
 		std::unordered_map<std::string, std::shared_ptr<const ComputeProgram>> compute;
 		std::vector<SkippedFile> skipped;
@@ -1105,7 +1256,8 @@ namespace
 	{
 		std::shared_ptr<const FxPlan> plan;
 		FxObserved observed;
-		RF::Vars::Extent2D display{};
+		Part part = Part::Tonemap;
+		ChainSizes sizes{};
 		bool worldAtDisplaySize = false;  // which depth the chain reads (Targets::DisplayFill::SceneDepth)
 
 		bool operator==(const ClientKey&) const = default;
@@ -1121,7 +1273,7 @@ namespace
 			shape(a_shape), runs(a_runs)
 		{
 			plan.generation = shape.generation;
-			plan.runs = runs;
+			chain->runs = runs;
 		}
 
 		FxPlan plan;
@@ -1132,6 +1284,9 @@ namespace
 		bool Build()
 		{
 			auto run = [&](Fx a_fx) { return runs[static_cast<std::size_t>(a_fx)]; };
+
+			if (run(Fx::PrePass) && shape.prepassBeforeUpscale)
+				PrepassBeforeUpscale();
 
 			// The effects read the scene as TextureOriginal, corrected in a copy.
 			const PlanImage original = Tex("Original");
@@ -1145,9 +1300,14 @@ namespace
 			// 1. Colour correction in place.
 			{
 				const std::uint32_t region = Region(sizeof(ColorCorrectionConstants));
-				plan.writes.push_back({ .kind = RegionWrite::Kind::ColorCorrection, .offset = region });
+				chain->writes.push_back({ .kind = RegionWrite::Kind::ColorCorrection, .offset = region });
 				Request(std::string(kColorCorrectionKey), ColorCorrectionDesc);
 				AddStep("color-correction", PlanCorrection{ original, region });
+			}
+			if (run(Fx::PrePass) && !shape.prepassBeforeUpscale) {
+				const auto prepass = Prepass(original, "HDRTemp", "HDRTemp2", "PrepassGBuffer");
+				if (prepass.executed)
+					ToOriginal("prepass-to-original", Tex(prepass.inOutput ? "HDRTemp" : "HDRTemp2"));
 			}
 			// 2. Depth of field. Each technique reads what the ones before it wrote.
 			if (run(Fx::DepthOfField)) {
@@ -1167,15 +1327,10 @@ namespace
 				const bool hasFocus = Technique(Fx::DepthOfField, "Focus", "DofFocus", names);
 				if (hasFocus)
 					names[3].second = Tex("DofFocus");
-				const auto chain = Sequence(Fx::DepthOfField, original, "HDRTemp", "HDRTemp2", names);
-				// The later effects read the result as the scene. A plain copy only when Original shares HDRTemp's format.
-				if (chain.executed && (chain.inOutput || chain.inTemp)) {
-					const PlanImage result = Tex(chain.inOutput ? "HDRTemp" : "HDRTemp2");
-					if (shape.originalFormat == rhi::Format::R16G16B16A16_Float)
-						CopyTexture("dof-to-original", result, original, kDisplaySize);
-					else
-						Copy("dof-to-original", result, original, shape.originalFormat, 0.0f);
-				}
+				const auto result = Sequence(Fx::DepthOfField, original, "HDRTemp", "HDRTemp2", names);
+				// The later effects read the result as the scene.
+				if (result.executed && (result.inOutput || result.inTemp))
+					ToOriginal("dof-to-original", Tex(result.inOutput ? "HDRTemp" : "HDRTemp2"));
 				// Only a written result becomes history. ENBDepthOfField's flags (MarkHistoryValid) blend fully until it has one.
 				if (hasAperture)
 					CopyTexture("dof-aperture-history", Tex("DofAperture"), apertureHistory, 1);
@@ -1183,14 +1338,6 @@ namespace
 					CopyTexture("dof-focus-history", Tex("DofFocus"), focusHistory, 1);
 				// Later effects read this frame's aperture only when the Aperture technique wrote it.
 				aperture = hasAperture ? Tex("DofAperture") : Black();
-			}
-
-			// What reads kMAIN after the tonemap gets the corrected image. Before the output copy, which may be kMAIN.
-			if (shape.mainFormat != rhi::Format::Unknown) {
-				if (shape.mainCopies)
-					CopyTexture("copy-to-main", original, main, kDisplaySize);
-				else
-					Copy("copy-to-main", original, main, shape.mainFormat, 0.0f);
 			}
 
 			// 3. The 1024 downsample and its two mips.
@@ -1213,21 +1360,21 @@ namespace
 
 			// 4. Bloom and 5. lens, from the 1024 downsample.
 			if (run(Fx::Bloom)) {
-				const auto chain = Sequence(Fx::Bloom, downsampled, "Bloom", "BloomTemp", { { "TextureDownsampled", downsampled }, { "TextureOriginal", original } });
+				const auto result = Sequence(Fx::Bloom, downsampled, "Bloom", "BloomTemp", { { "TextureDownsampled", downsampled }, { "TextureOriginal", original } });
 				// enbeffect.fx reads black unless the chain wrote this frame.
-				if (chain.executed)
-					bloom = Tex(chain.inOutput ? "Bloom" : "BloomTemp");
+				if (result.executed)
+					bloom = Tex(result.inOutput ? "Bloom" : "BloomTemp");
 			}
 			if (run(Fx::Lens)) {
-				const auto chain = Sequence(Fx::Lens, downsampled, "Lens", "HDRTemp", { { "TextureDownsampled", downsampled }, { "TextureOriginal", original } });
-				if (chain.executed)
-					lens = Tex(chain.inOutput ? "Lens" : "HDRTemp");
+				const auto result = Sequence(Fx::Lens, downsampled, "Lens", "HDRTemp", { { "TextureDownsampled", downsampled }, { "TextureOriginal", original } });
+				if (result.executed)
+					lens = Tex(result.inOutput ? "Lens" : "HDRTemp");
 			}
 
 			// 6. Adaptation: sun-masked mip, down to 16x16, then blended with last frame's value.
 			if (run(Fx::Adaptation)) {
 				const std::uint32_t region = Region(sizeof(ENBAdaptation::SunMaskCB));
-				plan.writes.push_back({ .kind = RegionWrite::Kind::SunMask, .offset = region });
+				chain->writes.push_back({ .kind = RegionWrite::Kind::SunMask, .offset = region });
 				const PlanImage masked = Tex("SunMasked");
 				Request(std::string(kSunMaskKey), SunMaskDesc);
 				CsDraw("adaptation-sun-mask", std::string(kSunMaskKey), masked, ENBAdaptation::kSunMaskSize,
@@ -1241,26 +1388,77 @@ namespace
 				}
 			}
 
+			// The sun's sprites, added over the scene after bloom, lens and adaptation read it.
+			if (run(Fx::SunSprite)) {
+				when = When::SunInView;
+				const std::uint32_t region = Region(sizeof(ENBSunSprite::MaskCB));
+				chain->writes.push_back({ .kind = RegionWrite::Kind::SunSprite, .offset = region });
+				const PlanImage mask = Tex("SunSpriteMask");
+				const auto key = std::string(shape.cloudShadows ? kSunSpriteCloudKey : kSunSpriteKey);
+				Request(key, [&] { return SunSpriteDesc(shape.cloudShadows); });
+				std::vector<PlanBind> binds{ { PlanBind::Kind::Srv, { PlanImage::Kind::Depth } } };
+				if (shape.cloudShadows) {
+					binds.push_back({ PlanBind::Kind::CloudShadows });
+					binds.push_back({ PlanBind::Kind::LinearSampler });
+				}
+				binds.push_back({ PlanBind::Kind::Latch, {}, region });
+				CsDraw("sun-sprite-mask", key, mask, 1, std::move(binds));
+				const PlanImage scene = Tex("HDRTemp2");
+				if (shape.originalFormat == rhi::Format::R16G16B16A16_Float)
+					CopyTexture("sun-sprite-scene", original, scene, kDisplaySize);
+				else
+					Copy("sun-sprite-scene", original, scene, rhi::Format::R16G16B16A16_Float, 0.0f);
+				Onto(Fx::SunSprite, scene, "Original", { { "TextureMask", mask }, { "TextureOriginal", scene } });
+				state = {};
+				when = When::Always;
+			}
+
+			// What reads kMAIN after the tonemap gets the corrected image. Before the output copy, which may be kMAIN.
+			if (shape.mainFormat != rhi::Format::Unknown) {
+				if (shape.mainCopies)
+					CopyTexture("copy-to-main", original, main, kDisplaySize);
+				else
+					Copy("copy-to-main", original, main, shape.mainFormat, 0.0f);
+			}
+
 			// 7. enbeffect.fx into the SDR pair.
 			std::string_view sdr = "SDRTemp";
 			{
-				const auto chain = Sequence(Fx::Effect, original, "SDRTemp", "SDRTemp2",
+				const auto result = Sequence(Fx::Effect, original, "SDRTemp", "SDRTemp2",
 					{ { "TextureOriginal", original }, { "TextureBloom", bloom }, { "TextureLens", lens }, { "TextureAdaptation", adaptation } });
-				if (chain.executed && !chain.inOutput)
+				if (result.executed && !result.inOutput)
 					sdr = "SDRTemp2";
-				else if (!chain.executed)
+				else if (!result.executed)
 					// Side-target-only sequences leave the SDR texture unwritten, as ENBEffect::Execute.
 					Copy("copy-original", original, Tex("SDRTemp"), rhi::Format::R10G10B10A2_UNorm, 0.0f);
+			}
+
+			// Under water. The result goes back where it was read, so the post pass reads one texture either way.
+			if (run(Fx::Underwater)) {
+				when = When::Underwater;
+				const std::uint32_t region = Region(sizeof(UnderwaterMaskConstants));
+				chain->writes.push_back({ .kind = RegionWrite::Kind::UnderwaterMask, .offset = region });
+				const PlanImage mask = Tex("UnderwaterMask");
+				Request(std::string(kUnderwaterMaskKey), UnderwaterMaskDesc);
+				CsDraw("underwater-mask", std::string(kUnderwaterMaskKey), mask, kDisplaySize,
+					{ { PlanBind::Kind::Srv, { PlanImage::Kind::Underwater } }, { PlanBind::Kind::LinearSampler }, { PlanBind::Kind::Latch, {}, region } });
+				const std::string_view other = sdr == "SDRTemp" ? "SDRTemp2" : "SDRTemp";
+				const PlanImage scene = Tex(sdr);
+				const auto result = Sequence(Fx::Underwater, scene, other, "Scratch", { { "TextureOriginal", scene }, { "TextureMask", mask } });
+				if (result.executed)
+					CopyTexture("underwater-result", Tex(result.inOutput ? other : "Scratch"), scene, kDisplaySize);
+				state = {};
+				when = When::Always;
 			}
 
 			// 8. The post pass, with Scratch as its temp.
 			if (run(Fx::PostPass)) {
 				const std::string_view other = sdr == "SDRTemp" ? "SDRTemp2" : "SDRTemp";
 				const PlanImage postPassInput = Tex(sdr);
-				const auto chain = Sequence(Fx::PostPass, postPassInput, other, "Scratch", { { "TextureOriginal", postPassInput } });
-				if (chain.executed && chain.inOutput)
+				const auto result = Sequence(Fx::PostPass, postPassInput, other, "Scratch", { { "TextureOriginal", postPassInput } });
+				if (result.executed && result.inOutput)
 					sdr = other;
-				else if (chain.executed && chain.inTemp)
+				else if (result.executed && result.inTemp)
 					sdr = "Scratch";
 			}
 
@@ -1277,7 +1475,7 @@ namespace
 					return desc;
 				});
 				const std::uint32_t region = Region(sizeof(DitherConstants));
-				plan.writes.push_back({ .kind = RegionWrite::Kind::Dither, .offset = region });
+				chain->writes.push_back({ .kind = RegionWrite::Kind::Dither, .offset = region });
 				for (std::uint32_t parity = 0; parity < 2; ++parity)
 					CsDraw(fmt::format("publish-adaptation.p{}", parity), key, { PlanImage::Kind::Adapted, Fx::Count, parity }, std::nullopt,
 						{ { PlanBind::Kind::Srv, adaptation }, { PlanBind::Kind::Latch, {}, region } });
@@ -1314,15 +1512,15 @@ namespace
 
 		std::uint32_t Region(std::uint32_t a_bytes)
 		{
-			const std::uint32_t offset = plan.latchBytes;
-			plan.latchBytes += (std::max)(Util::DivideRoundUp(a_bytes, kRegionAlignment) * kRegionAlignment, kRegionAlignment);
+			const std::uint32_t offset = chain->latchBytes;
+			chain->latchBytes += (std::max)(Util::DivideRoundUp(a_bytes, kRegionAlignment) * kRegionAlignment, kRegionAlignment);
 			return offset;
 		}
 
 		template <class Work>
 		void AddStep(std::string a_name, Work a_work)
 		{
-			plan.steps.push_back({ std::move(a_name), std::move(a_work) });
+			chain->steps.push_back({ std::move(a_name), std::move(a_work), when });
 		}
 
 		void CsDraw(std::string a_step, std::string a_program, PlanImage a_target, std::optional<std::uint32_t> a_size, std::vector<PlanBind> a_bindings)
@@ -1336,7 +1534,7 @@ namespace
 		void Copy(std::string a_step, PlanImage a_source, PlanImage a_target, rhi::Format a_format, float a_amplitude)
 		{
 			const std::uint32_t region = Region(sizeof(DitherConstants));
-			plan.writes.push_back({ .kind = RegionWrite::Kind::Dither, .offset = region, .amplitude = a_amplitude });
+			chain->writes.push_back({ .kind = RegionWrite::Kind::Dither, .offset = region, .amplitude = a_amplitude });
 			const auto key = CopyKey(a_format);
 			Request(key, [&] { return CopyDesc(a_format); });
 			CsDraw(std::move(a_step), key, a_target, std::nullopt, { { PlanBind::Kind::Srv, a_source }, { PlanBind::Kind::Latch, {}, region } });
@@ -1358,7 +1556,7 @@ namespace
 			else if (slot.name == "TextureColor")
 				image = a_color;
 			else if (slot.name == "TextureDepth")
-				image = { PlanImage::Kind::Depth };
+				image = { chain == Before() ? PlanImage::Kind::WorldDepth : PlanImage::Kind::Depth };
 			else if (IsRenderTargetName(slot.name))
 				image = Tex(slot.name);
 			else
@@ -1385,7 +1583,7 @@ namespace
 				return false;
 			const PlanImage target = Tex(a_targetName);
 			bool drawn = false;
-			const rhi::Format format = rhi::helpers::ToRHI(spec->format);
+			const rhi::Format format = spec->format != DXGI_FORMAT_UNKNOWN ? rhi::helpers::ToRHI(spec->format) : shape.originalFormat;
 			const auto& technique = e.desc->techniques[a_technique];
 			const auto& indices = shape.effects[static_cast<std::size_t>(a_fx)].indices;
 			// Every pass of the file builds again when an index changes; the ones that don't use it have the same source, which the shader store has.
@@ -1432,7 +1630,7 @@ namespace
 				if (state.ReadsFactor())
 					draw.blendFactor = state.blendFactor;
 				const std::uint32_t region = Region(e.lowered.valuesSize);
-				plan.writes.push_back({ .kind = RegionWrite::Kind::FxValues, .effect = a_fx, .offset = region });
+				chain->writes.push_back({ .kind = RegionWrite::Kind::FxValues, .effect = a_fx, .offset = region });
 				draw.push.assign(layout.pushWords, PushWord{});
 				draw.push[0] = { PushWord::Kind::LatchHandle, 0 };
 				draw.push[1] = { PushWord::Kind::LatchOffset, region };
@@ -1449,7 +1647,7 @@ namespace
 					else
 						draw.push[word] = { PushWord::Kind::Input, draw.Input(Resolve(a_fx, i, a_names, a_color, target)) };
 				}
-				++plan.fxPasses;
+				++chain->fxPasses;
 				AddStep(fmt::format("{}.{}.p{}", e.name, technique.name, p), std::move(draw));
 				drawn = true;
 			}
@@ -1507,6 +1705,89 @@ namespace
 			return result;
 		}
 
+		/** @brief Plans the shape's selected chain adding onto a_target, each technique reading a_input, or into the target its annotation names. */
+		void Onto(Fx a_fx, const PlanImage& a_input, std::string_view a_target, const Names& a_names)
+		{
+			const auto& e = SourceOf(a_fx);
+			const auto& selected = shape.effects[static_cast<std::size_t>(a_fx)];
+			const auto it = e.chains.find(selected.chain);
+			if (selected.chain.empty() || it == e.chains.end())
+				return;
+			for (std::size_t i = 0; i < it->second.size(); ++i) {
+				if (i >= selected.enabled.size() || selected.enabled[i] != '1')
+					continue;
+				const auto& link = it->second[i];
+				const auto technique = e.techniques.find(link.technique);
+				if (technique == e.techniques.end())
+					return Fail(a_fx, fmt::format("technique '{}' was not parsed", link.technique));
+				state.blend = {};
+				state.alphaToCoverage = false;
+				state.sampleMask = 0xFFFFFFFF;
+				if (link.target.empty())
+					state.blend = { .enable = true, .srcColor = rhi::BlendFactor::One, .dstColor = rhi::BlendFactor::One, .colorOp = rhi::BlendOp::Add,
+						.srcAlpha = rhi::BlendFactor::One, .dstAlpha = rhi::BlendFactor::One, .alphaOp = rhi::BlendOp::Add };
+				const auto named = link.target.empty() ? std::string_view{} : RenderTargetOf(link.target, OwnTargets(a_fx));
+				FxTechnique(a_fx, technique->second, named.empty() ? a_target : named, a_input, a_names);
+			}
+		}
+
+		/** @brief The scene for the later effects. A plain copy only when Original shares HDRTemp's format. */
+		void ToOriginal(std::string a_step, const PlanImage& a_result)
+		{
+			if (shape.originalFormat == rhi::Format::R16G16B16A16_Float)
+				CopyTexture(std::move(a_step), a_result, Tex("Original"), kDisplaySize);
+			else
+				Copy(std::move(a_step), a_result, Tex("Original"), shape.originalFormat, 0.0f);
+		}
+
+		bool Reads(Fx a_fx, std::string_view a_name) const
+		{
+			return std::ranges::any_of(SourceOf(a_fx).lowered.resources, [&](const auto& a_slot) { return a_slot.name == a_name; });
+		}
+
+		/** @brief enbeffectprepass.fx on a_scene, with a_gbuffer as its normals and mask when it reads them. */
+		ChainResult Prepass(const PlanImage& a_scene, std::string_view a_output, std::string_view a_temp, std::string_view a_gbuffer)
+		{
+			Names names{ { "TextureOriginal", a_scene } };
+			if (Reads(Fx::PrePass, "TextureNormal") || Reads(Fx::PrePass, "TextureMask")) {
+				const PlanImage target = Tex(a_gbuffer);
+				const std::uint32_t region = Region(sizeof(GBufferConstants));
+				chain->writes.push_back({ .kind = RegionWrite::Kind::GBuffer, .offset = region });
+				Request(std::string(kGBufferKey), GBufferDesc);
+				CsDraw("prepass-gbuffer", std::string(kGBufferKey), target, FindSpec(a_gbuffer)->size,
+					{ { PlanBind::Kind::Srv, { PlanImage::Kind::Normals } }, { PlanBind::Kind::Srv, { PlanImage::Kind::Masks } }, { PlanBind::Kind::Latch, {}, region } });
+				names.push_back({ "TextureNormal", target });
+				names.push_back({ "TextureMask", target });
+			}
+			return Sequence(Fx::PrePass, a_scene, a_output, a_temp, names);
+		}
+
+		/** @brief The prepass at the render size, on a corrected copy of kMAIN, with the correction taken back off its result. */
+		void PrepassBeforeUpscale()
+		{
+			chain = Before();
+			chain->runs[static_cast<std::size_t>(Fx::PrePass)] = true;
+			plan.chains[static_cast<std::size_t>(Part::Tonemap)].runs[static_cast<std::size_t>(Fx::PrePass)] = false;
+			const PlanImage color = Tex("RenderColor");
+			const std::uint32_t region = Region(sizeof(ColorCorrectionConstants));
+			chain->writes.push_back({ .kind = RegionWrite::Kind::ColorCorrection, .offset = region });
+			Request(std::string(kColorCorrectionCopyKey), [] { return ColorCorrectionCopyDesc(false); });
+			AddStep("color-correction", PlanCorrection{ color, region, { PlanImage::Kind::World }, false, kRenderSize });
+			const auto result = Prepass(color, "RenderTemp", "RenderTemp2", "RenderGBuffer");
+			if (result.executed) {
+				Request(std::string(kColorCorrectionInverseKey), [] { return ColorCorrectionCopyDesc(true); });
+				AddStep("color-correction-inverse", PlanCorrection{ color, region, Tex(result.inOutput ? "RenderTemp" : "RenderTemp2"), true, kRenderSize });
+				if (shape.mainCopies)
+					CopyTexture("copy-to-world", color, { PlanImage::Kind::World }, kRenderSize);
+				else
+					Copy("copy-to-world", color, { PlanImage::Kind::World }, shape.mainFormat, 0.0f);
+			}
+			state = {};
+			chain = &plan.chains[static_cast<std::size_t>(Part::Tonemap)];
+		}
+
+		PlanChain* Before() { return &plan.chains[static_cast<std::size_t>(Part::BeforeUpscale)]; }
+
 		/**
 		* @brief Copies a_source, the texture a_target names, into the PassInput row of its shape. @return The copy, or a_source when
 		* no row has that shape: Resolve then reads black for it, as D3D11 reads a view of the bound target.
@@ -1514,7 +1795,7 @@ namespace
 		PlanImage PassInput(std::string_view a_target, const PlanImage& a_source)
 		{
 			const auto* spec = FindSpec(a_target);
-			for (const std::string_view row : { "PassInput", "PassInputSDR", "PassInput1024" }) {
+			for (const std::string_view row : { "PassInput", "PassInputSDR", "PassInput1024", "RenderPassInput" }) {
 				const auto* copy = FindSpec(row);
 				if (copy->size != spec->size || copy->format != spec->format)
 					continue;
@@ -1534,7 +1815,7 @@ namespace
 			static constexpr std::pair<std::string_view, std::string_view> kDepthOfField[] = { { "TextureAperture", "DofAperture" },
 				{ "TextureApertureSwap", "DofApertureHistory" }, { "TextureReadFocus", "DofReadFocus" }, { "TextureFocus", "DofFocus" },
 				{ "TextureFocusSwap", "DofFocusHistory" } };
-			if (a_fx == Fx::PostPass)
+			if (a_fx == Fx::PostPass || a_fx == Fx::Underwater)
 				return kPostPass;
 			if (a_fx == Fx::DepthOfField)
 				return kDepthOfField;
@@ -1557,6 +1838,8 @@ namespace
 		std::set<std::string, std::less<>> requested;
 		PassState state;     // what the passes so far left set for the next .fx pass
 		PlanImage aperture;  // none means black, when DoF wrote none
+		When when = When::Always;
+		PlanChain* chain = &plan.chains[static_cast<std::size_t>(Part::Tonemap)];
 	};
 
 	/** @brief A .fx pass's program: its text is lowered and compiled here. Null, with a_reason, when either fails. Any thread. */
@@ -1698,14 +1981,17 @@ struct ORGFxRuntime::Impl
 	RF::Observed<FxObserved> observed{ "Effects11.FxRuntime.Chain" };
 	// Declared at the first tonemap the graph can take: the programs on what is observed, the client on the display size too.
 	RF::DeclaredClientOf<Frame> client;
+	RF::DeclaredClientOf<Frame> prepassClient;
 	RF::DeclaredProgram<FxPlan> programs;
 	std::shared_ptr<ProgramStore> store = std::make_shared<ProgramStore>();
 	std::uint64_t generation = 0;  // Invalidate's count
 	// The plan this frame's schedule holds. Every registration's commit runs it, since the client taps by id.
 	std::shared_ptr<Frame> heldFrame;
+	std::shared_ptr<Frame> heldPrepass;
 	// Why a frame drew no chain, each reason logged once. The game's own tonemap draws then.
 	Util::ReasonLog noChainFrames{ "[ORG] Effects11 draws no chain this frame" };
 	bool activeNow = false;
+	bool prepassNow = false;
 	bool declaredOwner = false;  // what the client's declared gave at the last Begin
 	std::uint32_t ranFrame = UINT32_MAX;
 	Res frameInput;
@@ -1834,7 +2120,7 @@ struct ORGFxRuntime::Impl
 					for (const auto& [used, texture] : a_frame.transients)
 						if (used == a_image.index)
 							return AP::TextureOf(*texture);
-					auto texture = textures.Make(spec, a_key.display);
+					auto texture = textures.Make(spec, a_key.sizes);
 					if (!texture)
 						break;
 					a_frame.transients.emplace_back(a_image.index, texture);
@@ -1873,6 +2159,16 @@ struct ORGFxRuntime::Impl
 				a_frame.files.push_back(e.files[a_image.index]);
 				return AP::TextureOf(*a_frame.files.back());
 			}
+		case PlanImage::Kind::World:
+			return FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGETS::kMAIN));
+		case PlanImage::Kind::WorldDepth:
+			return FrameAnchors::EngineTexture(FrameAnchors::Depth(RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN));
+		case PlanImage::Kind::Normals:
+			return FrameAnchors::EngineTexture(FrameAnchors::Colour(NORMALROUGHNESS));
+		case PlanImage::Kind::Masks:
+			return FrameAnchors::EngineTexture(FrameAnchors::Colour(MASKS));
+		case PlanImage::Kind::Underwater:
+			return FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGETS::kUNDERWATER_MASK));
 		case PlanImage::Kind::None:
 			break;
 		}
@@ -1884,26 +2180,30 @@ struct ORGFxRuntime::Impl
 	std::shared_ptr<Frame> Assemble(const ClientKey& a_key)
 	{
 		const auto& plan = *a_key.plan;
+		const auto& chain = plan.Chain(a_key.part);
 		auto frame = std::make_shared<Frame>();
-		frame->width = a_key.display.width;
-		frame->height = a_key.display.height;
-		frame->runs = plan.runs;
+		frame->width = a_key.sizes.display.width;
+		frame->height = a_key.sizes.display.height;
+		frame->runs = chain.runs;
 		frame->input = a_key.observed.input;
 		frame->output = a_key.observed.output;
-		frame->fxPasses = plan.fxPasses;
-		frame->latchBytes = plan.latchBytes;
-		frame->latch = RenderGraph::MakeLatch("cs.effects11.latch", (std::max)(plan.latchBytes, kRegionAlignment));
+		frame->fxPasses = chain.fxPasses;
+		frame->latchBytes = chain.latchBytes;
+		const std::string id = a_key.part == Part::Tonemap ? kClientId : kPrepassClientId;
+		frame->latch = RenderGraph::MakeLatch(id + ".latch", (std::max)(chain.latchBytes, kRegionAlignment));
+		if (const auto gated = std::ranges::count_if(chain.steps, [](const PlanStep& a_step) { return a_step.when != When::Always; }))
+			frame->gate = RenderGraph::RunGate::Create(id + ".gate", static_cast<std::uint32_t>(gated));
 		for (std::size_t i = 0; i < kEffects; ++i) {
-			if (!plan.runs[i])
+			if (!chain.runs[i])
 				continue;
 			const auto& e = *a_key.observed.loaded[i];
 			frame->effects[i] = { e.owner, e.compiled, e.source->lowered.regions, e.source->lowered.valuesSize, e.screenSize, e.screenSizeBytes };
 		}
-		const auto width = [&](std::uint32_t a_size) { return a_size == kDisplaySize ? frame->width : a_size; };
-		const auto height = [&](std::uint32_t a_size) { return a_size == kDisplaySize ? frame->height : a_size; };
+		const auto width = [&](std::uint32_t a_size) { return a_key.sizes.Of(a_size).width; };
+		const auto height = [&](std::uint32_t a_size) { return a_key.sizes.Of(a_size).height; };
 		const auto texture = [&](const PlanImage& a_image) { return TextureFor(a_image, a_key, *frame); };
 
-		frame->writes = plan.writes;
+		frame->writes = chain.writes;
 		for (auto& write : frame->writes) {
 			if (write.kind != RegionWrite::Kind::FxValues)
 				continue;
@@ -1919,7 +2219,13 @@ struct ORGFxRuntime::Impl
 			frame->steps.push_back(std::move(a_step));
 			frame->stepNames.push_back(a_name);
 		};
-		for (const auto& step : plan.steps) {
+		const auto gateOf = [&](const PlanStep& a_step, std::uint32_t a_vertices) -> std::optional<std::uint32_t> {
+			if (a_step.when == When::Always)
+				return std::nullopt;
+			frame->gateEntries.push_back({ a_step.when, a_vertices });
+			return static_cast<std::uint32_t>(frame->gateEntries.size() - 1);
+		};
+		for (const auto& step : chain.steps) {
 			if (const auto* fx = std::get_if<PlanFxDraw>(&step.work)) {
 				auto draw = std::make_shared<DrawSpec>();
 				draw->name = fx->label;
@@ -1929,6 +2235,10 @@ struct ORGFxRuntime::Impl
 				draw->height = height(fx->size);
 				draw->vertexCount = OrgFx::kQuadVertexCount;
 				draw->blendFactor = fx->blendFactor;
+				if (const auto entry = gateOf(step, draw->vertexCount)) {
+					draw->gate = frame->gate;
+					draw->gateEntry = *entry;
+				}
 				draw->push = fx->push;
 				for (auto& word : draw->push) {
 					if (word.kind == PushWord::Kind::Input) {
@@ -1942,7 +2252,7 @@ struct ORGFxRuntime::Impl
 				}
 				add(step.name, std::shared_ptr<const DrawSpec>(std::move(draw)));
 			} else if (const auto* quad = std::get_if<PlanDraw>(&step.work)) {
-				AP::Draw draw{ .name = step.name, .program = plan.raster.at(quad->program), .target = texture(quad->target) };
+				AP::Draw draw{ .name = step.name, .program = plan.raster.at(quad->program), .target = texture(quad->target), .gate = gateOf(step, 3) };
 				if (quad->size)
 					draw.viewport = { .width = width(*quad->size), .height = height(*quad->size) };
 				for (const auto& bind : quad->bindings)
@@ -1956,30 +2266,42 @@ struct ORGFxRuntime::Impl
 					case PlanBind::Kind::Latch:
 						draw.bindings.push_back(AP::Bind::Latch(bind.offset));
 						break;
+					case PlanBind::Kind::CloudShadows:
+						draw.bindings.push_back(AP::Bind::Published(ORGCloudShadows::kOcclusionId, static_cast<std::uint32_t>(org::SRVViewType::TextureCube)));
+						break;
 					}
 				add(step.name, std::move(draw));
 			} else if (const auto* copy = std::get_if<PlanCopy>(&step.work)) {
 				// A whole copy takes the size of the versions it is recorded for. A resize can record this chain once more for the new ones,
 				// before the chain made for them switches in.
-				const bool whole = copy->size == kDisplaySize;
-				add(step.name, AP::Copy{ .name = step.name, .source = texture(copy->source), .target = texture(copy->target), .width = whole ? 0 : width(copy->size), .height = whole ? 0 : height(copy->size) });
+				const bool whole = copy->size == kDisplaySize || copy->size == kRenderSize;
+				add(step.name, AP::Copy{ .name = step.name, .source = texture(copy->source), .target = texture(copy->target), .width = whole ? 0 : width(copy->size), .height = whole ? 0 : height(copy->size), .gate = gateOf(step, 3) });
 			} else if (const auto* correction = std::get_if<PlanCorrection>(&step.work)) {
+				std::vector<AP::Bind> bindings;
+				if (correction->source)
+					bindings.push_back(AP::Bind::Srv(texture(correction->source)));
+				bindings.push_back(AP::Bind::Uav(texture(correction->target)));
+				bindings.push_back(AP::Bind::Latch(correction->region));
+				const auto key = correction->inverse ? kColorCorrectionInverseKey : correction->source ? kColorCorrectionCopyKey : kColorCorrectionKey;
 				add(step.name, AP::Dispatch{ .name = step.name,
-								   .program = plan.compute.at(std::string(kColorCorrectionKey)),
-								   .bindings = { AP::Bind::Uav(texture(correction->target)), AP::Bind::Latch(correction->region) },
-								   .groups = { (frame->width + 7) / 8, (frame->height + 7) / 8, 1 } });
+								   .program = plan.compute.at(std::string(key)),
+								   .bindings = std::move(bindings),
+								   .groups = { (width(correction->size) + 7) / 8, (height(correction->size) + 7) / 8, 1 } });
 			}
 		}
 		return frame;
 	}
 
 	/** @brief The registration for a plan, in a_client. False, with a_failure, when the builder refuses a step. */
-	bool MakeClient(const std::shared_ptr<Frame>& a_frame, FrameAnchors::ClientDesc& a_client, std::string& a_failure)
+	bool MakeClient(const std::shared_ptr<Frame>& a_frame, Part a_part, FrameAnchors::ClientDesc& a_client, std::string& a_failure)
 	{
+		const bool tonemap = a_part == Part::Tonemap;
 		FrameAnchors::ClientDesc desc{};
-		desc.id = kClientId;
+		desc.id = tonemap ? kClientId : kPrepassClientId;
 		const auto latch = std::shared_ptr<const org::LatchBlock>(a_frame->latch);
-		AP::Builder builder(FrameAnchors::Anchor::Tonemap, kClientId, kFirstOrder, latch);
+		AP::Builder builder(tonemap ? FrameAnchors::Anchor::Tonemap : FrameAnchors::Anchor::Upscale, desc.id, tonemap ? kFirstOrder : kPrepassOrder, latch, a_frame->gate);
+		if (a_frame->gate)
+			desc.gates = { a_frame->gate };
 		for (std::size_t i = 0; i < a_frame->steps.size(); ++i) {
 			// The number keeps names unique and in plan order.
 			const auto name = fmt::format("{:03}.{}", i, a_frame->stepNames[i]);
@@ -2020,14 +2342,17 @@ struct ORGFxRuntime::Impl
 				self.impl->declaredOwner = owner;
 			return owner;
 		};
-		desc.active = [] {
+		desc.active = [tonemap] {
 			const auto& self = ORGFxRuntime::Get();
-			return self.impl && self.impl->activeNow;
+			return self.impl && (tonemap ? self.impl->activeNow : self.impl->prepassNow);
 		};
 		// The newest registration's commit runs for the one the schedule holds (it taps by id), so it writes the held plan.
-		desc.commit = [](const FrameAnchors::Point&) {
-			if (auto& self = ORGFxRuntime::Get(); self.impl && self.impl->heldFrame)
-				self.impl->SafeCommit(*self.impl->heldFrame);
+		desc.commit = [tonemap](const FrameAnchors::Point&) {
+			auto& self = ORGFxRuntime::Get();
+			if (!self.impl)
+				return;
+			if (const auto& held = tonemap ? self.impl->heldFrame : self.impl->heldPrepass)
+				self.impl->SafeCommit(*held, tonemap);
 		};
 		// A schedule that still holds an older plan taps as it, and that plan is committed, so a new plan never drops a frame to the game's tonemap.
 		a_client = std::move(desc);
@@ -2064,6 +2389,7 @@ struct ORGFxRuntime::Impl
 		// Fixed for the session once ImageSpace is set up, which is before the first tonemap.
 		if (const auto pair = RenderGraph::Engine::ImageSpace::AdaptedLuminanceTargets(); pair.twins[0] && pair.twins[1])
 			shape.adaptedFormat = pair.format;
+		shape.cloudShadows = shape.effects[static_cast<std::size_t>(Fx::SunSprite)].source && globals::features::cloudShadows.loaded && ORGCloudShadows::Get().IsActive();
 		return shape;
 	}
 
@@ -2071,22 +2397,27 @@ struct ORGFxRuntime::Impl
 	FxPlanKey PlanFor(const RF::Inputs& a_in) const
 	{
 		const auto* seen = observed.Get(a_in);
-		return { seen ? ShapeOf(*seen) : FxShape{}, CommonDefines::Resolve() };
+		auto shape = seen ? ShapeOf(*seen) : FxShape{};
+		shape.prepassBeforeUpscale = shape.effects[static_cast<std::size_t>(Fx::PrePass)].source && RF::Vars::UpscalesFromRenderSize(a_in.Get(RF::Vars::UpscaleMethod()));
+		return { std::move(shape), CommonDefines::Resolve() };
 	}
 
 	/**
 	* @brief The client's key for a revision's values: the plan built for them. Nullopt while no chain runs. The revision started once
 	* the plan was built, so it is there.
 	*/
-	std::optional<ClientKey> KeyFor(const RF::Inputs& a_in) const
+	std::optional<ClientKey> KeyFor(const RF::Inputs& a_in, Part a_part) const
 	{
 		const auto* seen = observed.Get(a_in);
 		if (!seen || !seen->ready || !seen->effects[static_cast<std::size_t>(Fx::Effect)].source)
 			return std::nullopt;
 		auto plan = programs.For(a_in);
-		if (!plan || !plan->draws)
+		if (!plan || !plan->draws || (a_part == Part::BeforeUpscale && !plan->Chain(a_part).fxPasses))
 			return std::nullopt;
-		return ClientKey{ std::move(plan), *seen, DisplayOf(a_in), RenderGraph::Engine::Targets::DisplayFill::WorldAtDisplaySize(a_in) };
+		auto sizes = SizesOf(a_in);
+		if (a_part == Part::Tonemap)
+			sizes.render = {};
+		return ClientKey{ std::move(plan), *seen, a_part, sizes, RenderGraph::Engine::Targets::DisplayFill::WorldAtDisplaySize(a_in) };
 	}
 
 	/** @brief The make function: builds the chain for a_key. Null is fatal (Frame/Declare.h), so the reason is logged first. */
@@ -2096,7 +2427,7 @@ struct ORGFxRuntime::Impl
 		try {
 			const auto started = std::chrono::steady_clock::now();
 			const auto frame = Assemble(a_key);
-			if (MakeClient(frame, a_client, failure)) {
+			if (MakeClient(frame, a_key.part, a_client, failure)) {
 				std::string effectsList;
 				for (std::size_t i = 0; i < kEffects; ++i)
 					if (frame->runs[i])
@@ -2105,6 +2436,7 @@ struct ORGFxRuntime::Impl
 				logger::info("[ORG] Effects11: FX chain built for the next revision: {} passes ({} from .fx: {}), {} programs, {} latch bytes, {}x{}, in {:.0f} ms{}",
 					frame->steps.size(), frame->fxPasses, effectsList, a_key.plan->raster.size() + a_key.plan->compute.size(),
 					frame->latchBytes, frame->width, frame->height, ms,
+					a_key.part == Part::BeforeUpscale                     ? "; before the upscaler" :
 					!frame->adapted[0]                                    ? "" :
 					frame->runs[static_cast<std::size_t>(Fx::Adaptation)] ? "; its adaptation goes into ImageSpace's adapted pair" :
 																			"; ImageSpace's adapted pair gets a neutral 1.0");
@@ -2163,12 +2495,29 @@ struct ORGFxRuntime::Impl
 			Fatal("its linear sampler could not be made");
 		// The first plan is empty (nothing is observed yet), so the declaration builds nothing. Later plans build on the lane.
 		programs = RF::DeclareProgram(
-			"Effects11::FxChain", RF::DependsOn(observed.Var()), [this](const RF::Inputs& a_in) { return PlanFor(a_in); },
+			"Effects11::FxChain", RF::DependsOn(observed.Var(), RF::Vars::UpscaleMethod()), [this](const RF::Inputs& a_in) { return PlanFor(a_in); },
 			[store = store, device = org::host::Device(*RenderGraphRuntime::Get().Host())](const FxPlanKey& a_key) { return BuildPlan(*store, device, a_key); });
-		client = RF::DeclareClient<ClientKey, Frame>(
-			kClientId, RF::DependsOn(RF::Vars::DisplaySize(), RF::Vars::RenderSize(), observed.Var()), [this](const RF::Inputs& a_in) { return KeyFor(a_in); },
-			[this](const ClientKey& a_key, FrameAnchors::ClientDesc& a_client) -> std::shared_ptr<Frame> { return Make(a_key, a_client); });
+		const auto declare = [this](const char* a_id, Part a_part) {
+			return RF::DeclareClient<ClientKey, Frame>(
+				a_id, RF::DependsOn(RF::Vars::DisplaySize(), RF::Vars::RenderSize(), RF::Vars::UpscaleMethod(), observed.Var()),
+				[this, a_part](const RF::Inputs& a_in) { return KeyFor(a_in, a_part); },
+				[this](const ClientKey& a_key, FrameAnchors::ClientDesc& a_client) -> std::shared_ptr<Frame> { return Make(a_key, a_client); });
+		};
+		client = declare(kClientId, Part::Tonemap);
+		prepassClient = declare(kPrepassClientId, Part::BeforeUpscale);
 		logger::info("[ORG] Effects11: the FX chain's programs and client follow the frame revisions");
+	}
+
+	/** @brief The prepass chain the frame's schedule holds, drawn when Effects11 will own this frame's tonemap. */
+	void PreparePrepass()
+	{
+		prepassNow = false;
+		if (!prepassClient || !declaredOwner || globals::state->GetTonemapOwner() != State::TonemapOwner::kEffects11)
+			return;
+		heldPrepass = prepassClient.Held(FrameAnchors::Anchor::Upscale).Shared();
+		prepassNow = static_cast<bool>(heldPrepass);
+		if (prepassNow)
+			EffectManager::GetSingleton().UpdateLightParameters();
 	}
 
 	/** @brief Prepare catches what it throws. */
@@ -2191,26 +2540,26 @@ struct ORGFxRuntime::Impl
 	}
 
 	/** @brief Keeps what Commit throws inside the epoch's callback. It is fatal. */
-	void SafeCommit(Frame& a_frame)
+	void SafeCommit(Frame& a_frame, bool a_tonemap)
 	{
 		try {
-			Commit(a_frame);
+			Commit(a_frame, a_tonemap);
 		} catch (const std::exception& e) {
 			Fatal(fmt::format("the commit failed: {}", e.what()));
 		}
 	}
 
 	/** @brief The run's values for a_frame, the plan the run's graph holds. */
-	void Commit(Frame& a_frame)
+	void Commit(Frame& a_frame, bool a_tonemap)
 	{
-		const bool wrote = a_frame.latch && Write(a_frame);
+		const bool wrote = a_frame.latch && Write(a_frame, a_tonemap);
 		// Only a plan for this frame's targets replaces the game's tonemap.
-		if (wrote && a_frame.input == frameInput && a_frame.output == frameOutput)
+		if (a_tonemap && wrote && a_frame.input == frameInput && a_frame.output == frameOutput)
 			ranFrame = globals::state->frameCount;
 	}
 
 	/** @brief Runs EffectManager::UpdateEffectValues on each effect's values and copies them into the regions. */
-	bool Write(const Frame& a_shape)
+	bool Write(const Frame& a_shape, bool a_tonemap)
 	{
 		auto& manager = EffectManager::GetSingleton();
 		for (std::size_t i = 0; i < kEffects; ++i) {
@@ -2273,7 +2622,29 @@ struct ORGFxRuntime::Impl
 			case RegionWrite::Kind::Dither:
 				latch.WriteValue(run, write.offset, DitherConstants{ frameCount, write.amplitude, { 0, 0 } });
 				break;
+			case RegionWrite::Kind::GBuffer:
+				{
+					const auto render = Util::RenderSize();
+					const auto display = Util::DisplaySize();
+					const bool atDisplay = !a_tonemap || display.x <= 0.0f || display.y <= 0.0f;
+					latch.WriteValue(run, write.offset, GBufferConstants{ atDisplay ? float2{ 1.0f, 1.0f } : float2{ render.x / display.x, render.y / display.y }, {} });
+					break;
+				}
+			case RegionWrite::Kind::SunSprite:
+				latch.WriteValue(run, write.offset, ENBSunSprite::MaskConstants());
+				break;
+			case RegionWrite::Kind::UnderwaterMask:
+				latch.WriteValue(run, write.offset, UnderwaterMaskConstants{ Effects11::FrameBlock().partlyUnderwater ? 1.0f : 0.0f, {} });
+				break;
 			}
+		}
+		if (a_shape.gate) {
+			std::array<bool, static_cast<std::size_t>(When::Count)> open{};
+			open[static_cast<std::size_t>(When::SunInView)] = ENBSunSprite::IsSunInView();
+			open[static_cast<std::size_t>(When::Underwater)] = ENBUnderwater::IsCameraUnderwater();
+			for (std::uint32_t i = 0; i < a_shape.gateEntries.size(); ++i)
+				if (const auto& entry = a_shape.gateEntries[i]; open[static_cast<std::size_t>(entry.when)])
+					a_shape.gate->OpenDraw(i, entry.vertices);
 		}
 		return true;
 	}
@@ -2307,6 +2678,17 @@ void ORGFxRuntime::Prepare(const RenderGraph::Engine::TonemapTargets& a_targets)
 	}
 }
 
+void ORGFxRuntime::PrepareUpscale()
+{
+	if (!impl)
+		return;
+	try {
+		impl->PreparePrepass();
+	} catch (const std::exception& e) {
+		Fatal(e.what());
+	}
+}
+
 void ORGFxRuntime::Impl::PrepareFrame(const RenderGraph::Engine::TonemapTargets& a_targets)
 {
 	if (!RenderGraphRuntime::Get().Host())
@@ -2331,6 +2713,8 @@ void ORGFxRuntime::Impl::PrepareFrame(const RenderGraph::Engine::TonemapTargets&
 	const auto held = client.Held(FrameAnchors::Anchor::Tonemap);
 	heldFrame = held.Shared();
 	activeNow = static_cast<bool>(heldFrame);
+	if (activeNow)
+		EffectManager::GetSingleton().UpdateLightParameters();
 	if (activeNow && heldFrame->adapted[0])
 		PointLuminanceHistory();
 	if (!activeNow) {

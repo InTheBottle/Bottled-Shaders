@@ -257,6 +257,8 @@ public:
 		float4 sunBlend{ 0, 0, 0, 0 };   // its blend colour, alpha in w
 		float3 sunDirection{ 0, 0, 0 };  // Sky Sync's celestial direction
 		float3 sunOffset{ 0, 0, 0 };     // the sun root's offset from the sky root
+		bool hasSunLight = false;
+		float3 sunLightColor{ 0, 0, 0 };  // the sun light's diffuse
 
 		// The moon Sky Sync lights from (its Caster value; Zenith for none), its light colour and direction.
 		std::uint32_t moonCaster = 0;
@@ -267,6 +269,9 @@ public:
 		float sunBillboardTan = 425.0f / 400.0f;
 		float masserBillboardTan = 0.0f;
 		float secundaBillboardTan = 0.0f;
+
+		bool underwater = false;
+		bool partlyUnderwater = false;
 
 		float worldFOV = 0.0f;  // the drawn world FOV in degrees, fovOffset included (Util::GetWorldFOVDegrees)
 		RE::ImageSpaceData imageSpace{};           // the ImageSpace manager's data as it is (no base override)
@@ -279,7 +284,8 @@ public:
 			       gameHour == a_other.gameHour && currentWeather == a_other.currentWeather && previousWeather == a_other.previousWeather &&
 			       horizonColor == a_other.horizonColor && hasSun == a_other.hasSun && sunPlaced == a_other.sunPlaced &&
 			       sunVisibility == a_other.sunVisibility && sunBlendValid == a_other.sunBlendValid && sunBlend == a_other.sunBlend &&
-			       sunDirection == a_other.sunDirection && sunOffset == a_other.sunOffset && moonCaster == a_other.moonCaster &&
+			       sunDirection == a_other.sunDirection && sunOffset == a_other.sunOffset && hasSunLight == a_other.hasSunLight && sunLightColor == a_other.sunLightColor &&
+			       underwater == a_other.underwater && partlyUnderwater == a_other.partlyUnderwater && moonCaster == a_other.moonCaster &&
 			       moonColor == a_other.moonColor && moonDirection == a_other.moonDirection && sunBillboardTan == a_other.sunBillboardTan &&
 			       masserBillboardTan == a_other.masserBillboardTan && secundaBillboardTan == a_other.secundaBillboardTan && worldFOV == a_other.worldFOV &&
 			       std::memcmp(&imageSpace, &a_other.imageSpace, sizeof(imageSpace)) == 0 &&

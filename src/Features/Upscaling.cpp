@@ -40,6 +40,7 @@
 #include <format>
 #include <nlohmann/json.hpp>
 
+#include "Features/Effects11/ORG/ORGFxRuntime.h"
 #include "Features/PostProcessing.h"
 #include "FlickerScope/FlickerScope.h"
 
@@ -1085,6 +1086,7 @@ void Upscaling::Main_UpdateJitter::thunk(RE::BSGraphics::State* a_state)
 void Upscaling::AroundEndOfFrame(const std::function<void()>& a_effects)
 {
 	FrameAnchors::Run(FrameAnchors::Anchor::PostProcessing);
+	ORGFxRuntime::Get().PrepareUpscale();
 
 	auto& upscaling = globals::features::upscaling;
 	auto upscaleMethod = upscaling.FrameUpscaleMethod();

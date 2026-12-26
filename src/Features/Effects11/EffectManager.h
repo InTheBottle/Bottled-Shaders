@@ -7,7 +7,10 @@
 #include "Effects/ENBDepthOfField.h"
 #include "Effects/ENBEffect.h"
 #include "Effects/ENBEffectPostPass.h"
+#include "Effects/ENBEffectPrePass.h"
 #include "Effects/ENBLens.h"
+#include "Effects/ENBSunSprite.h"
+#include "Effects/ENBUnderwater.h"
 #include "Features/Effects11.h"
 
 enum class TimeOfDay1Index : int
@@ -56,15 +59,18 @@ public:
 	void UpdateCommonVariablesForEffect(Effect& effect);
 
 public:
+	ENBEffectPrePass enbEffectPrePass;
 	ENBDepthOfField enbDepthOfField;
 	ENBBloom enbBloom;
 	ENBLens enbLens;
 	ENBAdaptation enbAdaptation;
+	ENBSunSprite enbSunSprite;
 	ENBEffect enbEffect;
+	ENBUnderwater enbUnderwater;
 	ENBEffectPostPass enbEffectPostPass;
 
 	/** @brief Every preset effect, in execution order. */
-	auto AllEffects() { return std::to_array<EffectBase*>({ &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbEffect, &enbEffectPostPass }); }
+	auto AllEffects() { return std::to_array<EffectBase*>({ &enbEffectPrePass, &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbSunSprite, &enbEffect, &enbUnderwater, &enbEffectPostPass }); }
 
 	// Common variable data (updated once, applied to all effects)
 	struct CommonVariableData
@@ -102,6 +108,9 @@ public:
 		uint32_t useAdaptation = 0xFFFFFFFF;
 		uint32_t useDepthOfField = 0xFFFFFFFF;
 		uint32_t usePostPass = 0xFFFFFFFF;
+		uint32_t usePrepass = 0xFFFFFFFF;
+		uint32_t useSunGlare = 0xFFFFFFFF;
+		uint32_t useUnderwater = 0xFFFFFFFF;
 
 		uint32_t enableMultipleWeathers = 0xFFFFFFFF;
 		uint32_t enableLocationWeather = 0xFFFFFFFF;
@@ -131,6 +140,9 @@ public:
 
 	bool performanceMode = false;
 
+	/** @brief Fills ENB LightParameters with the sun's position in this frame's world view, in NDC (xy, -1..1, y up), and visibility (w). */
+	void UpdateLightParameters();
+
 	/**
 	 * @brief Writes this frame's values into the effect's variables: weather and time-of-day blending, the common ENB variables, the
 	 * extern bindings and the effect's own. The ORG FX runtime copies the values into its passes' regions.
@@ -150,8 +162,6 @@ private:
 
 	/** @brief Fills ENB tempInfo1 (cursor position, menu flag, button mask) and tempInfo2 (last left/right click). */
 	void UpdateCursorData();
-	/** @brief Fills ENB LightParameters with the sun's position in this frame's world view, in NDC (xy, -1..1, y up), and visibility (w). */
-	void UpdateLightParameters();
 	bool initialized = false;
 
 	float averageFps = 60.0f;
