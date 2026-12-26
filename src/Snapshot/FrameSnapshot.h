@@ -212,6 +212,7 @@ namespace Snapshot
 		ExponentialHeightFog,    // Features/ExponentialHeightFog.h, ExponentialHeightFog::Block
 		WaterEffects,            // Features/WaterEffects.h, WaterEffects::Block
 		SnowCover,               // Features/SnowCover.h, SnowCover::Block
+		CapsuleShadows,          // Features/CapsuleShadows.h, CapsuleShadows::Block
 		PrecipitationOcclusion,  // Snapshot/PrecipitationOcclusion.h, Snapshot::PrecipitationOcclusion::Block
 		// The post group: post-processing, upscaling and the other non-DCLF features.
 		GrassCollision,      // Features/GrassCollision.h, GrassCollision::Block

@@ -431,10 +431,6 @@ void Deferred::DeferredPasses()
 		dynamicCubemaps.UpdateCubemap();
 	}
 
-	auto& capsuleShadows = globals::features::capsuleShadows;
-	if (capsuleShadows.loaded)
-		capsuleShadows.Draw();
-
 	// Matches SKYLIGHTING_COVERAGE_REGISTER in DeferredCompositeCS.hlsl; t16-t20 are physical sky
 	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 21;
 
@@ -834,6 +830,9 @@ std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool
 
 	if (globals::features::ibl.loaded)
 		defines.push_back({ "IBL", nullptr });
+
+	if (globals::features::capsuleShadows.loaded)
+		defines.push_back({ "CAPSULE_SHADOWS", nullptr });
 
 	// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
 	// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).

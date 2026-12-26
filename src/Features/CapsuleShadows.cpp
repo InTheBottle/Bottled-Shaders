@@ -1,12 +1,30 @@
+// volk must precede every Vulkan header in this translation unit.
+#include <rhi_interop_vulkan.h>
+
 #include "CapsuleShadows.h"
 
 #include "Deferred.h"
-#include "Features/TerrainBlending.h"
 #include "Globals.h"
+#include "RenderGraph/AnchorPasses.h"
+#include "RenderGraph/ComputeProgram.h"
+#include "RenderGraph/Fatal.h"
+#include "RenderGraph/Frame/Variables.h"
+#include "RenderGraph/FrameAnchors.h"
+#include "RenderGraph/GraphResources.h"
+#include "RenderGraph/ProgramService.h"
+#include "RenderGraph/PublishedResources.h"
+#include "RenderGraph/RenderGraphRuntime.h"
+#include "RenderGraph/RunGate.h"
+#include "RenderGraph/ShaderBindings.h"
+#include "RenderGraph/SharedConstants.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Holders.h"
+#include "Snapshot/Publication.h"
 #include "State.h"
-#include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
+
+#include <Render/LatchBlock.h>
 
 #define I18N_KEY_PREFIX "feature.capsule_shadows."
 
@@ -30,6 +48,15 @@ namespace
 	constexpr uint32_t kForgetFrames = 120;
 	constexpr float kLightClearanceStart = 8.0f;
 	constexpr float kLightClearanceEnd = 24.0f;
+
+	constexpr const char* kClientId = "cs.capsule-shadows";
+
+	// CAPSULE_SHADOWS_RESOURCES order
+	struct PushBlock
+	{
+		SharedConstants::Handles shared;
+		ShaderBindings::Handle depth, normalRoughness, occlusion, frame;
+	};
 
 	struct BoneSegment
 	{
@@ -87,39 +114,59 @@ namespace
 	}
 }
 
+void CapsuleShadows::PostPostLoad()
+{
+	Snapshot::RegisterCapture(&CapsuleShadows::Capture);
+	Snapshot::Holders::Register({ .name = "CapsuleShadows.Bones", .bound = Snapshot::Holders::Bound::World, .side = Snapshot::Holders::Side::Game,
+		.count = [] { return Snapshot::Holders::Count{ .items = globals::features::capsuleShadows.actorStates.size() }; },
+		.holds = "a nearby character's root and the skeleton nodes its capsules follow",
+		.end = [] { globals::features::capsuleShadows.actorStates.clear(); } });
+}
+
 void CapsuleShadows::SetupResources()
 {
-	auto createStructured = [](eastl::unique_ptr<Buffer>& a_buffer, D3D11_BUFFER_DESC a_desc, uint32_t a_count, const char* a_name) {
-		a_buffer = eastl::make_unique<Buffer>(a_desc, nullptr, a_name);
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.FirstElement = 0;
-		srvDesc.Buffer.NumElements = a_count;
-		a_buffer->CreateSRV(srvDesc);
+	using namespace RenderGraph::Frame;
+	const auto halfSize = [](const Inputs& a_in) {
+		const auto render = a_in.Get(Vars::RenderSize());
+		return D3D11_TEXTURE2D_DESC{ .Width = std::max((render.width + 1) / 2, 1u), .Height = std::max((render.height + 1) / 2, 1u), .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8_UNORM, .SampleDesc = { .Count = 1 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS };
 	};
+	occlusion = DeclareTexture2D(std::string(kOcclusionId), SizedDesc2D{ DependsOn(Vars::RenderSize()), halfSize },
+		GraphResources::Options{ .lifetime = GraphResources::Lifetime::Persistent, .birth = Birth::Zero() });
+	PublishedResources::Publish(*occlusion);
 
-	createStructured(capsuleBuffer, StructuredBufferDesc<Capsule>(kMaxCapsules, false, true), kMaxCapsules, "CapsuleShadows::Capsules");
-	createStructured(actorBuffer, StructuredBufferDesc<ActorData>(kMaxActors, false, true), kMaxActors, "CapsuleShadows::Actors");
-	frameConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FrameData>(), "CapsuleShadows::FrameData");
-}
-
-void CapsuleShadows::ClearShaderCache()
-{
-	computeShader = nullptr;
-	shaderCompileFailed = false;
-}
-
-ID3D11ComputeShader* CapsuleShadows::GetShader()
-{
-	if (!computeShader && !shaderCompileFailed) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::terrainBlending.loaded)
-			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-		computeShader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\CapsuleShadows\\CapsuleShadowsCS.hlsl", defines, "cs_5_0")));
-		shaderCompileFailed = !computeShader;
-	}
-	return computeShader.get();
+	const auto program = RenderGraph::Programs::Queue("CapsuleShadows",
+		ComputeProgram::Desc{ .source = "CapsuleShadows/CapsuleShadowsCS.hlsl", .constantWords = ShaderBindings::Words<PushBlock>() });
+	const auto latch = RenderGraph::MakeLatch("cs.capsule-shadows.latch", sizeof(FrameData));
+	const auto gate = RenderGraph::RunGate::Create("cs.capsule-shadows.dispatch", 1);
+	client = DeclareClient<Vars::Extent2D>(
+		kClientId, DependsOn(Vars::RenderSize()),
+		[](const Inputs& a_in) -> std::optional<Vars::Extent2D> { return a_in.Get(Vars::RenderSize()); },
+		[this, program, latch, gate](const Vars::Extent2D& a_size, FrameAnchors::ClientDesc& a_client) {
+			using namespace RenderGraph::AnchorPasses;
+			Builder builder(FrameAnchors::Anchor::DeferredPasses, kClientId, 300, latch, gate);
+			builder.Add(Dispatch{ .name = "draw",
+				.program = program.Get(),
+				.bindings = { Bind::Shared(), Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Depth(RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY))),
+					Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Colour(NORMALROUGHNESS))), Bind::Uav(*occlusion), Bind::Constants(0) },
+				.gate = 0,
+				.mayNotWrite = true });
+			a_client.id = kClientId;
+			a_client.passes = builder.TakeOrFatal("Capsule Shadows");
+			a_client.sharedConstants = true;
+			a_client.gates = { gate };
+			a_client.registerResources = [occlusion = occlusion](org::RenderGraph& a_graph) { occlusion->Register(a_graph); };
+			a_client.commit = [latch, gate, a_size, drawn = std::make_shared<bool>(false)](const FrameAnchors::Point&) {
+				const auto* block = globals::features::capsuleShadows.loaded ? Snapshot::CurrentBlock<Block>() : nullptr;
+				const bool any = block && block->frame.ActorCount > 0;
+				// one more run with no actors clears the last ones
+				if (!std::exchange(*drawn, any) && !any) {
+					return;
+				}
+				latch->WriteValue(RenderGraph::RunGate::Current(), 0, any ? block->frame : FrameData{});
+				gate->OpenDispatch(0, (a_size.width + 15) / 16, (a_size.height + 15) / 16, 1);
+			};
+			return true;
+		});
 }
 
 void CapsuleShadows::CollectLights()
@@ -127,13 +174,13 @@ void CapsuleShadows::CollectLights()
 	lights.clear();
 	sunLuminance = 0.0f;
 
-	auto sky = globals::game::sky;
+	auto sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
 	if (sky && !Util::IsInterior()) {
 		const auto& sun = sky->skyColor[RE::TESWeather::ColorTypes::kSunlight];
 		sunLuminance = (sun.red + sun.green + sun.blue) / 3.0f;
 	}
 
-	auto smState = globals::game::smState;
+	auto smState = CS_ENGINE_READ(ShadowLights, CapturePoint, globals::game::smState);
 	auto sceneNode = smState ? smState->shadowSceneNode[0] : nullptr;
 	if (!sceneNode)
 		return;
@@ -173,35 +220,6 @@ bool CapsuleShadows::FindDominantLight(const RE::NiPoint3& a_position, const RE:
 	return best > kMinLightWeight;
 }
 
-void CapsuleShadows::ReleaseBones(ActorState& a_state)
-{
-	if (a_state.root)
-		pendingRelease.push_back(std::move(a_state.root));
-	for (auto& bone : a_state.bones) {
-		if (bone)
-			pendingRelease.push_back(std::move(bone));
-	}
-}
-
-void CapsuleShadows::ForgetAllActors()
-{
-	for (auto& [formID, state] : actorStates)
-		ReleaseBones(state);
-	actorStates.clear();
-}
-
-void CapsuleShadows::FlushReleases()
-{
-	if (pendingRelease.empty())
-		return;
-	if (auto* tasks = SKSE::GetTaskInterface()) {
-		tasks->AddTask([nodes = std::move(pendingRelease)]() mutable { nodes.clear(); });
-		pendingRelease = {};
-	} else {
-		pendingRelease.clear();
-	}
-}
-
 void CapsuleShadows::RefreshBones(ActorState& a_state, RE::NiAVObject* a_root)
 {
 	if (a_state.root.get() == a_root)
@@ -216,7 +234,6 @@ void CapsuleShadows::RefreshBones(ActorState& a_state, RE::NiAVObject* a_root)
 		return result;
 	}();
 
-	ReleaseBones(a_state);
 	a_state.root = RE::NiPointer<RE::NiAVObject>(a_root);
 	for (size_t i = 0; i < kSkeletonNodes; ++i)
 		a_state.bones[i] = RE::NiPointer<RE::NiAVObject>(a_root->GetObjectByName(names[i]));
@@ -242,7 +259,7 @@ uint32_t CapsuleShadows::AddSkeletonCapsules(const ActorState& a_state, float a_
 			endPoint = end->world.translate;
 		}
 
-		auto& capsule = capsules[capsuleCount++];
+		auto& capsule = frame.Capsules[capsuleCount++];
 		capsule.A = ToFloat3(startPoint);
 		capsule.B = ToFloat3(endPoint);
 		capsule.Radius = kHumanoidSegments[i].radius * a_scale;
@@ -264,7 +281,7 @@ void CapsuleShadows::AddBoundCapsule(RE::Actor* a_actor, RE::NiAVObject* a_root)
 	const RE::NiPoint3 forward{ std::sin(heading), std::cos(heading), 0.0f };
 	const RE::NiPoint3& center = a_root->worldBound.center;
 
-	auto& capsule = capsules[capsuleCount++];
+	auto& capsule = frame.Capsules[capsuleCount++];
 	capsule.A = ToFloat3(center - forward * (clamped * 0.55f));
 	capsule.B = ToFloat3(center + forward * (clamped * 0.55f));
 	capsule.Radius = clamped * 0.4f;
@@ -283,7 +300,7 @@ void CapsuleShadows::AddActor(RE::Actor* a_actor, float a_deltaTime)
 
 	auto& state = actorStates[a_actor->GetFormID()];
 	const bool fresh = state.frame == 0;
-	state.frame = globals::state->frameCount;
+	state.frame = captureCount;
 	RefreshBones(state, root);
 
 	const uint32_t firstCapsule = capsuleCount;
@@ -296,7 +313,7 @@ void CapsuleShadows::AddActor(RE::Actor* a_actor, float a_deltaTime)
 
 	RE::NiPoint3 lightPosition = center;
 	float dominance = 0.0f;
-	const std::span<const Capsule> body(capsules.data() + firstCapsule, capsuleCount - firstCapsule);
+	const std::span<const Capsule> body(frame.Capsules.data() + firstCapsule, capsuleCount - firstCapsule);
 	const bool lit = FindDominantLight(center, root, body, lightPosition, dominance);
 
 	const float blend = 1.0f - std::exp(-a_deltaTime / kLightSmoothing);
@@ -311,7 +328,7 @@ void CapsuleShadows::AddActor(RE::Actor* a_actor, float a_deltaTime)
 	for (const auto& capsule : body)
 		extent = std::max(extent, std::max(center.GetDistance(ToNiPoint3(capsule.A)), center.GetDistance(ToNiPoint3(capsule.B))) + capsule.Radius);
 
-	auto& actor = actors[actorCount++];
+	auto& actor = frame.Actors[actorCount++];
 	actor.Center = ToFloat3(center);
 	actor.BoundRadius = shadowLength + extent;
 	actor.ShadowLength = shadowLength;
@@ -322,20 +339,34 @@ void CapsuleShadows::AddActor(RE::Actor* a_actor, float a_deltaTime)
 	actor.CapsuleCount = capsuleCount - firstCapsule;
 }
 
-void CapsuleShadows::Prepass()
+void CapsuleShadows::Capture(Snapshot::Builder& a_builder)
 {
-	actorCount = 0;
-	capsuleCount = 0;
-
-	if (!settings.Enabled || (settings.AmbientStrength <= 0.0f && settings.ShadowStrength <= 0.0f) || globals::state->isLoadingMenuOpen) {
-		ForgetAllActors();
-		FlushReleases();
+	auto& self = globals::features::capsuleShadows;
+	if (!self.loaded) {
 		return;
 	}
+	const std::scoped_lock lock(self.settingsLock);
+	self.frame = {};
+	self.actorCount = 0;
+	self.capsuleCount = 0;
+	const auto& settings = self.settings;
+	if (settings.Enabled && (settings.AmbientStrength > 0.0f || settings.ShadowStrength > 0.0f) && !a_builder.Built().menus.loading) {
+		self.Collect();
+	} else {
+		self.actorStates.clear();
+	}
+	self.frame.ActorCount = self.actorCount;
+	self.frame.AmbientStrength = settings.AmbientStrength;
+	self.frame.ShadowStrength = settings.ShadowStrength;
+	a_builder.Set(Block{ self.frame });
+}
 
+void CapsuleShadows::Collect()
+{
 	const RE::NiPoint3 eye = Util::GetEyePosition();
 	const float maxDistanceSq = settings.MaxDistance * settings.MaxDistance;
 
+	++captureCount;
 	candidates.clear();
 	auto consider = [&](RE::ActorPtr a_actor) {
 		if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDisabled())
@@ -345,160 +376,41 @@ void CapsuleShadows::Prepass()
 			candidates.emplace_back(distanceSq, std::move(a_actor));
 	};
 
-	auto camera = RE::PlayerCamera::GetSingleton();
-	if (auto player = globals::game::player; player && !(camera && camera->IsInFirstPerson()))
+	auto camera = CS_ENGINE_READ(Camera, CapturePoint, RE::PlayerCamera::GetSingleton());
+	if (auto player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player); player && !(camera && camera->IsInFirstPerson()))
 		consider(RE::ActorPtr(player));
-	if (auto lists = RE::ProcessLists::GetSingleton()) {
+	if (auto lists = CS_ENGINE_READ(Data, CapturePoint, RE::ProcessLists::GetSingleton())) {
 		for (auto& handle : lists->highActorHandles)
 			consider(handle.get());
 	}
 
 	if (candidates.empty()) {
-		ForgetAllActors();
-		FlushReleases();
+		actorStates.clear();
 		return;
 	}
 
 	const size_t count = std::min<size_t>(candidates.size(), kMaxActors);
 	std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(), [](const auto& a_lhs, const auto& a_rhs) { return a_lhs.first < a_rhs.first; });
 
-	const float deltaTime = std::clamp(RE::GetSecondsSinceLastFrame(), 1e-4f, 0.1f);
+	const float deltaTime = std::clamp(CS_ENGINE_READ(Timer, CapturePoint, RE::GetSecondsSinceLastFrame()), 1e-4f, 0.1f);
 	CollectLights();
 	for (size_t i = 0; i < count; ++i)
 		AddActor(candidates[i].second.get(), deltaTime);
 	candidates.clear();
 
-	const uint32_t frame = globals::state->frameCount;
+	const uint32_t now = captureCount;
 	for (auto it = actorStates.begin(); it != actorStates.end();) {
-		if (it->second.frame + kForgetFrames < frame) {
-			ReleaseBones(it->second);
+		if (it->second.frame + kForgetFrames < now) {
 			it = actorStates.erase(it);
 		} else {
 			++it;
 		}
 	}
-	FlushReleases();
-
-	if (actorCount == 0 || !capsuleBuffer || !actorBuffer)
-		return;
-
-	auto context = globals::d3d::context;
-	D3D11_MAPPED_SUBRESOURCE mapped{};
-	DX::ThrowIfFailed(context->Map(capsuleBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-	memcpy_s(mapped.pData, sizeof(Capsule) * kMaxCapsules, capsules.data(), sizeof(Capsule) * capsuleCount);
-	context->Unmap(capsuleBuffer->resource.get(), 0);
-
-	DX::ThrowIfFailed(context->Map(actorBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-	memcpy_s(mapped.pData, sizeof(ActorData) * kMaxActors, actors.data(), sizeof(ActorData) * actorCount);
-	context->Unmap(actorBuffer->resource.get(), 0);
-}
-
-bool CapsuleShadows::EnsureTexture(uint32_t a_width, uint32_t a_height)
-{
-	if (occlusionTexture && occlusionTexture->desc.Width == a_width && occlusionTexture->desc.Height == a_height)
-		return true;
-
-	occlusionTexture.reset();
-
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = a_width;
-	desc.Height = a_height;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R8G8_UNORM;
-	desc.SampleDesc = { 1, 0 };
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = 1;
-
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	uavDesc.Format = desc.Format;
-	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-
-	try {
-		occlusionTexture = eastl::make_unique<Texture2D>(desc, "CapsuleShadows::Occlusion");
-		occlusionTexture->CreateSRV(srvDesc);
-		occlusionTexture->CreateUAV(uavDesc);
-	} catch (const std::exception& e) {
-		logger::error("[CapsuleShadows] Failed to create the occlusion texture ({}), turning Capsule Shadows off", e.what());
-		occlusionTexture.reset();
-		settings.Enabled = false;
-		return false;
-	}
-	return true;
-}
-
-void CapsuleShadows::Draw()
-{
-	occlusionValid = false;
-	if (actorCount == 0 || !frameConstants)
-		return;
-
-	auto shader = GetShader();
-	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	if (!shader || !context || !renderer)
-		return;
-
-	auto main = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
-	auto normalRoughness = renderer->GetRuntimeData().renderTargets[NORMALROUGHNESS];
-	auto sceneDepth = Util::GetCurrentSceneDepthSRV(false);
-	if (!main.texture || !normalRoughness.SRV || !sceneDepth)
-		return;
-
-	D3D11_TEXTURE2D_DESC mainDesc{};
-	REX::W32::AsReal(main.texture)->GetDesc(&mainDesc);
-	if (!EnsureTexture(std::max((mainDesc.Width + 1) / 2, 1u), std::max((mainDesc.Height + 1) / 2, 1u)))
-		return;
-
-	FrameData frame{};
-	frame.ActorCount = actorCount;
-	frame.AmbientStrength = settings.AmbientStrength;
-	frame.ShadowStrength = settings.ShadowStrength;
-	frameConstants->Update(frame);
-
-	TracyD3D11Zone(globals::state->tracyCtx, "Capsule Shadows");
-	globals::profiler->BeginPass("CapsuleShadows");
-
-	ID3D11Buffer* frameBuffer = frameConstants->CB();
-	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	ID3D11ShaderResourceView* resources[4] = { sceneDepth, REX::W32::AsReal(normalRoughness.SRV), capsuleBuffer->srv.get(), actorBuffer->srv.get() };
-	ID3D11UnorderedAccessView* output = occlusionTexture->uav.get();
-
-	context->CSSetConstantBuffers(0, 1, &frameBuffer);
-	context->CSSetConstantBuffers(5, 2, sharedBuffers);
-	context->CSSetShaderResources(0, 4, resources);
-	context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-	context->CSSetShader(shader, nullptr, 0);
-
-	const float2 resolution = Util::RenderSize();
-	const uint32_t width = (static_cast<uint32_t>(resolution.x) + 1) / 2;
-	const uint32_t height = (static_cast<uint32_t>(resolution.y) + 1) / 2;
-	context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-
-	ID3D11ShaderResourceView* nullResources[4] = {};
-	ID3D11UnorderedAccessView* nullOutput = nullptr;
-	ID3D11Buffer* nullBuffer = nullptr;
-	context->CSSetShaderResources(0, 4, nullResources);
-	context->CSSetUnorderedAccessViews(0, 1, &nullOutput, nullptr);
-	context->CSSetConstantBuffers(0, 1, &nullBuffer);
-	context->CSSetShader(nullptr, nullptr, 0);
-
-	globals::profiler->EndPass();
-	occlusionValid = true;
-}
-
-ID3D11ShaderResourceView* CapsuleShadows::GetOcclusionSRV() const
-{
-	return occlusionValid && occlusionTexture ? occlusionTexture->srv.get() : nullptr;
 }
 
 void CapsuleShadows::DrawSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 
 	ImGui::SliderFloat(T(TKEY("ambient_strength"), "Contact Strength"), &settings.AmbientStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -516,6 +428,7 @@ void CapsuleShadows::DrawSettings()
 
 void CapsuleShadows::LoadSettings(json& o_json)
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = o_json;
 	const Settings defaults{};
 	auto sanitize = [](float& a_value, float a_default, float a_min, float a_max) {
@@ -533,6 +446,7 @@ void CapsuleShadows::SaveSettings(json& o_json)
 
 void CapsuleShadows::RestoreDefaultSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = {};
 }
 

@@ -1,6 +1,8 @@
 #pragma once
 
-#include "Buffer.h"
+#include "Feature.h"
+#include "RenderGraph/Frame/Declare.h"
+#include "Snapshot/FrameSnapshot.h"
 
 #include <span>
 
@@ -9,7 +11,6 @@ struct CapsuleShadows : Feature
 	virtual inline std::string GetName() override { return "Capsule Shadows"; }
 	virtual std::string GetDisplayName() override { return T("feature.capsule_shadows.name", "Capsule Shadows"); }
 	virtual inline std::string GetShortName() override { return "CapsuleShadows"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kShadows; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
@@ -55,29 +56,43 @@ struct CapsuleShadows : Feature
 	};
 	static_assert(sizeof(ActorData) == 48);
 
+	// CapsuleShadowsFrame in CapsuleShadowsCS.hlsl
 	struct FrameData
 	{
-		uint ActorCount;
-		float AmbientStrength;
-		float ShadowStrength;
-		float pad;
+		uint ActorCount = 0;
+		float AmbientStrength = 0.0f;
+		float ShadowStrength = 0.0f;
+		float pad = 0.0f;
+		std::array<ActorData, kMaxActors> Actors{};
+		std::array<Capsule, kMaxCapsules> Capsules{};
 	};
-	static_assert(sizeof(FrameData) % 16 == 0);
+	static_assert(sizeof(FrameData) == 16 + 48 * kMaxActors + 32 * kMaxCapsules);
+
+	/** @brief The frame's actors, captured on the game thread. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::CapsuleShadows;
+		FrameData frame;
+
+		bool operator==(const Block& a_other) const { return std::memcmp(&frame, &a_other.frame, sizeof(frame)) == 0; }
+	};
+
+	/** @brief Contact darkening in x, light shadow in y, at half the render size. */
+	static constexpr std::string_view kOcclusionId = "CapsuleShadows::Occlusion";
 
 	Settings settings;
 
 	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
-	virtual void Prepass() override;
+	virtual void PostPostLoad() override;
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
-	void Draw();
-	ID3D11ShaderResourceView* GetOcclusionSRV() const;
-
 private:
+	// settings, between the menu on the render thread and the capture
+	std::mutex settingsLock;
+
 	struct NearbyLight
 	{
 		const RE::NiAVObject* node = nullptr;
@@ -91,37 +106,27 @@ private:
 		RE::NiPoint3 position;
 		float strength = 0.0f;
 		uint32_t frame = 0;
-		RE::NiPointer<RE::NiAVObject> root;
-		std::array<RE::NiPointer<RE::NiAVObject>, kSkeletonNodes> bones;
+		RE::NiPointer<RE::NiAVObject> root;                                 // holder: CapsuleShadows.Bones
+		std::array<RE::NiPointer<RE::NiAVObject>, kSkeletonNodes> bones;  // holder: CapsuleShadows.Bones
 	};
 
+	static void Capture(Snapshot::Builder& a_builder);
+	void Collect();
 	void CollectLights();
 	void AddActor(RE::Actor* a_actor, float a_deltaTime);
 	uint32_t AddSkeletonCapsules(const ActorState& a_state, float a_scale);
 	void RefreshBones(ActorState& a_state, RE::NiAVObject* a_root);
-	void ReleaseBones(ActorState& a_state);
-	void ForgetAllActors();
-	void FlushReleases();
 	void AddBoundCapsule(RE::Actor* a_actor, RE::NiAVObject* a_root);
 	bool FindDominantLight(const RE::NiPoint3& a_position, const RE::NiAVObject* a_root, std::span<const Capsule> a_body, RE::NiPoint3& a_light, float& a_dominance) const;
-	bool EnsureTexture(uint32_t a_width, uint32_t a_height);
-	ID3D11ComputeShader* GetShader();
 
 	std::vector<NearbyLight> lights;
-	std::vector<std::pair<float, RE::ActorPtr>> candidates;
+	std::vector<std::pair<float, RE::ActorPtr>> candidates;  // holder: CapsuleShadows.Bones
 	std::unordered_map<RE::FormID, ActorState> actorStates;
-	std::vector<RE::NiPointer<RE::NiAVObject>> pendingRelease;
-	std::array<Capsule, kMaxCapsules> capsules{};
-	std::array<ActorData, kMaxActors> actors{};
+	FrameData frame{};
+	uint32_t captureCount = 0;
 	uint32_t capsuleCount = 0;
 	uint32_t actorCount = 0;
 	float sunLuminance = 0.0f;
-	bool occlusionValid = false;
-
-	eastl::unique_ptr<Texture2D> occlusionTexture;
-	eastl::unique_ptr<Buffer> capsuleBuffer;
-	eastl::unique_ptr<Buffer> actorBuffer;
-	eastl::unique_ptr<ConstantBuffer> frameConstants;
-	winrt::com_ptr<ID3D11ComputeShader> computeShader;
-	bool shaderCompileFailed = false;
+	RenderGraph::Frame::DeclaredTexture2D occlusion;
+	RenderGraph::Frame::DeclaredClient client;
 };

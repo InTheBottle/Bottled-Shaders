@@ -37,7 +37,8 @@
 	X(EXTERN, Texture2D<sh2>, EnvIBLTexture, 14)                \
 	X(EXTERN, Texture2D<sh2>, SkyIBLTexture, 15)                \
 	X(EXTERN, Texture3D<uint>, SkylightingProbeCoverage, 21)    \
-	X(EXTERN, Texture2D<float>, SkylightingZenithDepth, 22)
+	X(EXTERN, Texture2D<float>, SkylightingZenithDepth, 22)     \
+	X(SRV, Texture2D<unorm float2>, CapsuleOcclusionTexture, 26)
 ORG_PUSH_BLOCK(DEFERRED_COMPOSITE_RESOURCES(ORG_HANDLE))
 
 #include "Common/BRDF.hlsli"
@@ -51,8 +52,6 @@ ORG_PUSH_BLOCK(DEFERRED_COMPOSITE_RESOURCES(ORG_HANDLE))
 DEFERRED_COMPOSITE_RESOURCES(ORG_RESOURCE)
 
 #if defined(CAPSULE_SHADOWS)
-Texture2D<unorm float2> CapsuleOcclusionTexture : register(t26);
-
 float2 UpsampleCapsuleOcclusion(uint2 pixel)
 {
 	uint2 size;

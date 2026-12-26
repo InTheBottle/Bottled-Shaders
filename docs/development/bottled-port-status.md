@@ -15,7 +15,6 @@ feature's row here, when its port lands.
 | Radiance Cascades | Compute in `Prepass`, a voxel grid drawn with D3D11 | Compute passes; the voxel grid needs a view set ([view-sets.md](./view-sets.md)) or the ray scene ([ray-scene.md](./ray-scene.md)) |
 | Radiance Reflections | Compute after Radiance Cascades | Compute passes, after Radiance Cascades |
 | Neural Rendering | Compute, `SetupGeometry`, draws in `RenderPassImmediately` | Compute passes and a per-object record value |
-| Capsule Shadows | Compute into the shadow mask | One compute pass. Its capsules come from actors, so they need a snapshot block |
 | Particle Simulation | Compute and draws inside `RenderEffects` | Compute passes and a draw family |
 | Heat Haze, Rainbows, Procedural Lightning, Procedural Night Sky | Draws inside `RenderEffects` | A pass each at the same point of the frame, with sky and weather values from a snapshot block |
 | Camera FX, Night Eye | Passes around `Main::PostProcessing` and the interface | Stages in Post Processing's chain |

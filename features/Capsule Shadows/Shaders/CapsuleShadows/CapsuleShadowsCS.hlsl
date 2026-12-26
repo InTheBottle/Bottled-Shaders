@@ -1,7 +1,5 @@
-#include "Common/FrameBuffer.hlsli"
-#include "Common/GBuffer.hlsli"
-#include "Common/Math.hlsli"
-#include "Common/SharedData.hlsli"
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
 
 struct Capsule
 {
@@ -23,24 +21,29 @@ struct ActorData
 	float pad;
 };
 
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> DepthTexture : register(t0);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t0);
-#endif
-Texture2D<unorm float3> NormalRoughnessTexture : register(t1);
-StructuredBuffer<Capsule> Capsules : register(t2);
-StructuredBuffer<ActorData> Actors : register(t3);
-
-RWTexture2D<unorm float2> OcclusionRW : register(u0);
-
-cbuffer CapsuleShadowsFrame : register(b0)
+struct CapsuleShadowsFrame
 {
 	uint ActorCount;
 	float AmbientStrength;
 	float ShadowStrength;
 	float pad0;
+	ActorData Actors[8];
+	Capsule Capsules[96];
 };
+
+#define CAPSULE_SHADOWS_RESOURCES(X)                           \
+	X(SHARED, ConstantBuffer, Shared, 0)                       \
+	X(SRV, Texture2D<float>, DepthTexture, 0)                  \
+	X(SRV, Texture2D<unorm float3>, NormalRoughnessTexture, 1) \
+	X(UAV, RWTexture2D<unorm float2>, OcclusionRW, 0)          \
+	X(CBUFFER, CapsuleShadowsFrame, Frame, 0)
+ORG_PUSH_BLOCK(CAPSULE_SHADOWS_RESOURCES(ORG_HANDLE))
+
+#include "Common/FrameBuffer.hlsli"
+#include "Common/GBuffer.hlsli"
+#include "Common/Math.hlsli"
+#include "Common/SharedData.hlsli"
+CAPSULE_SHADOWS_RESOURCES(ORG_RESOURCE)
 
 static const float PenumbraSlope = 0.12;
 static const float SelfMaskStart = 0.5;
@@ -93,11 +96,7 @@ float GetLightVisibility(float3 position, float3 toLight, float lightDistance, f
 	float2 occlusion = 0.0;
 
 	float depth = DepthTexture[pixel];
-#if defined(REVERSE_Z)
-	bool isSky = depth <= 1e-6;
-#else
 	bool isSky = depth >= 0.999999;
-#endif
 
 	if (!isSky && all(pixel < uint2(SharedData::BufferDim.xy))) {
 		float2 uv = (float2(pixel) + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
@@ -110,9 +109,9 @@ float GetLightVisibility(float3 position, float3 toLight, float lightDistance, f
 		float ambient = 1.0;
 		float shadow = 1.0;
 
-		[loop] for (uint actorIndex = 0; actorIndex < ActorCount; actorIndex++)
+		[loop] for (uint actorIndex = 0; actorIndex < ORG_CB(Frame).ActorCount; actorIndex++)
 		{
-			ActorData actor = Actors[actorIndex];
+			ActorData actor = ORG_CB(Frame).Actors[actorIndex];
 			float3 fromCenter = position - actor.Center;
 			if (dot(fromCenter, fromCenter) > actor.BoundRadius * actor.BoundRadius)
 				continue;
@@ -125,7 +124,7 @@ float GetLightVisibility(float3 position, float3 toLight, float lightDistance, f
 			float bodyGap = 1e6;
 			[loop] for (uint maskIndex = actor.FirstCapsule; maskIndex < lastCapsule; maskIndex++)
 			{
-				Capsule capsule = Capsules[maskIndex];
+				Capsule capsule = ORG_CB(Frame).Capsules[maskIndex];
 				float gap = length(position - ClosestPointOnSegment(position, capsule.A, capsule.B)) - capsule.Radius;
 				bodyGap = min(bodyGap, gap / max(capsule.Radius, 1.0));
 			}
@@ -137,7 +136,7 @@ float GetLightVisibility(float3 position, float3 toLight, float lightDistance, f
 			float actorShadow = 1.0;
 			[loop] for (uint capsuleIndex = actor.FirstCapsule; capsuleIndex < lastCapsule; capsuleIndex++)
 			{
-				Capsule capsule = Capsules[capsuleIndex];
+				Capsule capsule = ORG_CB(Frame).Capsules[capsuleIndex];
 				actorAmbient *= GetAmbientVisibility(position, normal, capsule);
 				[branch] if (actor.LightStrength > 0.0)
 					actorShadow = min(actorShadow, GetLightVisibility(position, toLight, lightDistance, max(actor.ShadowLength, 1.0), capsule));
@@ -147,7 +146,7 @@ float GetLightVisibility(float3 position, float3 toLight, float lightDistance, f
 			shadow *= lerp(1.0, actorShadow, saturate(actor.LightStrength) * actorWeight * facing);
 		}
 
-		occlusion = float2((1.0 - ambient) * AmbientStrength, (1.0 - shadow) * ShadowStrength);
+		occlusion = float2((1.0 - ambient) * ORG_CB(Frame).AmbientStrength, (1.0 - shadow) * ORG_CB(Frame).ShadowStrength);
 	}
 
 	OcclusionRW[dispatchID.xy] = occlusion;

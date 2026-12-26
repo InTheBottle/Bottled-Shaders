@@ -366,6 +366,7 @@
                     "SSGI",
                     "IBL",
                     "PHYSICAL_SKY",
+                    "CAPSULE_SHADOWS",
                     "TERRAIN_BLENDING"
                 ]
             },
