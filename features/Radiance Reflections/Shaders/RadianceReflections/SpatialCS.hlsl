@@ -4,15 +4,26 @@
 // silhouettes and creases), and by a gaussian whose width follows roughness relative to the cutoff
 // and how far the reflection travelled (ContactSpread), narrowing as the pixel's history grows.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// Stats: frames accumulated (TemporalCS)
+#define RR_SPATIAL_RESOURCES(X)                    \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RRConstants, RRPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float4>, Source, 0)           \
+	X(SRV, Texture2D<float>, Depth, 1)             \
+	X(SRV, Texture2D<float4>, NormalRough, 2)      \
+	X(SRV, Texture2D<float>, HitDist, 3)           \
+	X(SRV, Texture2D<float4>, Stats, 4)            \
+	X(UAV, RWTexture2D<float4>, OutFiltered, 0)
+ORG_PUSH_BLOCK(RR_SPATIAL_RESOURCES(ORG_HANDLE))
+
 #include "RadianceReflections/Common.hlsli"
 
-Texture2D<float4> Source : register(t0);
-Texture2D<float> Depth : register(t1);
-Texture2D<float4> NormalRough : register(t2);
-Texture2D<float> HitDist : register(t3);
-Texture2D<float4> Stats : register(t4);  // frames accumulated (TemporalCS)
-
-RWTexture2D<float4> OutFiltered : register(u0);
+RR_SPATIAL_RESOURCES(ORG_RESOURCE)
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= WorkSize))

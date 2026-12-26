@@ -1,38 +1,43 @@
-// Lists the voxel interior's surface sides (collect), their dispatch size (args) and the neighbours each one's surface carries on into (links).
+// Lists the voxel interior's surface sides (collect) and the neighbours each one's surface carries on into (links).
+
+#include "Common/OrgResources.hlsli"
+
+// SideStarts: per brick, the sides listed before its own
+// OutSides: cell * kCellSides + side
+// OutLinks: per listed side: bits 0-3 its neighbours, 4-7 the side read of each, 8-9 the axis it faces along
+#define RC_SIDES_RESOURCES(X)                      \
+	X(EXTERN, RCVoxelConstants, RCVoxels, 2)        \
+	X(SRV, StructuredBuffer<uint>, BrickCoords, 0)  \
+	X(SRV, StructuredBuffer<uint>, CellInfo, 1)     \
+	X(SRV, Texture3D<uint>, BrickMap, 2)            \
+	X(SRV, StructuredBuffer<uint>, SideStarts, 3)   \
+	X(SRV, StructuredBuffer<uint>, Sides, 4)        \
+	X(UAV, RWStructuredBuffer<uint>, OutSides, 0)   \
+	X(UAV, RWStructuredBuffer<uint>, OutLinks, 1)
+ORG_PUSH_BLOCK(RC_SIDES_RESOURCES(ORG_HANDLE))
 
 #include "RadianceCascades/Voxels.hlsli"
 
-StructuredBuffer<uint> BrickCoords : register(t0);
-StructuredBuffer<uint> CellInfo : register(t1);
-Texture3D<uint> BrickMap : register(t2);
-ByteAddressBuffer SideArgs : register(t3);
-StructuredBuffer<uint> Sides : register(t4);
-
-RWByteAddressBuffer OutSideArgs : register(u0);    // dispatch arguments, then at kSideCount the sides listed
-RWStructuredBuffer<uint> OutSides : register(u1);  // cell * kCellSides + side
-RWStructuredBuffer<uint> OutLinks : register(u2);  // per listed side: bits 0-3 its neighbours, 4-7 the side read of each, 8-9 the axis it faces along
+RC_SIDES_RESOURCES(ORG_RESOURCE)
 
 #include "RadianceCascades/VoxelGrid.hlsli"
+
+groupshared uint gSides[kBrickCells];
 
 [numthreads(kBrickCells, 1, 1)] void collect(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
 	const uint cell = gid.x * kBrickCells + gi;
 	const uint front = CellFront(CellInfo[cell]);
-	if (front == 0)
-		return;
-	const uint sides = TwoSided(front) ? 2 : 1;
-	uint at;
-	OutSideArgs.InterlockedAdd(kSideCount, sides, at);
+	const uint sides = front == 0 ? 0 : (TwoSided(front) ? 2 : 1);
+	gSides[gi] = sides;
+	GroupMemoryBarrierWithGroupSync();
+	uint at = SideStarts[gid.x];
+	[loop] for (uint before = 0; before < gi; ++before)
+		at += gSides[before];
 	[unroll] for (uint side = 0; side < kCellSides; ++side)
 	{
-		if (side < sides && at + side < BrickCap * kBrickCells)
+		if (side < sides && at + side < SideCount)
 			OutSides[at + side] = cell * kCellSides + side;
 	}
-}
-
-	[numthreads(1, 1, 1)] void args()
-{
-	const uint count = min(OutSideArgs.Load(kSideCount), BrickCap * kBrickCells);
-	OutSideArgs.Store4(0, uint4((count + kSideThreads - 1) / kSideThreads, 1, 1, count));
 }
 
 // Whether an exposed voxel at one cell's border along an axis meets one of the next cell's, at most a layer apart along the axis they face.
@@ -45,7 +50,7 @@ bool Carries(uint exposed, uint next, uint facing, uint along, bool up)
 }
 
 [numthreads(kSideThreads, 1, 1)] void links(uint entry : SV_DispatchThreadID) {
-	if (entry >= SideArgs.Load(kSideCount))
+	if (entry >= SideCount)
 		return;
 	const uint side = Sides[entry];
 	const uint cell = side / kCellSides;

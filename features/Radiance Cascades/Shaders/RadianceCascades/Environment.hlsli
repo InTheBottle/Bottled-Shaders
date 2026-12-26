@@ -11,6 +11,7 @@
 #endif
 
 #if defined(IBL)
+#	define IBL_DEFERRED
 #	include "IBL/IBL.hlsli"
 #endif
 

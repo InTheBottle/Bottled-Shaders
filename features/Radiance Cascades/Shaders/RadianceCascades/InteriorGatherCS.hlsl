@@ -1,23 +1,32 @@
 // The light arriving at every surface side of the voxel interior over six cones: cones walks them and records what they meet, hits sums the record.
 
+#include "Common/OrgResources.hlsli"
+
+// Sides: InteriorSidesCS
+// HitSpans: per listed side: its first word in Hits, brick hits | face hits << 16
+// Hits: per side its brick hits (share, brick, direction), then its face hits (face, share) in two words each
+// CellBounce: RGB9E5, kCellSides per cell; side 1 only where the cell has one
+#define RC_GATHER_RESOURCES(X)                        \
+	X(EXTERN, RCVoxelConstants, RCVoxels, 2)           \
+	X(SRV, StructuredBuffer<uint>, BrickCoords, 0)     \
+	X(SRV, StructuredBuffer<uint>, CellInfo, 1)        \
+	X(SRV, Texture3D<uint>, BrickMap, 2)               \
+	X(SRV, StructuredBuffer<uint>, Sides, 4)           \
+	X(SRV, StructuredBuffer<uint>, CellRadiance, 5)    \
+	X(SRV, StructuredBuffer<uint>, BrickMip, 6)        \
+	X(SRV, StructuredBuffer<uint2>, HitSpans, 7)       \
+	X(SRV, StructuredBuffer<uint>, Hits, 8)            \
+	X(UAV, RWStructuredBuffer<uint>, CellBounce, 0)    \
+	X(UAV, RWStructuredBuffer<uint2>, OutHitSpans, 1)  \
+	X(UAV, RWStructuredBuffer<uint>, HitWords, 2)      \
+	X(UAV, RWStructuredBuffer<uint>, OutHits, 3)
+ORG_PUSH_BLOCK(RC_GATHER_RESOURCES(ORG_HANDLE))
+
 #include "Common/Math.hlsli"
 #include "RadianceCascades/Interior.hlsli"
 #include "RadianceCascades/Voxels.hlsli"
 
-StructuredBuffer<uint> BrickCoords : register(t0);
-StructuredBuffer<uint> CellInfo : register(t1);
-Texture3D<uint> BrickMap : register(t2);
-ByteAddressBuffer SideArgs : register(t3);
-StructuredBuffer<uint> Sides : register(t4);  // InteriorSidesCS
-StructuredBuffer<uint> CellRadiance : register(t5);
-StructuredBuffer<uint> BrickMip : register(t6);
-StructuredBuffer<uint2> HitSpans : register(t7);  // per listed side: its first word in Hits, brick hits | face hits << 16
-ByteAddressBuffer Hits : register(t8);            // per side its brick hits (share, brick, direction), then its face hits (face, share) in two words each
-
-RWStructuredBuffer<uint> CellBounce : register(u0);  // RGB9E5, kCellSides per cell; side 1 only where the cell has one
-RWStructuredBuffer<uint2> OutHitSpans : register(u1);
-RWStructuredBuffer<uint> HitWords : register(u2);
-RWByteAddressBuffer OutHits : register(u3);
+RC_GATHER_RESOURCES(ORG_RESOURCE)
 
 static const uint kHitsCount = 1;  // HitPass, mirrors InteriorVoxels::HitPass
 static const uint kHitsWrite = 2;
@@ -52,7 +61,7 @@ void MeetBrick(uint brick, uint s, float share)
 	[branch] if (packed != 0)
 	{
 		[branch] if (HitPass == kHitsWrite && met.x < hitRoom.x)
-			OutHits.Store((hitStart.x + met.x) * 4, brick * 8 + s + (packed << kShareShift));
+			OutHits[hitStart.x + met.x] = brick * 8 + s + (packed << kShareShift);
 		++met.x;
 	}
 }
@@ -61,7 +70,10 @@ void MeetFace(uint face, float share)
 {
 	light += share * UnpackRadiance(CellRadiance[face]);
 	[branch] if (HitPass == kHitsWrite && met.y < hitRoom.y)
-		OutHits.Store2((hitStart.y + met.y * 2) * 4, uint2(face, asuint(share)));
+	{
+		OutHits[hitStart.y + met.y * 2] = face;
+		OutHits[hitStart.y + met.y * 2 + 1] = asuint(share);
+	}
 	++met.y;
 }
 
@@ -97,7 +109,7 @@ float ConeWeight(float3 n, float3 dir, uint k)
 }
 
 [numthreads(kSideThreads, 1, 1)] void cones(uint entry : SV_DispatchThreadID) {
-	if (entry >= SideArgs.Load(kSideCount))
+	if (entry >= SideCount)
 		return;
 	const uint side = Sides[entry];
 	const uint cell = side / kCellSides;
@@ -143,7 +155,7 @@ float ConeWeight(float3 n, float3 dir, uint k)
 
 	[numthreads(kSideThreads, 1, 1)] void hits(uint entry : SV_DispatchThreadID)
 {
-	if (entry >= SideArgs.Load(kSideCount))
+	if (entry >= SideCount)
 		return;
 	const uint2 span = HitSpans[entry];
 	const uint bricks = span.y & 0xFFFFu;
@@ -152,8 +164,9 @@ float ConeWeight(float3 n, float3 dir, uint k)
 	// four reads at once, waiting on memory is most of the cost
 	[loop] for (uint i = 0; i < bricks; i += 4)
 	{
-		const uint4 words = Hits.Load4((span.x + i) * 4);
-		const float4 shares = i + uint4(0, 1, 2, 3) < bricks ? UnpackShares(words) : 0.0;
+		const uint first = span.x + i;
+		const uint4 words = uint4(Hits[first], Hits[first + 1], Hits[first + 2], Hits[first + 3]);
+		const float4 shares = UnpackShares(words) * (float4)(i + uint4(0, 1, 2, 3) < bricks);
 		const uint4 at = ((words >> 3) & ((1u << (kShareShift - 3)) - 1u)) * kMipWords + (words & 7u);
 		sum += UnpackRadiance(BrickMip[at.x]) * shares.x;
 		sum += UnpackRadiance(BrickMip[at.y]) * shares.y;
@@ -162,7 +175,8 @@ float ConeWeight(float3 n, float3 dir, uint k)
 	}
 	[loop] for (uint j = 0; j < faces; j += 2)
 	{
-		const uint4 words = Hits.Load4((span.x + bricks + j * 2) * 4);
+		const uint first = span.x + bricks + j * 2;
+		const uint4 words = uint4(Hits[first], Hits[first + 1], Hits[first + 2], Hits[first + 3]);
 		const bool pair = j + 1 < faces;
 		sum += UnpackRadiance(CellRadiance[words.x]) * asfloat(words.y);
 		sum += UnpackRadiance(CellRadiance[pair ? words.z : words.x]) * (pair ? asfloat(words.w) : 0.0);

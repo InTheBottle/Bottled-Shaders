@@ -6,12 +6,6 @@
 #include "Common/ColorManagement.hlsli"
 #include "RadianceReflections/Common.hlsli"
 
-Texture3D<float3> FarRadiance : register(t5);       // exterior far layer, six ambient-cube faces stacked along z
-Texture2D<float4> RcLight : register(t6);           // full-resolution GI: rgb irradiance / pi (linear), a AO
-Texture2D<float4> RcCascade1 : register(t7);        // Mirrors RadianceCascades::ProbeSources::cascade1.
-Texture2D<float4> RcCascade1Open : register(t8);    // w: share that nothing on screen hides, xyz: w times its mean view direction
-Texture2D<float4> RcCascade1Moment : register(t9);  // xyz: the view directions its light arrives from, summed by luminance
-
 static const uint kProbeFar = 1;
 static const uint kProbeRcLight = 2;
 static const uint kProbeRcCascade = 4;

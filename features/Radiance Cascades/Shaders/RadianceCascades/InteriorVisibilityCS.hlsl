@@ -1,5 +1,30 @@
 // How much of a new or moved light (main) or of Interior Sun's (sun) reaches the voxel interior's surface cells; one group per brick, one thread per cell.
 
+#include "Common/OrgResources.hlsli"
+
+// CellInstance: instance + 1 of the mesh covering the cell
+// Lights: by slot
+// SlotKeys: the key each slot holds this frame, 0 when free
+// ShadowMaps: drawn earlier this frame
+// BrickLights: per brick, kBrickLights keys
+// CellVisibility: per cell, kVisibilityWords words: the share of each brick light arriving, four bits each
+// OutCellSun: per cell, the sun's share reaching each side, a byte each
+#define RC_VISIBILITY_RESOURCES(X)                            \
+	X(EXTERN, RCVoxelConstants, RCVoxels, 2)                   \
+	X(SRV, Texture3D<uint>, BrickMap, 0)                       \
+	X(SRV, StructuredBuffer<uint>, CellInfo, 1)                \
+	X(SRV, StructuredBuffer<uint>, CellInstance, 2)            \
+	X(SRV, StructuredBuffer<uint>, BrickCoords, 3)             \
+	X(SRV, StructuredBuffer<LightLimitFix::Light>, Lights, 4)  \
+	X(SRV, StructuredBuffer<uint>, SlotKeys, 5)                \
+	X(SRV, StructuredBuffer<Job>, Jobs, 6)                     \
+	X(SRV, Texture2DArray<float>, ShadowMaps, 7)               \
+	X(UAV, RWStructuredBuffer<uint>, BrickLights, 0)           \
+	X(UAV, RWStructuredBuffer<uint>, CellVisibility, 1)        \
+	X(UAV, RWStructuredBuffer<uint>, VoxelStats, 2)            \
+	X(UAV, RWStructuredBuffer<uint>, OutCellSun, 3)
+ORG_PUSH_BLOCK(RC_VISIBILITY_RESOURCES(ORG_HANDLE))
+
 #include "LightLimitFix/Attenuation.hlsli"
 #include "RadianceCascades/Voxels.hlsli"
 
@@ -16,19 +41,7 @@ struct Job
 	float4 mapRows[4];  // world to the light's clip space, row vectors (shadowmapDescriptors[0].lightTransform)
 };
 
-Texture3D<uint> BrickMap : register(t0);
-StructuredBuffer<uint> CellInfo : register(t1);
-StructuredBuffer<uint> CellInstance : register(t2);  // instance + 1 of the mesh covering the cell
-StructuredBuffer<uint> BrickCoords : register(t3);
-StructuredBuffer<LightLimitFix::Light> Lights : register(t4);  // by slot
-StructuredBuffer<uint> SlotKeys : register(t5);                // the key each slot holds this frame, 0 when free
-StructuredBuffer<Job> Jobs : register(t6);
-Texture2DArray<float> ShadowMaps : register(t7);  // drawn earlier this frame
-
-RWStructuredBuffer<uint> BrickLights : register(u0);     // per brick, kBrickLights keys
-RWStructuredBuffer<uint> CellVisibility : register(u1);  // per cell, kVisibilityWords words: the share of each brick light arriving, four bits each
-RWStructuredBuffer<uint> VoxelTotals : register(u2);     // debug counters since the build
-RWStructuredBuffer<uint> OutCellSun : register(u0);      // per cell, the sun's share reaching each side, a byte each
+RC_VISIBILITY_RESOURCES(ORG_RESOURCE)
 
 #include "RadianceCascades/VoxelGrid.hlsli"
 
@@ -56,13 +69,15 @@ struct Walk
 
 Walk StartWalk(float3 from, float3 dir)
 {
-	dir = abs(dir) < 1e-4 ? 1e-4 : dir;
+	const float3 flat = (float3)(abs(dir) < 1e-4);
+	dir = lerp(dir, 1e-4, flat);
 	const float3 inverse = 1.0 / dir;
+	const float3 forward = (float3)(dir > 0);
 	Walk walk;
 	walk.voxel = (int3)floor(from);
-	walk.stepDir = dir > 0 ? 1 : -1;
+	walk.stepDir = (int3)(forward * 2.0 - 1.0);
 	walk.tDelta = abs(inverse);
-	walk.tMax = (walk.voxel + (dir > 0 ? 1.0 : 0.0) - from) * inverse;
+	walk.tMax = (walk.voxel + forward - from) * inverse;
 	walk.share = 1.0;
 	walk.lastCut = kNoCut;
 	return walk;
@@ -325,7 +340,7 @@ bool FindAir(float3 lit, float3 n, out float3 air)
 	const uint entry = gEntry;
 	if (entry >= kBrickLights) {
 		if (gi == 0) {
-			InterlockedAdd(VoxelTotals[kStatClaimFails], 1u);
+			InterlockedAdd(VoxelStats[kStatClaimFails], 1u);
 		}
 		return;
 	}

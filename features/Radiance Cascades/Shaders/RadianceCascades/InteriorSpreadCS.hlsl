@@ -1,22 +1,28 @@
 // Averages the light each side of the voxel interior gathered with the neighbours its surface carries on into (InteriorSidesCS), one round per dispatch.
 
+#include "Common/OrgResources.hlsli"
+
+// Source: RGB9E5, kCellSides per cell
+#define RC_SPREAD_RESOURCES(X)                     \
+	X(EXTERN, RCVoxelConstants, RCVoxels, 2)        \
+	X(SRV, StructuredBuffer<uint>, BrickCoords, 0)  \
+	X(SRV, StructuredBuffer<uint>, CellInfo, 1)     \
+	X(SRV, Texture3D<uint>, BrickMap, 2)            \
+	X(SRV, StructuredBuffer<uint>, Sides, 4)        \
+	X(SRV, StructuredBuffer<uint>, Links, 5)        \
+	X(SRV, StructuredBuffer<uint>, Source, 6)       \
+	X(UAV, RWStructuredBuffer<uint>, Output, 0)
+ORG_PUSH_BLOCK(RC_SPREAD_RESOURCES(ORG_HANDLE))
+
 #include "RadianceCascades/Interior.hlsli"
 #include "RadianceCascades/Voxels.hlsli"
 
-StructuredBuffer<uint> BrickCoords : register(t0);
-StructuredBuffer<uint> CellInfo : register(t1);
-Texture3D<uint> BrickMap : register(t2);
-ByteAddressBuffer SideArgs : register(t3);
-StructuredBuffer<uint> Sides : register(t4);
-StructuredBuffer<uint> Links : register(t5);
-StructuredBuffer<uint> Source : register(t6);  // RGB9E5, kCellSides per cell
-
-RWStructuredBuffer<uint> Output : register(u0);
+RC_SPREAD_RESOURCES(ORG_RESOURCE)
 
 #include "RadianceCascades/VoxelGrid.hlsli"
 
 [numthreads(kSideThreads, 1, 1)] void main(uint entry : SV_DispatchThreadID) {
-	if (entry >= SideArgs.Load(kSideCount))
+	if (entry >= SideCount)
 		return;
 	const uint side = Sides[entry];
 	const uint links = Links[entry];

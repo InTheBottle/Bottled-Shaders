@@ -1,5 +1,38 @@
 // Builds the half-resolution inputs of the cascades: depth, normal, the surface pyramid's first level, and the lit radiance with last frame's bounce.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// SrcMasks: z: luminance of the ambient term in the lit target
+// PrevIrradiance: last frame's resolved indirect light, work grid
+// MotionVectors: full resolution, uv units
+// PrevDepthNormal: last frame's work-grid view z and normal
+// SrcMasks2: 1 - the skin AO Lighting divided out of the albedo on SSS skin
+// OutDepthNormal: x: view z, yzw: view normal
+// OutRadiance: a: coverage, 0 for sky and the first-person body
+// OutSurface: as Surface in CascadeCS
+#define RC_PREP_RESOURCES(X)                            \
+	X(SHARED, ConstantBuffer, Shared, 0)                \
+	X(EXTERN, RCConstants, RCPerPass, 1)                \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)       \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1)      \
+	X(SRV, Texture2D<float>, SrcDepth, 0)               \
+	X(SRV, Texture2D<float4>, SrcNormalRoughness, 1)    \
+	X(SRV, Texture2D<float4>, SrcRadiance, 2)           \
+	X(SRV, Texture2D<float4>, SrcAlbedo, 3)             \
+	X(SRV, Texture2D<float4>, SrcMasks, 4)              \
+	X(SRV, Texture2D<float4>, PrevIrradiance, 5)        \
+	X(SRV, Texture2D<float2>, MotionVectors, 6)         \
+	X(SRV, Texture2D<float4>, PrevDepthNormal, 8)       \
+	X(SRV, Texture2D<float>, SrcMasks2, 9)              \
+	X(UAV, RWTexture2D<float4>, OutDepthNormal, 0)      \
+	X(UAV, RWTexture2D<float4>, OutRadiance, 1)         \
+	X(UAV, RWTexture2D<uint2>, OutSurface, 2)           \
+	X(EXTERN, Texture3D<sh2>, SkylightingProbeArray, 7) \
+	X(EXTERN, Texture2D<sh2>, EnvIBLTexture, 14)        \
+	X(EXTERN, Texture2D<sh2>, SkyIBLTexture, 15)
+ORG_PUSH_BLOCK(RC_PREP_RESOURCES(ORG_HANDLE))
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
@@ -7,6 +40,7 @@
 #include "RadianceCascades/Common.hlsli"
 
 #if defined(IBL)
+#	define IBL_DEFERRED
 #	include "IBL/IBL.hlsli"
 #endif
 #if defined(SKYLIGHTING)
@@ -14,19 +48,7 @@
 #	include "Skylighting/Skylighting.hlsli"
 #endif
 
-Texture2D<float> SrcDepth : register(t0);
-Texture2D<float4> SrcNormalRoughness : register(t1);
-Texture2D<float4> SrcRadiance : register(t2);
-Texture2D<float4> SrcAlbedo : register(t3);
-Texture2D<float4> SrcMasks : register(t4);         // z: luminance of the ambient term in the lit target
-Texture2D<float4> PrevIrradiance : register(t5);   // last frame's resolved indirect light, work grid
-Texture2D<float2> MotionVectors : register(t6);    // full resolution, uv units
-Texture2D<float4> PrevDepthNormal : register(t8);  // last frame's work-grid view z and normal
-Texture2D<float> SrcMasks2 : register(t9);         // 1 - the skin AO Lighting divided out of the albedo on SSS skin
-
-RWTexture2D<float4> OutDepthNormal : register(u0);  // x: view z, yzw: view normal
-RWTexture2D<float4> OutRadiance : register(u1);     // a: coverage, 0 for sky and the first-person body
-RWTexture2D<uint2> OutSurface : register(u2);       // as Surface in CascadeCS
+RC_PREP_RESOURCES(ORG_RESOURCE)
 
 static const float kMaxSlope = 0.1;
 
@@ -133,7 +155,7 @@ float RelativeSlope(float centre, float before, float after)
 			float3 ambient = Color::RGBToYCoCg(ambientLight * float3(albedoRed[k], albedoGreen[k], albedoBlue[k]));
 			ambient.x = ambientLuminance[k];
 			ambient = max(0, Color::YCoCgToRGB(ambient));
-			const float3 ratio = ambient > 0 ? lit / ambient : 1.0;
+			const float3 ratio = float3(ambient.r > 0 ? lit.r / ambient.r : 1.0, ambient.g > 0 ? lit.g / ambient.g : 1.0, ambient.b > 0 ? lit.b / ambient.b : 1.0);
 			ambient *= min(1.0, min(ratio.x, min(ratio.y, ratio.z)));
 			scene += surface[k] * (lit - ambient * replaced);
 		}

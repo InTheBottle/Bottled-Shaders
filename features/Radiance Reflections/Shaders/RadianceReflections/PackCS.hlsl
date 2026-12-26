@@ -6,27 +6,33 @@
 // The filter's width follows the surface's roughness relative to the cutoff and how far the
 // reflection travelled (ContactSpread): mirrors and contact points stay sharp.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+#define RR_PACK_RESOURCES(X)                          \
+	X(SHARED, ConstantBuffer, Shared, 0)              \
+	X(EXTERN, RRConstants, RRPerPass, 1)              \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)     \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1)    \
+	X(SRV, Texture2D<float>, FullDepth, 0)            \
+	X(SRV, Texture2D<float>, Depth, 1)                \
+	X(SRV, Texture2D<float4>, Reflection, 2)          \
+	X(SRV, Texture2D<float4>, NormalRough, 3)         \
+	X(SRV, Texture2D<float>, HitDist, 4)              \
+	X(SRV, Texture2D<float4>, FullNormalRoughness, 5) \
+	X(UAV, RWTexture2D<float4>, OutPacked, 0)
+ORG_PUSH_BLOCK(RR_PACK_RESOURCES(ORG_HANDLE))
+
 #include "Common/GBuffer.hlsli"
 #include "RadianceReflections/Common.hlsli"
 
-Texture2D<float> FullDepth : register(t0);
-Texture2D<float> Depth : register(t1);
-Texture2D<float4> Reflection : register(t2);
-Texture2D<float4> NormalRough : register(t3);
-Texture2D<float> HitDist : register(t4);
-Texture2D<float4> FullNormalRoughness : register(t5);
-
-RWTexture2D<float4> OutPacked : register(u0);
+RR_PACK_RESOURCES(ORG_RESOURCE)
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
-	// The full-resolution dynamic region; WorkSize * 2 falls a pixel short when it is odd.
-	uint2 packedSize;
-	OutPacked.GetDimensions(packedSize.x, packedSize.y);
-	const uint2 fullSize = min((uint2)round(FullUVScale * (float2)packedSize), packedSize);
-	if (any(dtid.xy >= fullSize))
+	if (any(dtid.xy >= FullSize))
 		return;
 
-	const float2 fullUV = (dtid.xy + 0.5) / (float2)fullSize;
+	const float2 fullUV = (dtid.xy + 0.5) / (float2)FullSize;
 	const float viewZ = SharedData::GetScreenDepth(FullDepth.SampleLevel(samplerPointClamp, fullUV * FullUVScale, 0));
 
 	const float2 grid = fullUV * (float2)WorkSize - 0.5;

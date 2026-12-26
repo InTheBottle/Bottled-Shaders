@@ -16,6 +16,11 @@ namespace DirectX
 	struct Image;
 }
 
+namespace GraphResources
+{
+	class Texture2D;
+}
+
 /**
 * @brief Terrain Shadows' shadow update as an EarlyPrepass pass.
 *
@@ -67,6 +72,9 @@ public:
 
 	/** @brief Whether a heightmap was set, so kShadowHeightId is that heightmap's from the revision that carries it on. */
 	bool HasHeightmap() const;
+
+	/** @brief The heightmap a value of the HeightMap variable names, for another client declared on that variable. Null when none has the id. */
+	std::shared_ptr<GraphResources::Texture2D> HeightTexture(std::uint64_t a_id) const;
 	~ORGTerrainShadows();
 
 	struct Impl;

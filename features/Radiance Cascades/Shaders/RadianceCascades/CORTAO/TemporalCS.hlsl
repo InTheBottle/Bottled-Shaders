@@ -1,13 +1,24 @@
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// OutOcclusionDepthNormal: x: AO, y: view depth, zw: world-space bent normal
+#define CORTAO_TEMPORAL_RESOURCES(X)                        \
+	X(SHARED, ConstantBuffer, Shared, 0)                    \
+	X(EXTERN, RCConstants, RCPerPass, 1)                    \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)           \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1)          \
+	X(SRV, Texture2D<uint>, Packed, 0)                      \
+	X(SRV, Texture2D<unorm float4>, BentNormalOcclusion, 1) \
+	X(SRV, Texture2D<float4>, History, 2)                   \
+	X(SRV, Texture2D<float2>, MotionVectors, 3)             \
+	X(UAV, RWTexture2D<float4>, OutOcclusionDepthNormal, 0)
+ORG_PUSH_BLOCK(CORTAO_TEMPORAL_RESOURCES(ORG_HANDLE))
+
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "RadianceCascades/Common.hlsli"
 
-Texture2D<uint> Packed : register(t0);
-Texture2D<unorm float4> BentNormalOcclusion : register(t1);
-Texture2D<float4> History : register(t2);
-Texture2D<float2> MotionVectors : register(t3);
-
-RWTexture2D<float4> OutOcclusionDepthNormal : register(u0);  // x: AO, y: view depth, zw: world-space bent normal
+CORTAO_TEMPORAL_RESOURCES(ORG_RESOURCE)
 
 static const float kMaxStoredDepth = 65000.0;
 

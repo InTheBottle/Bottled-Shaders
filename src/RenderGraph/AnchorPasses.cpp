@@ -90,6 +90,10 @@ namespace RenderGraph::AnchorPasses
 			const auto& bind = a_bind;
 			const bool whole = bind.mip == kAllMips;
 			const bool variant = bind.variant != UINT32_MAX;
+			if (bind.bufferSlot && bind.kind == Bind::Kind::Srv)
+				return a_builder.ShaderResource(org::ResourceResolverAndRange(*bind.bufferSlot)).View();
+			if (bind.bufferSlot && bind.kind == Bind::Kind::Uav)
+				return a_builder.UnorderedAccess(org::ResourceResolverAndRange(*bind.bufferSlot)).View();
 			if (bind.slot && bind.kind == Bind::Kind::Srv && variant)
 				return a_builder.ShaderResource(SlotOf(*bind.slot, bind.mip), org::SrvView{ .variant = bind.variant, .mip = whole ? 0u : bind.mip }).View();
 			if (bind.slot && bind.kind == Bind::Kind::Srv)
@@ -661,15 +665,17 @@ namespace RenderGraph::AnchorPasses
 
 	Bind Bind::Srv(const GraphResources::Resource& a_twin, std::uint32_t a_mip)
 	{
-		Bind bind = Srv(a_twin.Versioned() ? std::shared_ptr<org::Resource>() : a_twin.Graph(), a_mip);
+		Bind bind = Srv(a_twin.Versioned() || a_twin.BufferVersions() ? std::shared_ptr<org::Resource>() : a_twin.Graph(), a_mip);
 		bind.slot = a_twin.Versioned();
+		bind.bufferSlot = a_twin.BufferVersions();
 		return bind;
 	}
 
 	Bind Bind::Uav(const GraphResources::Resource& a_twin, std::uint32_t a_mip)
 	{
-		Bind bind = Uav(a_twin.Versioned() ? std::shared_ptr<org::Resource>() : a_twin.Graph(), a_mip);
+		Bind bind = Uav(a_twin.Versioned() || a_twin.BufferVersions() ? std::shared_ptr<org::Resource>() : a_twin.Graph(), a_mip);
 		bind.slot = a_twin.Versioned();
+		bind.bufferSlot = a_twin.BufferVersions();
 		return bind;
 	}
 
@@ -738,7 +744,7 @@ namespace RenderGraph::AnchorPasses
 				Fail(std::format("{}: a table entry is an Srv, Uav, Published or Handle", a_name));
 				return false;
 			}
-			if ((bind.kind == Bind::Kind::Srv || bind.kind == Bind::Kind::Uav) && !bind.resource && !bind.slot) {
+			if ((bind.kind == Bind::Kind::Srv || bind.kind == Bind::Kind::Uav) && !bind.resource && !bind.slot && !bind.bufferSlot) {
 				Fail(std::format("{}: a table input is missing", a_name));
 				return false;
 			}
@@ -748,7 +754,7 @@ namespace RenderGraph::AnchorPasses
 			}
 		}
 		for (const auto& bind : a_bindings) {
-			if ((bind.kind == Bind::Kind::Srv || bind.kind == Bind::Kind::Uav) && !bind.resource && !bind.slot) {
+			if ((bind.kind == Bind::Kind::Srv || bind.kind == Bind::Kind::Uav) && !bind.resource && !bind.slot && !bind.bufferSlot) {
 				Fail(std::format("{}: an input is missing", a_name));
 				return false;
 			}

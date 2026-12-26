@@ -1,19 +1,30 @@
 // Upsamples the work grid's irradiance (/ pi) and AO (w) to full resolution for the deferred composite, re-aimed at each pixel's own normal.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// OutAmbient: rgb: visibility the composite applies to the game's ambient
+#define RC_PACK_RESOURCES(X)                       \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RCConstants, RCPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float>, FullDepth, 0)         \
+	X(SRV, Texture2D<float4>, DepthNormal, 1)      \
+	X(SRV, Texture2D<float4>, IrradianceAO, 2)     \
+	X(SRV, Texture2D<float4>, NormalRoughness, 3)  \
+	X(SRV, Texture2D<float4>, Moment, 4)           \
+	X(SRV, Texture2D<float4>, Ambient, 5)          \
+	X(SRV, Texture2D<float>, DetailAOTexture, 6)   \
+	X(UAV, RWTexture2D<float4>, OutPacked, 0)      \
+	X(UAV, RWTexture2D<float4>, OutAmbient, 1)
+ORG_PUSH_BLOCK(RC_PACK_RESOURCES(ORG_HANDLE))
+
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "RadianceCascades/Common.hlsli"
 
-Texture2D<float> FullDepth : register(t0);
-Texture2D<float4> DepthNormal : register(t1);
-Texture2D<float4> IrradianceAO : register(t2);
-Texture2D<float4> NormalRoughness : register(t3);
-Texture2D<float4> Moment : register(t4);
-Texture2D<float4> Ambient : register(t5);
-Texture2D<float> DetailAOTexture : register(t6);
-
-RWTexture2D<float4> OutPacked : register(u0);
-RWTexture2D<float4> OutAmbient : register(u1);  // rgb: visibility the composite applies to the game's ambient
+RC_PACK_RESOURCES(ORG_RESOURCE)
 
 static const float kMinCascadeAO = 0.05;
 

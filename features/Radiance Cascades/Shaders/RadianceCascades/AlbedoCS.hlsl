@@ -1,13 +1,24 @@
 // The average albedo of the surfaces on screen, which light from off screen bounces from; one value, as a colour per place shows up as blotches.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// Average: rgb: linear albedo, a: 0 until anything was measured
+#define RC_ALBEDO_RESOURCES(X)                     \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RCConstants, RCPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float4>, DepthNormal, 0)      \
+	X(SRV, Texture2D<float4>, SrcAlbedo, 1)        \
+	X(UAV, RWStructuredBuffer<float4>, Average, 0)
+ORG_PUSH_BLOCK(RC_ALBEDO_RESOURCES(ORG_HANDLE))
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "RadianceCascades/Common.hlsli"
 
-Texture2D<float4> DepthNormal : register(t0);
-Texture2D<float4> SrcAlbedo : register(t1);
-
-RWStructuredBuffer<float4> Average : register(u0);  // rgb: linear albedo, a: 0 until anything was measured
+RC_ALBEDO_RESOURCES(ORG_RESOURCE)
 
 static const uint kTapsPerAxis = 64;    // over the screen; a thread takes one row
 static const float kRange = 8192.0;     // game units from the camera

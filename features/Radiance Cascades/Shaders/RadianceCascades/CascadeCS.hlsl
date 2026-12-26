@@ -1,38 +1,70 @@
 // One radiance cascade per dispatch, top down; a texel holds one half-slice of its probe's hemisphere, weighted so that a plain average is exact.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// Surface: x: 1 / view z as a float, 0 for sky, y: PackSlope
+// Parent: the outputs of cascade CascadeIndex + 1
+// Probes: mip c - 1: the probes of cascade c, x: view z, yzw: view normal
+// OutCascade: rgb: light, a: visibility for the AO
+// OutMoment: luminance arriving, not cosine-weighted: xyz summed by view direction, w total
+// OutEnv: a: weight in the unoccluded environment light, rgb: a times the share left unblocked
+// OutOpen: w: share that nothing on screen hides, xyz: w times its mean view direction
+#define RC_CASCADE_RESOURCES(X)                    \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RCConstants, RCPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float4>, DepthNormal, 0)      \
+	X(SRV, Texture2D<float4>, Radiance, 1)         \
+	X(SRV, Texture2D<uint2>, Surface, 2)           \
+	X(SRV, Texture2D<float4>, Parent, 3)           \
+	X(SRV, Texture2D<float4>, ParentMoment, 4)     \
+	X(SRV, Texture2D<float4>, ParentOpen, 5)       \
+	X(SRV, Texture2D<float4>, ParentEnv, 6)        \
+	X(SRV, Texture2D<float4>, Probes, 7)           \
+	X(UAV, RWTexture2D<float4>, OutCascade, 0)     \
+	X(UAV, RWTexture2D<float4>, OutMoment, 1)      \
+	X(UAV, RWTexture2D<float4>, OutEnv, 2)         \
+	X(UAV, RWTexture2D<float4>, OutOpen, 3)
+#define RC_CASCADE_FAR_RESOURCES(X)                  \
+	X(SRV, Texture3D<float3>, FarRadiance, 14)       \
+	X(SRV, Texture2D<float>, FarZenithDepth, 19)     \
+	X(SRV, Texture3D<uint>, BrickMap, 21)            \
+	X(SRV, StructuredBuffer<uint>, CellInfo, 22)     \
+	X(SRV, StructuredBuffer<uint>, CellRadiance, 23) \
+	X(SRV, StructuredBuffer<uint>, CellBounce, 24)   \
+	X(EXTERN, RCVoxelConstants, RCVoxels, 2)         \
+	X(EXTERN, Texture3D<sh2>, SkylightingProbeArray, 13)
+#define RC_CASCADE_ENV_RESOURCES(X)                      \
+	X(EXTERN, Texture3D<sh2>, SkylightingProbeArray, 13) \
+	X(EXTERN, Texture2D<sh2>, EnvIBLTexture, 14)         \
+	X(EXTERN, Texture2D<sh2>, SkyIBLTexture, 15)
+#if defined(CASCADE0)
+ORG_PUSH_BLOCK(RC_CASCADE_RESOURCES(ORG_HANDLE) RC_CASCADE_FAR_RESOURCES(ORG_HANDLE))
+#elif defined(CASCADE_TOP)
+ORG_PUSH_BLOCK(RC_CASCADE_RESOURCES(ORG_HANDLE) RC_CASCADE_ENV_RESOURCES(ORG_HANDLE))
+#else
+ORG_PUSH_BLOCK(RC_CASCADE_RESOURCES(ORG_HANDLE))
+#endif
+
 #include "Common/FrameBuffer.hlsli"
 #include "RadianceCascades/Common.hlsli"
 #include "RadianceCascades/Slice.hlsli"
+#if defined(CASCADE0)
+#	include "RadianceCascades/Interior.hlsli"
+#	include "RadianceCascades/Voxels.hlsli"
+#endif
 
-Texture2D<float4> DepthNormal : register(t0);
-Texture2D<float4> Radiance : register(t1);
-Texture2D<uint2> Surface : register(t2);  // x: 1 / view z as a float, 0 for sky, y: PackSlope
-Texture2D<float4> Parent : register(t3);  // the outputs of cascade CascadeIndex + 1
-Texture2D<float4> ParentMoment : register(t4);
-Texture2D<float4> ParentOpen : register(t5);
-Texture2D<float4> ParentEnv : register(t6);
-Texture2D<float4> Probes : register(t7);  // mip c - 1: the probes of cascade c, x: view z, yzw: view normal
-
-RWTexture2D<float4> OutCascade : register(u0);  // rgb: light, a: visibility for the AO
-RWTexture2D<float4> OutMoment : register(u1);   // luminance arriving, not cosine-weighted: xyz summed by view direction, w total
-RWTexture2D<float4> OutEnv : register(u2);      // a: weight in the unoccluded environment light, rgb: a times the share left unblocked
-RWTexture2D<float4> OutOpen : register(u3);     // w: share that nothing on screen hides, xyz: w times its mean view direction
+RC_CASCADE_RESOURCES(ORG_RESOURCE)
 
 #if defined(CASCADE0)
-Texture3D<float3> FarRadiance : register(t14);
-Texture2D<float> FarZenithDepth : register(t19);
+RC_CASCADE_FAR_RESOURCES(ORG_RESOURCE)
 #	if defined(SKYLIGHTING)
 #		define SKYLIGHTING_PROBE_REGISTER t13
 #		include "Skylighting/Skylighting.hlsli"
 #	endif
 #	include "RadianceCascades/FarLayer.hlsli"
-
-#	include "RadianceCascades/Interior.hlsli"
-#	include "RadianceCascades/Voxels.hlsli"
-Texture3D<uint> BrickMap : register(t21);
-StructuredBuffer<uint> CellInfo : register(t22);
-StructuredBuffer<uint> CellRadiance : register(t23);
-StructuredBuffer<uint> CellBounce : register(t24);
 #	include "RadianceCascades/VoxelSurface.hlsli"
 
 groupshared float4 gFirstPart[64];
@@ -104,7 +136,7 @@ float RingWeight(uint k, int2 base, float2 parentGrid, float affinity)
 	const int2 offset = int2(k & 3, k >> 2) - 1;
 	const int2 pp = base + offset;
 	const float2 d = (float2)pp - parentGrid;
-	const bool counts = affinity > kParentFacingFloor && any(offset < 0 || offset > 1) && all(pp >= 0) && all(pp < (int2)ParentProbes);
+	const bool counts = affinity > kParentFacingFloor && (any(offset < 0) || any(offset > 1)) && all(pp >= 0) && all(pp < (int2)ParentProbes);
 	return counts ? kParentRingWeight * affinity * rcp(1.0 + dot(d, d)) : 0.0;
 }
 #endif
@@ -219,7 +251,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 mean, float4 open)
 	const float relative = gArea[gi] * siblingCount / max(siblingArea, 1e-9);
 
 	const float range = viewZ * slice.rayLength;
-	const float2 toBorder = (dir > 0 ? (float2)WorkSize - probePos : probePos) / max(abs(dir), 1e-6);
+	const float2 toBorder = lerp(probePos, (float2)WorkSize - probePos, (float2)(dir > 0)) / max(abs(dir), 1e-6);
 	float tEnd = min(toBorder.x, toBorder.y);
 	float reach2 = 1e30;
 	[branch] if (interior > 0 && InteriorReach > 0)

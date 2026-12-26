@@ -38,7 +38,11 @@
 	X(EXTERN, Texture2D<sh2>, SkyIBLTexture, 15)                \
 	X(EXTERN, Texture3D<uint>, SkylightingProbeCoverage, 21)    \
 	X(EXTERN, Texture2D<float>, SkylightingZenithDepth, 22)     \
-	X(SRV, Texture2D<unorm float2>, CapsuleOcclusionTexture, 26)
+	X(SRV, Texture2D<unorm float2>, CapsuleOcclusionTexture, 26) \
+	X(SRV, Texture2D<float4>, RcTexture, 23)                    \
+	X(SRV, Texture2D<unorm float3>, RcAmbientTexture, 24)       \
+	X(SRV, Texture2D<float4>, RcBentNormalTexture, 25)          \
+	X(SRV, Texture2D<float4>, RrTexture, 27)
 ORG_PUSH_BLOCK(DEFERRED_COMPOSITE_RESOURCES(ORG_HANDLE))
 
 #include "Common/BRDF.hlsli"
@@ -128,16 +132,14 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #endif
 
 #if defined(RADIANCE_REFLECTIONS)
-// Radiance Reflections at full resolution: rgb traced specular radiance already weighted by its
+// RrTexture is Radiance Reflections at full resolution: rgb traced specular radiance already weighted by its
 // confidence (linear), w the weight left for the cubemap (lowered where rays hit the back of a
-// surface). Bound only while it reflects; an unbound slot reports zero size.
-Texture2D<float4> RrTexture : register(t27);
-
+// surface). It is one texel while nothing reflects.
 bool RrActive()
 {
 	uint w, h;
 	RrTexture.GetDimensions(w, h);
-	return w > 0;
+	return w > 1;
 }
 #endif
 
@@ -159,35 +161,29 @@ float GetSpecularOcclusionFromBentNormal(float3 N, float3 V, float3 R, float3 be
 	return saturate(occlusion + 2.0 * sqrt(saturate(1.0 - ao)) * dot(bentNormal - N, R));
 }
 
-// Radiance Cascades GI at full resolution: rgb irradiance / pi (linear), AO in w. Bound only while
-// it lights the scene; an unbound slot reports zero size, which turns the whole path off.
-Texture2D<float4> RcTexture : register(t23);
-
+// RcTexture is Radiance Cascades GI at full resolution: rgb irradiance / pi (linear), AO in w.
+// It is one texel while it does not light the scene, which turns the whole path off.
 bool RcActive()
 {
 	uint w, h;
 	RcTexture.GetDimensions(w, h);
-	return w > 0;
+	return w > 1;
 }
 
-// Visibility of the game's ambient traced by Radiance Cascades; bound only while it stands in for the AO there.
-Texture2D<unorm float3> RcAmbientTexture : register(t24);
-
+// Visibility of the game's ambient traced by Radiance Cascades; one texel unless it stands in for the AO there.
 bool RcAmbientActive()
 {
 	uint w, h;
 	RcAmbientTexture.GetDimensions(w, h);
-	return w > 0;
+	return w > 1;
 }
 
-// Traced AO with its world-space bent normal in zw; bound only while bent normals occlude the reflections.
-Texture2D<float4> RcBentNormalTexture : register(t25);
-
+// Traced AO with its world-space bent normal in zw; one texel without the traced AO.
 bool RcBentNormalActive()
 {
 	uint w, h;
 	RcBentNormalTexture.GetDimensions(w, h);
-	return w > 0;
+	return w > 1 && SharedData::HasBentNormals();
 }
 
 float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
@@ -371,7 +367,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		float3 multiBounceAo = MultiBounceAO(linAlbedo, ao);
 		// Replace Ambient: the cascades supply the bounced light themselves, so the ambient gets the plain
 		// traced visibility and only the kept share of the game's term.
-		const bool replaceAmbient = SharedData::radianceCascadesSettings.ReplaceAmbient != 0;
+		const bool replaceAmbient = SharedData::ReplacesAmbient();
 		float3 ambientVisibility = replaceAmbient ? ao : multiBounceAo;
 		[branch] if (RcAmbientActive())
 		{

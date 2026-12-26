@@ -11,6 +11,8 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/DynamicCubemaps/ORGDynamicCubemaps.h"
 #include "Features/IBL/ORGIBL.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceGI/ORGScreenSpaceGI.h"
 #include "Features/Skylighting/ORGSkylighting.h"
@@ -58,8 +60,9 @@ namespace
 		Handle envIBL, skyIBL;
 		Handle skylightingCoverage, skylightingZenith;
 		Handle capsuleOcclusion;
+		Handle rc, rcAmbient, rcBentNormal, rr;
 	};
-	static_assert(sizeof(CompositeBlock) == 108, "matches the shader's push block (check-dual-target-shaders reports 108 bytes)");
+	static_assert(sizeof(CompositeBlock) == 124, "matches the shader's push block (check-dual-target-shaders reports 124 bytes)");
 
 	/** @brief Another feature's output: the producer's published id. */
 	struct SlotSource
@@ -68,7 +71,7 @@ namespace
 		bool cube = false;
 	};
 	// In the order Record gives them to the block. The cubemaps are the uncompressed ones.
-	constexpr std::array<SlotSource, 12> kSlotSources{ {
+	constexpr std::array<SlotSource, 16> kSlotSources{ {
 		{ ORGDynamicCubemaps::kEnvId, true },
 		{ ORGDynamicCubemaps::kEnvReflectionsId, true },
 		{ ORGSkylighting::kProbeArrayId, false },
@@ -81,6 +84,10 @@ namespace
 		{ ORGSkylighting::kCoverageId, false },
 		{ ORGSkylighting::kZenithId, false },
 		{ CapsuleShadows::kOcclusionId, false },
+		{ RadianceCascades::kPackedId, false },
+		{ RadianceCascades::kPackedAmbientId, false },
+		{ RadianceCascades::kBentNormalId, false },
+		{ RadianceReflections::kPackedId, false },
 	} };
 
 	/** @brief The producer's published resource, ordered after its writes. Without one, the null descriptor. */
@@ -243,6 +250,10 @@ namespace
 			block.skylightingCoverage = inputs[9];
 			block.skylightingZenith = inputs[10];
 			block.capsuleOcclusion = inputs[11];
+			block.rc = inputs[12];
+			block.rcAmbient = inputs[13];
+			block.rcBentNormal = inputs[14];
+			block.rr = inputs[15];
 			execution->program->Dispatch(a_recording, ShaderBindings::Data(block), execution->groupsX, execution->groupsY, 1);
 		}
 
@@ -321,8 +332,8 @@ struct ORGDeferredComposite::Impl
 		for (std::size_t i = 0; i < kNormalsTargets.size(); ++i)
 			t.normals[i] = FrameAnchors::EngineTexture(FrameAnchors::Colour(kNormalsTargets[i]));
 		t.motionVectors = FrameAnchors::EngineTexture(FrameAnchors::Colour(RE::RENDER_TARGETS::kMOTION_VECTOR));
-		// The shader reads depth only with Dynamic Cubemaps or Capsule Shadows, and reflectance only with Dynamic Cubemaps.
-		if (globals::features::dynamicCubemaps.loaded || globals::features::capsuleShadows.loaded) {
+		// The shader reads depth only with Dynamic Cubemaps, Capsule Shadows or Radiance Cascades, and reflectance only with Dynamic Cubemaps.
+		if (globals::features::dynamicCubemaps.loaded || globals::features::capsuleShadows.loaded || globals::features::radianceCascades.loaded) {
 			t.depth = FrameAnchors::EngineTexture(FrameAnchors::Depth(RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY));
 			if (!t.depth)
 				return std::nullopt;

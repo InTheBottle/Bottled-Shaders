@@ -1,20 +1,39 @@
 // Ray reuse (Stachowiak 2015): neighbour rays weighted by this pixel's lobe over their pdf; rgb premultiplied, a = cubemap weight.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// FarRadiance: exterior far layer, six ambient-cube faces stacked along z
+// RcLight: full-resolution GI: rgb irradiance / pi (linear), a AO
+// RcCascade1: Radiance Cascades' probes of cascade 1
+// RcCascade1Open: w: share that nothing on screen hides, xyz: w times its mean view direction
+// RcCascade1Moment: xyz: the view directions its light arrives from, summed by luminance
+#define RR_RESOLVE_RESOURCES(X)                    \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RRConstants, RRPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float>, Depth, 0)             \
+	X(SRV, Texture2D<float4>, NormalRough, 1)      \
+	X(SRV, Texture2D<float4>, Radiance, 2)         \
+	X(SRV, Texture2D<float4>, Ray, 3)              \
+	X(SRV, Texture2D<float2>, RayInfo, 4)          \
+	X(SRV, Texture3D<float3>, FarRadiance, 5)      \
+	X(SRV, Texture2D<float4>, RcLight, 6)          \
+	X(SRV, Texture2D<float4>, RcCascade1, 7)       \
+	X(SRV, Texture2D<float4>, RcCascade1Open, 8)   \
+	X(SRV, Texture2D<float4>, RcCascade1Moment, 9) \
+	X(UAV, RWTexture2D<float4>, OutReflection, 0)  \
+	X(UAV, RWTexture2D<float>, OutHitDist, 1)
+ORG_PUSH_BLOCK(RR_RESOLVE_RESOURCES(ORG_HANDLE))
+
 #include "Common/Color.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/Random.hlsli"
 #include "RadianceCascades/Slice.hlsli"
 #include "RadianceReflections/Common.hlsli"
+RR_RESOLVE_RESOURCES(ORG_RESOURCE)
 #include "RadianceReflections/Probes.hlsli"
-
-Texture2D<float> Depth : register(t0);
-Texture2D<float4> NormalRough : register(t1);
-Texture2D<float4> Radiance : register(t2);
-Texture2D<float4> Ray : register(t3);
-Texture2D<float2> RayInfo : register(t4);
-
-RWTexture2D<float4> OutReflection : register(u0);
-RWTexture2D<float> OutHitDist : register(u1);
 
 static const uint kReuseTaps = 8;
 static const float kMaxReuseRadius = 3.0;  // work pixels at the roughness cutoff
@@ -131,7 +150,9 @@ float3 RcCascadeGain(uint2 pixel, float3 P, float3 N, float3 R, float sharpness,
 		[branch] if ((ProbeFlags & kProbeRcLight) && rcShare > 0)
 		{
 			// the cubemap keeps its full weight, as the composite occludes it with the same GI
-			float3 rc = max(RcLight.SampleLevel(samplerLinearClamp, uv * FullUVScale, 0).rgb, 0);
+			uint2 lightSize;
+			RcLight.GetDimensions(lightSize.x, lightSize.y);
+			float3 rc = max(RcLight.SampleLevel(samplerLinearClamp, uv * (float2)FullSize / (float2)lightSize, 0).rgb, 0);
 			[branch] if (ProbeFlags & kProbeRcCascade)
 				rc *= RcCascadeGain(dtid.xy, P, N, probeDir, 0.5 / max(alpha2 * NdotV, 1e-4), viewZ, rc);
 			result = lerp(result, float4(rc, 1), rcShare);

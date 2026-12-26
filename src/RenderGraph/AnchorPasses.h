@@ -19,6 +19,7 @@ namespace org
 	class LatchBlock;
 	class RenderPass;
 	class Resource;
+	class VersionedBuffer;
 	class VersionedTexture;
 }
 
@@ -80,6 +81,7 @@ namespace RenderGraph::AnchorPasses
 		std::uint32_t variant = UINT32_MAX;
 		// A versioned twin's slot, declared in place of resource, so a resize is a new version.
 		std::shared_ptr<org::VersionedTexture> slot;
+		std::shared_ptr<org::VersionedBuffer> bufferSlot;
 
 		static Bind Srv(const FrameAnchors::Texture& a_texture, std::uint32_t a_mip = kAllMips) { return Of(Kind::Srv, a_texture, a_mip); }
 		/** @brief An Srv of a texture array's whole-array view (Texture2DArrayFull), for a shader that declares Texture2DArray. */

@@ -1,3 +1,21 @@
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+#define CORTAO_PREPASS_RESOURCES(X)                  \
+	X(SHARED, ConstantBuffer, Shared, 0)             \
+	X(EXTERN, AOConstants, AOPerPass, 1)             \
+	X(SRV, Texture2D<float>, SrcDepth, 0)            \
+	X(SRV, Texture2D<float4>, SrcNormalRoughness, 1) \
+	X(UAV, RWTexture2D<uint>, OutPacked0, 0)         \
+	X(UAV, RWTexture2D<uint>, OutPacked1, 1)         \
+	X(UAV, RWTexture2D<uint>, OutPacked2, 2)         \
+	X(UAV, RWTexture2D<uint>, OutPacked3, 3)         \
+	X(UAV, RWTexture2D<uint>, OutPacked4, 4)         \
+	X(UAV, RWTexture2D<uint>, OutPacked5, 5)         \
+	X(UAV, RWTexture2D<uint>, OutPacked6, 6)         \
+	X(UAV, RWTexture2D<uint>, OutPacked7, 7)
+ORG_PUSH_BLOCK(CORTAO_PREPASS_RESOURCES(ORG_HANDLE))
+
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/SharedData.hlsli"
@@ -9,22 +27,21 @@
 #include "RadianceCascades/CORTAO/CORTAOPrepass.hlsli"
 #pragma warning(default : 3203)
 
-cbuffer AOPerPass : register(b1)
+struct AOConstants
 {
 	CORTAOPrepassParameters Params;
 };
 
-Texture2D<float> SrcDepth : register(t0);
-Texture2D<float4> SrcNormalRoughness : register(t1);
+struct AOConstantBuffer
+{
+	AOConstants frame;
+};
 
-RWTexture2D<uint> OutPacked0 : register(u0);
-RWTexture2D<uint> OutPacked1 : register(u1);
-RWTexture2D<uint> OutPacked2 : register(u2);
-RWTexture2D<uint> OutPacked3 : register(u3);
-RWTexture2D<uint> OutPacked4 : register(u4);
-RWTexture2D<uint> OutPacked5 : register(u5);
-RWTexture2D<uint> OutPacked6 : register(u6);
-RWTexture2D<uint> OutPacked7 : register(u7);
+ORG_RESOURCE(CBUFFER, AOConstantBuffer, AOPerPass, 1)
+static const AOConstants AOFrame = ORG_CB(AOPerPass).frame;
+static const CORTAOPrepassParameters Params = AOFrame.Params;
+
+CORTAO_PREPASS_RESOURCES(ORG_RESOURCE)
 
 float cortao_loadDepth(int2 pixelCoords)
 {

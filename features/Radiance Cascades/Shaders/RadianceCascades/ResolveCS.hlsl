@@ -1,23 +1,38 @@
 // Turns cascade 0 into per-pixel irradiance and AO on the work grid, then blends in last frame's reprojected result so the probe jitter averages out.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// MotionVectors: full resolution, uv units
+// Surface: as in CascadeCS
+// HistoryStats: frames accumulated, temporal sigma of luminance and of AO
+// OutMoment: luminance arriving at the pixel: xyz summed by world direction, w total
+// OutAmbient: rgb: share of the environment's light that reaches the pixel
+#define RC_RESOLVE_RESOURCES(X)                     \
+	X(SHARED, ConstantBuffer, Shared, 0)            \
+	X(EXTERN, RCConstants, RCPerPass, 1)            \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)   \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1)  \
+	X(SRV, Texture2D<float4>, DepthNormal, 0)       \
+	X(SRV, Texture2D<float4>, Cascade0, 1)          \
+	X(SRV, Texture2D<float4>, History, 2)           \
+	X(SRV, Texture2D<float2>, MotionVectors, 3)     \
+	X(SRV, Texture2D<float4>, PrevDepthNormal, 4)   \
+	X(SRV, Texture2D<uint2>, Surface, 5)            \
+	X(SRV, Texture2D<float3>, HistoryStats, 6)      \
+	X(SRV, Texture2D<float4>, Cascade0Moment, 7)    \
+	X(SRV, Texture2D<float4>, HistoryMoment, 8)     \
+	X(SRV, Texture2D<float4>, Cascade0Env, 9)       \
+	X(SRV, Texture2D<float4>, HistoryAmbient, 10)   \
+	X(UAV, RWTexture2D<float4>, OutIrradianceAO, 0) \
+	X(UAV, RWTexture2D<float3>, OutStats, 1)        \
+	X(UAV, RWTexture2D<float4>, OutMoment, 2)       \
+	X(UAV, RWTexture2D<float4>, OutAmbient, 3)
+ORG_PUSH_BLOCK(RC_RESOLVE_RESOURCES(ORG_HANDLE))
+
 #include "RadianceCascades/Common.hlsli"
 
-Texture2D<float4> DepthNormal : register(t0);
-Texture2D<float4> Cascade0 : register(t1);
-Texture2D<float4> History : register(t2);
-Texture2D<float2> MotionVectors : register(t3);  // full resolution, uv units
-Texture2D<float4> PrevDepthNormal : register(t4);
-Texture2D<uint2> Surface : register(t5);        // as in CascadeCS
-Texture2D<float3> HistoryStats : register(t6);  // frames accumulated, temporal sigma of luminance and of AO
-Texture2D<float4> Cascade0Moment : register(t7);
-Texture2D<float4> HistoryMoment : register(t8);
-Texture2D<float4> Cascade0Env : register(t9);
-Texture2D<float4> HistoryAmbient : register(t10);
-
-RWTexture2D<float4> OutIrradianceAO : register(u0);
-RWTexture2D<float3> OutStats : register(u1);
-RWTexture2D<float4> OutMoment : register(u2);   // luminance arriving at the pixel: xyz summed by world direction, w total
-RWTexture2D<float4> OutAmbient : register(u3);  // rgb: share of the environment's light that reaches the pixel
+RC_RESOLVE_RESOURCES(ORG_RESOURCE)
 
 groupshared float4 gCurrent[8][8];
 groupshared uint gKnown[8][8];
@@ -128,7 +143,7 @@ float ProbeAffinity(int2 p, float3 P, float3 N)
 			{
 				const int2 offset = (int2)uint2(k & 3u, k >> 2) - 1;
 				const int2 p = base + offset;
-				if (all(offset >= 0 && offset <= 1) || any(p < 0) || any(p >= probes))
+				if ((all(offset >= 0) && all(offset <= 1)) || any(p < 0) || any(p >= probes))
 					continue;
 				const float2 d = (float2)p - grid;
 				const float w = kProbeRingWeight * rcp(1.0 + dot(d, d)) * ProbeAffinity(p, P, N);

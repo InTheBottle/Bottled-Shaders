@@ -1,14 +1,26 @@
 // One GGX visible-normal ray per work pixel (mirror below kMirrorRoughness) through the closest-depth pyramid.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// OutRay: front hit: view-space hit position; otherwise the ray direction. w: pdf, 0 untraced
+// OutRayInfo: x: confidence of a front hit, y: share of the fallback a back hit leaves visible
+#define RR_TRACE_RESOURCES(X)                      \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RRConstants, RRPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float>, Depth, 0)             \
+	X(SRV, Texture2D<float4>, NormalRough, 1)      \
+	X(SRV, Texture2D<float>, HiZ, 2)               \
+	X(UAV, RWTexture2D<float4>, OutRay, 0)         \
+	X(UAV, RWTexture2D<float2>, OutRayInfo, 1)
+ORG_PUSH_BLOCK(RR_TRACE_RESOURCES(ORG_HANDLE))
+
 #include "Common/Random.hlsli"
 #include "RadianceReflections/Common.hlsli"
 
-Texture2D<float> Depth : register(t0);
-Texture2D<float4> NormalRough : register(t1);
-Texture2D<float> HiZ : register(t2);
-
-RWTexture2D<float4> OutRay : register(u0);      // front hit: view-space hit position; otherwise the ray direction. w: pdf, 0 untraced
-RWTexture2D<float2> OutRayInfo : register(u1);  // x: confidence of a front hit, y: share of the fallback a back hit leaves visible
+RR_TRACE_RESOURCES(ORG_RESOURCE)
 
 static const float kFloatMax = 3.402823466e+38;
 static const float kMirrorPdf = 1e30;
@@ -42,11 +54,16 @@ float3 SampleVndf(float3 Ve, float alpha, float2 u)
 	return normalize(float3(alpha * Nh.xy, max(0.0, Nh.z)));
 }
 
+float SafeInverse(float x)
+{
+	return abs(x) > 1e-12 ? 1.0 / x : kFloatMax;
+}
+
 float3 HiZMarch(float3 origin, float3 direction, out bool validHit)
 {
-	const float3 invDir = abs(direction) > 1e-12 ? 1.0 / direction : kFloatMax;
-	const float2 floorOffset = direction.xy < 0 ? 0.0 : 1.0;
-	const float2 uvOffset = (direction.xy < 0 ? -0.005 : 0.005) * RcpWorkSize;
+	const float3 invDir = float3(SafeInverse(direction.x), SafeInverse(direction.y), SafeInverse(direction.z));
+	const float2 floorOffset = (float2)(direction.xy >= 0);
+	const float2 uvOffset = (floorOffset * 0.01 - 0.005) * RcpWorkSize;
 
 	int mip = 0;
 	float2 mipRes = (float2)WorkSize;

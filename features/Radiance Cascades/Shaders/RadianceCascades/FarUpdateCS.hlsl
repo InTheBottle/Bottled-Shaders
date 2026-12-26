@@ -1,17 +1,34 @@
 // Exterior far layer: an ambient cube per coarse cell of Skylighting's volume, sky light plus the bounce of sunlit ground; faces stack along z, +X -X +Y -Y +Z -Z.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// SkyProbes: Skylighting probe array (sky visibility, sh2)
+// SunVisibilityProbes: Skylighting shadow visibility, 1 = sunlit
+// AlbedoAverage: AlbedoCS
+#define RC_FAR_RESOURCES(X)                            \
+	X(SHARED, ConstantBuffer, Shared, 0)               \
+	X(EXTERN, RCConstants, RCPerPass, 1)               \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)      \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1)     \
+	X(SRV, Texture3D<float4>, SkyProbes, 0)            \
+	X(SRV, Texture3D<float>, SunVisibilityProbes, 1)   \
+	X(SRV, StructuredBuffer<float4>, AlbedoAverage, 2) \
+	X(SRV, Texture2D<float>, TerrainHeight, 3)         \
+	X(SRV, Texture2D<float4>, SunTransmittance, 5)     \
+	X(UAV, RWTexture3D<float3>, OutFar, 0)             \
+	X(EXTERN, Texture2D<sh2>, EnvIBLTexture, 14)       \
+	X(EXTERN, Texture2D<sh2>, SkyIBLTexture, 15)
+ORG_PUSH_BLOCK(RC_FAR_RESOURCES(ORG_HANDLE))
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #include "RadianceCascades/Common.hlsli"
 
-Texture3D<float4> SkyProbes : register(t0);             // Skylighting probe array (sky visibility, sh2)
-Texture3D<float> SunVisibilityProbes : register(t1);    // Skylighting shadow visibility, 1 = sunlit
-StructuredBuffer<float4> AlbedoAverage : register(t2);  // AlbedoCS
-Texture2D<float> TerrainHeight : register(t3);
+RC_FAR_RESOURCES(ORG_RESOURCE)
+
 #define TERRAIN_SHADOW_REGISTER t4
 #include "RadianceCascades/Terrain.hlsli"
-
-RWTexture3D<float3> OutFar : register(u0);
 
 static const float3 kFaces[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 

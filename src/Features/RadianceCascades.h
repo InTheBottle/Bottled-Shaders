@@ -1,16 +1,16 @@
 #pragma once
 
-#include "Buffer.h"
 #include "Features/RadianceCascades/InteriorVoxels.h"
 
+#include <memory>
 #include <optional>
+#include <string_view>
 
 /// Hybrid GI: screen-space radiance cascades, with Skylighting's probe grid (outdoors) or the cell's voxels (indoors) for light from off screen.
 struct RadianceCascades : public Feature
 {
 	virtual inline std::string GetName() override { return "Radiance Cascades GI"; }
 	virtual inline std::string GetShortName() override { return "RadianceCascades"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
@@ -33,47 +33,47 @@ struct RadianceCascades : public Feature
 	virtual void DrawDebugSection() override;
 	void DrawVoxelStats();
 
+	virtual void PostPostLoad() override;
+	virtual void DataLoaded() override;
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
-	virtual void DataLoaded() override;
+	virtual void Prepass() override;
 
-	/** @brief Runs the GI layers for this frame. Called from the deferred pass before Radiance Reflections. */
-	void Draw();
+	RadianceCascades();
+	~RadianceCascades();
+
+	/** @brief What the deferred composite and Radiance Reflections read, each one texel while it is off. */
+	static constexpr std::string_view kPackedId = "RadianceCascades::Packed";                 ///< Full-resolution irradiance (rgb) and AO (a).
+	static constexpr std::string_view kPackedAmbientId = "RadianceCascades::PackedAmbient";   ///< Visibility of the game's ambient.
+	static constexpr std::string_view kBentNormalId = "RadianceCascades::AO";                 ///< Traced AO (x), view depth (y), world-space bent normal (zw).
+	static constexpr std::string_view kFarLayerId = "RadianceCascades::FarLayer";             ///< Exterior far layer, six faces stacked along z.
+	static constexpr std::string_view kCascade1Id = "RadianceCascades::CascadeB";             ///< Merged cascade 1.
+	static constexpr std::string_view kCascade1MomentId = "RadianceCascades::CascadeMomentB";  ///< Where the light of each of its directions arrives from.
+	static constexpr std::string_view kCascade1OpenId = "RadianceCascades::CascadeOpenB";     ///< Its open share per direction (w).
 
 	/** @brief True when this frame's result lights the scene: enabled with Light the Scene on. */
 	bool LightsScene() const;
 
-	/** @brief Full-resolution irradiance (rgb) and AO (a) for the deferred composite, or null when not lighting the scene this frame. */
-	ID3D11ShaderResourceView* GetCompositeSRV() const;
-
-	/** @brief Full-resolution visibility of the game's ambient for the deferred composite, or null while Traced Ambient is off. */
-	ID3D11ShaderResourceView* GetCompositeAmbientSRV() const;
-
-	/** @brief Traced AO with its world-space bent normal (zw) for reflection occlusion, or null while there is none this frame. */
-	ID3D11ShaderResourceView* GetCompositeBentNormalSRV() const;
-
-	/// World probe layers lit this frame; a layer that did not run has null views.
+	/// What the graph's cascades give Radiance Reflections this frame.
 	struct ProbeSources
 	{
-		ID3D11ShaderResourceView* farLayer = nullptr;  ///< Exterior far layer, six faces stacked along z.
-		uint farDims[3] = { 0, 0, 0 };
+		bool lights = false;            ///< The resolved light and cascade 1 are there.
+		uint farDims[3] = { 0, 0, 0 };  ///< Of the far layer, 0 while it is off.
 		float farSky = 0.0f;
-		ID3D11ShaderResourceView* cascade1 = nullptr;        ///< Merged cascade 1, for Radiance Reflections' rough lobes.
-		ID3D11ShaderResourceView* cascade1Open = nullptr;    ///< Cascade 1's open share per direction (w), which cascade 0 fills with off-screen light.
-		ID3D11ShaderResourceView* cascade1Moment = nullptr;  ///< Where the light of each of its directions arrives from.
 	};
-
-	/** @brief The world probes this frame's Draw lit, for features that read them after it (Radiance Reflections). */
-	const ProbeSources& GetProbeSources() const { return probeSources; }
+	ProbeSources GetProbeSources() const;
 
 	/// Mirrors SharedData::RadianceCascadesSettings.
 	struct CommonBufferData
 	{
-		uint ReplaceAmbient;  ///< 1 while the composite replaces the game's ambient this frame.
+		uint Flags;           ///< kReplacesAmbient, kBentNormals.
 		float AmbientKept;    ///< Share of the game's ambient the composite leaves in place.
 		float Cover;          ///< How far from the camera it is replaced, as InteriorVoxels::Cover.
 		float Fade;
 	};
+
+	static constexpr uint kReplacesAmbient = 1;  ///< The composite replaces the game's ambient this frame.
+	static constexpr uint kBentNormals = 2;      ///< Reflection occlusion takes the traced AO's bent normal.
 
 	/** @brief Settings the deferred composite reads from the shared feature buffer. */
 	CommonBufferData GetCommonBufferData() const;
@@ -242,22 +242,16 @@ private:
 		kStageCount = 3,
 	};
 
-	void CompileShaders();
+	struct Pass;
+
 	/// Clamps settings read from disk or the menu into their valid ranges.
 	void ValidateSettings();
 	void ApplyE11Overlay();
-	bool ShadersReady() const;
-	/// Creates the near layer's textures on the first frame the feature runs.
-	void SetupTextures();
-	/// Frees every texture and the interior voxel buffers while the feature is switched off.
-	void ReleaseTextures();
-	/// (Re)creates the far-layer texture for the chosen resolution, and frees it indoors or with the far layer off.
-	void SetupFarResources();
-	/// Whether the far layer can be built this frame: enabled, outdoors, with Skylighting's probes.
+	/// The game's own SSAO gives way while this lights the scene.
+	void ApplyVanillaSSAO();
+	/// Whether the far layer runs: enabled, outdoors, with Skylighting's probes.
 	bool FarLayerActive() const;
-	/// Whether Terrain Shadows' heightmap for this worldspace is ready for the far layer: outdoors, Terrain Shadows loaded.
-	bool TerrainHeightmapReady() const;
-	/// Whether the interior layer runs this frame: enabled, in an interior cell, its shaders compiled, Light Limit Fix loaded.
+	/// Whether the interior layer runs: enabled, in an interior cell, with Light Limit Fix's lights.
 	bool InteriorLayerActive() const;
 	/// Whether the voxels light this interior, or will once its references are loaded.
 	bool InteriorLayerLights() const { return InteriorLayerActive() && !interiorVoxels.Failed(); }
@@ -265,28 +259,6 @@ private:
 	float AmbientKept() const;
 	/// Where it is replaced: everywhere outdoors, as far as the voxels carry the light indoors.
 	InteriorVoxels::Cover AmbientCover() const { return InteriorLayerActive() ? interiorVoxels.GetCover() : InteriorVoxels::Cover{ 1.0f, 0.0f }; }
-	/// Creates the traced-ambient textures on first use.
-	void SetupAmbientResources();
-	/// Creates the traced AO's textures and loads its occluder table on first use.
-	void SetupAOResources();
-	/// Whether the traced AO can run: shaders compiled and its occluder table not known to be missing.
-	bool TracedAOAvailable() const;
-
-	/// The constants every pass of this frame shares.
-	PassCB FillConstants(bool traceAmbient);
-	/// Half-resolution depth, normal and radiance, their pyramids, and the average albedo.
-	void DrawPrep(const PassCB& cb);
-	void DrawFarLayer(const PassCB& cb);
-	/// Builds, lights and gathers the interior voxels.
-	void DrawInterior(PassCB& cb);
-	/// Traces and merges the cascades from the top down; returns which texture of each pair holds cascade 0.
-	int DrawCascades(PassCB& cb, bool traceAmbient);
-	/// Cascade 0 into per-pixel irradiance and AO, blended with last frame's.
-	void DrawResolve(const PassCB& cb, int newest, bool traceAmbient);
-	/// Runs the traced AO at full resolution and leaves its flags in cb; false when the cascade AO has to stand in.
-	bool DrawTracedAO(PassCB& cb);
-	/// Upsamples to full resolution for the deferred composite.
-	void DrawPack(const PassCB& cb, bool traceAmbient);
 
 	/// Mirrors CORTAOPrepassParameters, CORTAOMainPassParameters and CORTAOFilterPassParameters, in that order.
 	struct alignas(16) AOCB
@@ -319,63 +291,7 @@ private:
 	static_assert(sizeof(AOCB) == 128, "AOCB must match the three CORTAO parameter structs");
 	static constexpr uint kAOMaxMips = 8;
 
-	eastl::unique_ptr<ConstantBuffer> passCB = nullptr;
-	eastl::unique_ptr<Texture2D> texDepthNormal[2] = { nullptr, nullptr };  ///< Half res view z and normal; this frame and last.
-	eastl::unique_ptr<Texture2D> texRadiance = nullptr;                     ///< Half res lit radiance with a mip chain.
-	eastl::unique_ptr<Texture2D> texSurface = nullptr;                      ///< Half res inverse view depth and its slope, with a chain of the nearest surfaces.
-	eastl::unique_ptr<Texture2D> texProbes = nullptr;                       ///< The surface each probe stands on, a mip per cascade from the second up.
-	winrt::com_ptr<ID3D11UnorderedAccessView> uavRadianceMips[kSurfaceMips];
-	winrt::com_ptr<ID3D11ShaderResourceView> srvRadianceMips[kSurfaceMips];
-	winrt::com_ptr<ID3D11UnorderedAccessView> uavSurfaceMips[kSurfaceMips];
-	winrt::com_ptr<ID3D11ShaderResourceView> srvSurfaceMips[kSurfaceMips];
-	winrt::com_ptr<ID3D11UnorderedAccessView> uavProbeMips[kProbeMips];
-	eastl::unique_ptr<Texture2D> texCascade[2] = { nullptr, nullptr };        ///< Ping-pong merged cascades.
-	eastl::unique_ptr<Texture2D> texCascadeMoment[2] = { nullptr, nullptr };  ///< Ping-pong direction of the merged light, alongside texCascade.
-	eastl::unique_ptr<Texture2D> texCascadeOpen[2] = { nullptr, nullptr };    ///< Ping-pong share and direction of what nothing on screen hides, alongside texCascade.
-	eastl::unique_ptr<Texture2D> texCascadeEnv[2] = { nullptr, nullptr };     ///< Ping-pong environment light surviving the trace, alongside texCascade.
-	eastl::unique_ptr<Texture2D> texIrradianceAO[2] = { nullptr, nullptr };   ///< Half res near-layer output; this frame and last.
-	eastl::unique_ptr<Texture2D> texHistoryStats[2] = { nullptr, nullptr };   ///< Half res frames accumulated and temporal spread; this frame and last.
-	eastl::unique_ptr<Texture2D> texMoment[2] = { nullptr, nullptr };         ///< Half res direction of the near-layer light; this frame and last.
-	eastl::unique_ptr<Texture2D> texAmbient[2] = { nullptr, nullptr };        ///< Half res share of the environment reaching each pixel; this frame and last.
-	eastl::unique_ptr<Texture2D> texPacked = nullptr;                         ///< Full res irradiance + AO for the deferred composite.
-	eastl::unique_ptr<Texture2D> texPackedAmbient = nullptr;                  ///< Full res ambient visibility for the deferred composite.
-	eastl::unique_ptr<ConstantBuffer> aoCB = nullptr;
-	eastl::unique_ptr<Texture2D> texAOPacked = nullptr;  ///< Full res linear depth with a coarse normal in its low bits, with mips.
-	winrt::com_ptr<ID3D11UnorderedAccessView> uavAOPackedMips[kAOMaxMips];
-	eastl::unique_ptr<Texture2D> texAORaw = nullptr;                     ///< Full res bent normal (rgb) and traced AO (a) before the spatial filter.
-	eastl::unique_ptr<Texture2D> texAOFiltered = nullptr;                ///< Full res bent normal (rgb) and traced AO (a) before temporal accumulation.
-	eastl::unique_ptr<Texture2D> texAO[2] = { nullptr, nullptr };        ///< Full res traced AO (x), the view depth it was made at (y) and its bent normal (zw); this frame and last.
-	winrt::com_ptr<ID3D11ShaderResourceView> aoOccluderTable = nullptr;  ///< Rays blocked by an occluder of a given direction and size.
-	winrt::com_ptr<ID3D11ComputeShader> aoPrepassCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> aoMainCS[kAOQualityCount];
-	winrt::com_ptr<ID3D11ComputeShader> aoFilterCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> aoTemporalCS = nullptr;
-	uint aoMips = 0;
-	uint aoHistoryFrame = 0;  ///< Frame the traced AO last ran; its history is usable on the next one only.
-	bool aoSetupDone = false;
-	bool ambientReady = false;
-	bool ambientHasHistory = false;
-	int current = 0;  ///< Which of the history pairs is written this frame.
-	bool hasHistory = false;
-	bool packedReady = false;
-	bool bentNormalReady = false;
+	std::unique_ptr<Pass> pass;
 	std::optional<bool> gameSAO;  ///< The game's own SSAO switch as first seen; restored while this does not light the scene.
-	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;
-	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> prepCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> downsampleCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> cascadeCS[kStageCount];
-	winrt::com_ptr<ID3D11ComputeShader> resolveCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> farCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> albedoCS = nullptr;
-	eastl::unique_ptr<StructuredBuffer> albedoAverage = nullptr;  ///< Average albedo on screen, which off-screen light bounces from.
-	const void* albedoOwner = nullptr;                            ///< Worldspace the average was measured in, or null to start it over.
-	eastl::unique_ptr<Texture3D> texFar = nullptr;                ///< Far layer ambient cubes, six faces stacked along z.
-	uint farDims[3] = { 0, 0, 0 };
-	ProbeSources probeSources;
-
 	InteriorVoxels interiorVoxels;
-	uint outputSize[2] = { 0, 0 };
-	uint cascadeTexSize[2] = { 0, 0 };
 };

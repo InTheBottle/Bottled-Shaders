@@ -1,29 +1,48 @@
 // Lights the faces of the voxel interior's surface cells: lights, sun, glow and the light last gathered; one group per brick, one thread per cell.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// Lights, Cones: by slot
+// CellVisibility: per cell, kVisibilityWords words: each brick light's arriving share, four bits
+// CellAlbedo: RGB9E5
+// CellBounce: RGB9E5, kCellSides per cell
+// CellInstance: instance + 1 of the mesh covering the cell
+// InstanceEmit: rgb the emit colour, w the glow map's index into TextureAlbedo, with kUntintedGlow for true pbr
+// CellSun: per cell, the sun's share reaching each side, a byte each
+// CellRadiance: per cell and face, RGB9E5
+#define RC_LIGHT_RESOURCES(X)                                 \
+	X(SHARED, ConstantBuffer, Shared, 0)                       \
+	X(EXTERN, RCVoxelConstants, RCVoxels, 2)                   \
+	X(SRV, StructuredBuffer<uint>, BrickCoords, 0)             \
+	X(SRV, StructuredBuffer<uint>, CellInfo, 1)                \
+	X(SRV, StructuredBuffer<LightLimitFix::Light>, Lights, 2)  \
+	X(SRV, StructuredBuffer<uint>, SlotKeys, 3)                \
+	X(SRV, StructuredBuffer<uint>, BrickLights, 4)             \
+	X(SRV, StructuredBuffer<uint>, CellVisibility, 5)          \
+	X(SRV, StructuredBuffer<uint>, CellAlbedo, 6)              \
+	X(SRV, StructuredBuffer<LightCone>, Cones, 7)              \
+	X(SRV, StructuredBuffer<uint>, CellBounce, 8)              \
+	X(SRV, StructuredBuffer<uint>, CellInstance, 9)            \
+	X(SRV, StructuredBuffer<float4>, InstanceEmit, 10)         \
+	X(SRV, StructuredBuffer<float4>, TextureAlbedo, 11)        \
+	X(SRV, StructuredBuffer<uint>, CellSun, 12)                \
+	X(UAV, RWStructuredBuffer<uint>, CellRadiance, 0)          \
+	X(UAV, RWStructuredBuffer<uint>, VoxelStats, 1)
+#if defined(CS_ORG_BINDLESS) && defined(INTERIOR_SUN_WINDOWS)
+#	define RC_LIGHT_WINDOW_RESOURCES(X)                   \
+		X(SRV, Texture2D<float>, WindowEntriesNear, 58) \
+		X(SRV, Texture2D<float>, WindowEntriesFar, 59)  \
+		X(SRV, Texture2D<float>, WindowEntriesDistant, 68)
+#else
+#	define RC_LIGHT_WINDOW_RESOURCES(X)
+#endif
+ORG_PUSH_BLOCK(RC_LIGHT_RESOURCES(ORG_HANDLE) RC_LIGHT_WINDOW_RESOURCES(ORG_HANDLE))
+
 #include "Common/ColorManagement.hlsli"
-#include "Common/WindowShadow.hlsli"
 #include "LightLimitFix/Attenuation.hlsli"
-#include "RadianceCascades/Common.hlsli"
 #include "RadianceCascades/Interior.hlsli"
 #include "RadianceCascades/Voxels.hlsli"
-
-StructuredBuffer<uint> BrickCoords : register(t0);
-StructuredBuffer<uint> CellInfo : register(t1);
-StructuredBuffer<LightLimitFix::Light> Lights : register(t2);  // by slot
-StructuredBuffer<uint> SlotKeys : register(t3);
-StructuredBuffer<uint> BrickLights : register(t4);
-StructuredBuffer<uint> CellVisibility : register(t5);   // per cell, kVisibilityWords words: each brick light's arriving share, four bits
-StructuredBuffer<uint> CellAlbedo : register(t6);       // RGB9E5
-StructuredBuffer<uint> CellBounce : register(t8);       // RGB9E5, kCellSides per cell
-StructuredBuffer<uint> CellInstance : register(t9);     // instance + 1 of the mesh covering the cell
-StructuredBuffer<float4> InstanceEmit : register(t10);  // rgb the emit colour, w the glow map's index into TextureAlbedo, with kUntintedGlow for true pbr
-StructuredBuffer<float4> TextureAlbedo : register(t11);
-StructuredBuffer<uint> CellSun : register(t12);  // per cell, the sun's share reaching each side, a byte each
-
-RWStructuredBuffer<uint> CellRadiance : register(u0);  // per cell and face, RGB9E5
-RWStructuredBuffer<uint> VoxelStats : register(u1);    // debug counters, bound while Stats
-
-static const uint kUntintedGlow = 0x80000000u;
 
 // A spot shadow light's cone, zero for every other light; its axes are the engine camera's (NiCamera::UpdateWorldData).
 struct LightCone
@@ -32,7 +51,13 @@ struct LightCone
 	float4 Right;    // w: 1 / semi width
 	float4 Up;       // w: 1 / semi height
 };
-StructuredBuffer<LightCone> Cones : register(t7);  // by slot
+
+RC_LIGHT_RESOURCES(ORG_RESOURCE)
+RC_LIGHT_WINDOW_RESOURCES(ORG_RESOURCE)
+
+#include "Common/WindowShadow.hlsli"
+
+static const uint kUntintedGlow = 0x80000000u;
 
 groupshared uint gSlot[kBrickLights];  // slot + 1, 0 for an entry whose light is gone
 

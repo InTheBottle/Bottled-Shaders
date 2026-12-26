@@ -897,7 +897,7 @@ namespace SharedData
 
 	struct RadianceCascadesSettings
 	{
-		uint ReplaceAmbient;
+		uint Flags;  // 1 replaces the ambient, 2 occludes reflections by the bent normal
 		float AmbientKept;
 		float Cover;  // the ambient is replaced over saturate(Cover - distance * Fade) of a pixel
 		float Fade;
@@ -1100,6 +1100,9 @@ namespace SharedData
 		float depth = GetDepth(uv);
 		return GetScreenDepth(depth);
 	}
+
+	bool ReplacesAmbient() { return (radianceCascadesSettings.Flags & 1) != 0; }
+	bool HasBentNormals() { return (radianceCascadesSettings.Flags & 2) != 0; }
 
 	// Share of the game's ambient Radiance Cascades leaves at a camera-relative position; whole again past the reach of an interior's voxel layer.
 	float GetAmbientKept(float3 positionMS)

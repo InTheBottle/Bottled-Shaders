@@ -1,21 +1,33 @@
 // Temporal accumulation; history matching mirrors RadianceCascades/ResolveCS.hlsl, plus reprojection of the reflected hit.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// MotionVectors: full resolution, uv units
+// PrevStats: frames accumulated, temporal sigma of luminance and of the cubemap weight
+#define RR_TEMPORAL_RESOURCES(X)                   \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RRConstants, RRPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float4>, Current, 0)          \
+	X(SRV, Texture2D<float4>, History, 1)          \
+	X(SRV, Texture2D<float2>, MotionVectors, 2)    \
+	X(SRV, Texture2D<float>, Depth, 3)             \
+	X(SRV, Texture2D<float>, PrevDepth, 4)         \
+	X(SRV, Texture2D<float>, HitDist, 5)           \
+	X(SRV, Texture2D<float4>, NormalRough, 6)      \
+	X(SRV, Texture2D<float4>, PrevStats, 7)        \
+	X(SRV, Texture2D<float4>, NormalWS, 8)         \
+	X(SRV, Texture2D<float4>, PrevNormalWS, 9)     \
+	X(UAV, RWTexture2D<float4>, OutHistory, 0)     \
+	X(UAV, RWTexture2D<float4>, OutStats, 1)
+ORG_PUSH_BLOCK(RR_TEMPORAL_RESOURCES(ORG_HANDLE))
+
 #include "Common/Color.hlsli"
 #include "RadianceReflections/Common.hlsli"
 
-Texture2D<float4> Current : register(t0);
-Texture2D<float4> History : register(t1);
-Texture2D<float2> MotionVectors : register(t2);  // full resolution, uv units
-Texture2D<float> Depth : register(t3);
-Texture2D<float> PrevDepth : register(t4);
-Texture2D<float> HitDist : register(t5);
-Texture2D<float4> NormalRough : register(t6);
-Texture2D<float4> PrevStats : register(t7);  // frames accumulated, temporal sigma of luminance and of the cubemap weight
-Texture2D<float4> NormalWS : register(t8);
-Texture2D<float4> PrevNormalWS : register(t9);
-
-RWTexture2D<float4> OutHistory : register(u0);
-RWTexture2D<float4> OutStats : register(u1);
+RR_TEMPORAL_RESOURCES(ORG_RESOURCE)
 
 static const float kClampSigma = 1.5;
 static const float kWideConfidence = 0.5;

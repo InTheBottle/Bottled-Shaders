@@ -4,9 +4,10 @@
 #define RC_COMMON_HLSLI
 
 #include "Common/Math.hlsli"
+#include "Common/OrgResources.hlsli"
 #include "Common/SharedData.hlsli"
 
-cbuffer RCPerPass : register(b1)
+struct RCConstants
 {
 	float2 NDCToViewMul;
 	float2 NDCToViewAdd;
@@ -63,6 +64,56 @@ cbuffer RCPerPass : register(b1)
 	uint AlbedoReset;           // 1 starts the measured albedo over
 };
 
+struct RCConstantBuffer
+{
+	RCConstants frame;
+};
+
+ORG_RESOURCE(CBUFFER, RCConstantBuffer, RCPerPass, 1)
+// Copied from a member: DXC leaves fields undefined in a static copied from the buffer itself.
+static const RCConstants RCFrame = ORG_CB(RCPerPass).frame;
+static const float2 NDCToViewMul = RCFrame.NDCToViewMul;
+static const float2 NDCToViewAdd = RCFrame.NDCToViewAdd;
+static const uint2 WorkSize = RCFrame.WorkSize;
+static const float2 RcpWorkSize = RCFrame.RcpWorkSize;
+static const float2 FullUVScale = RCFrame.FullUVScale;
+static const float2 RcpTextureSize = RCFrame.RcpTextureSize;
+static const uint2 FullSize = RCFrame.FullSize;
+static const uint2 ParentProbes = RCFrame.ParentProbes;
+static const uint2 TileBits = RCFrame.TileBits;
+static const uint2 ParentTileBits = RCFrame.ParentTileBits;
+static const uint2 SiblingBits = RCFrame.SiblingBits;
+static const uint CascadeIndex = RCFrame.CascadeIndex;
+static const float InteriorFade = RCFrame.InteriorFade;
+static const uint StepCount = RCFrame.StepCount;
+static const float IntervalStart = RCFrame.IntervalStart;
+static const float StepGrowth = RCFrame.StepGrowth;
+static const float StepLength = RCFrame.StepLength;
+static const float Thickness = RCFrame.Thickness;
+static const float Strength = RCFrame.Strength;
+static const float AOPower = RCFrame.AOPower;
+static const float AORadius = RCFrame.AORadius;
+static const float2 ProbeJitter = RCFrame.ProbeJitter;
+static const float HistoryWeight = RCFrame.HistoryWeight;
+static const uint FrameIndex = RCFrame.FrameIndex;
+static const uint3 FarDims = RCFrame.FarDims;
+static const uint FarEnabled = RCFrame.FarEnabled;
+static const float FarBounce = RCFrame.FarBounce;
+static const float FarSky = RCFrame.FarSky;
+static const float AmbientAmount = RCFrame.AmbientAmount;
+static const float AmbientBounce = RCFrame.AmbientBounce;
+static const float InteriorCover = RCFrame.InteriorCover;
+static const float InteriorStrength = RCFrame.InteriorStrength;
+static const float InteriorReach = RCFrame.InteriorReach;
+static const float MultiBounce = RCFrame.MultiBounce;
+static const uint EnvFlags = RCFrame.EnvFlags;
+static const uint DetailAO = RCFrame.DetailAO;
+static const float DetailAOHistory = RCFrame.DetailAOHistory;
+static const uint MeasureAlbedo = RCFrame.MeasureAlbedo;
+static const float2 TerrainHeightRange = RCFrame.TerrainHeightRange;
+static const uint TerrainBound = RCFrame.TerrainBound;
+static const uint AlbedoReset = RCFrame.AlbedoReset;
+
 static const float kSkyViewZ = 1e7;
 #define kFirstPersonDepth (SharedData::CameraData.y * 1.1)  // view depth below which a pixel is the first-person body or weapon; mirrors LightLimitFix::GetFirstPersonMaxDepth
 static const uint kEnvSkylighting = 1;
@@ -72,8 +123,8 @@ static const float3 kSkyVolumeSize = 10000.0 * float3(1, 1, 0.5);  // Mirrors Sk
 static const uint kProbeSpacing0 = 2;                              // Mirrors RadianceCascades::kProbeSpacing0.
 static const float3 kLuminance = float3(0.2126, 0.7152, 0.0722);
 
-SamplerState samplerPointClamp : register(s0);
-SamplerState samplerLinearClamp : register(s1);
+ORG_RESOURCE(SAMPLER, SamplerState, samplerPointClamp, 0)
+ORG_RESOURCE(SAMPLER, SamplerState, samplerLinearClamp, 1)
 
 // Skylighting cells the far grid starts before the volume's edge, so far cells stay on world-aligned boundaries as the volume scrolls.
 uint3 FarPhase() { return SharedData::skylightingSettings.ArrayOrigin.xyz & (kSkyDims / FarDims - 1); }

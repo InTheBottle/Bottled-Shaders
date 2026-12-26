@@ -1,3 +1,12 @@
+#include "Common/OrgResources.hlsli"
+
+#define CORTAO_FILTER_RESOURCES(X)                               \
+	X(EXTERN, AOConstants, AOPerPass, 1)                         \
+	X(SRV, Texture2D<uint>, Packed, 0)                           \
+	X(SRV, Texture2D<unorm float4>, BentNormalOcclusion, 1)      \
+	X(UAV, RWTexture2D<unorm float4>, OutBentNormalOcclusion, 0)
+ORG_PUSH_BLOCK(CORTAO_FILTER_RESOURCES(ORG_HANDLE))
+
 #define CORTAO_HLSL 1
 #define CORTAO_LARGE_FILTER 1
 #define CORTAO_FILTER_SYMMETRY 1
@@ -7,16 +16,22 @@
 #include "RadianceCascades/CORTAO/CORTAOFilterPass.hlsli"
 #pragma warning(default : 3078)
 
-cbuffer AOPerPass : register(b1)
+struct AOConstants
 {
 	float4 _otherPasses[7];
 	CORTAOFilterPassParameters Params;
 };
 
-Texture2D<uint> Packed : register(t0);
-Texture2D<unorm float4> BentNormalOcclusion : register(t1);
+struct AOConstantBuffer
+{
+	AOConstants frame;
+};
 
-RWTexture2D<unorm float4> OutBentNormalOcclusion : register(u0);
+ORG_RESOURCE(CBUFFER, AOConstantBuffer, AOPerPass, 1)
+static const AOConstants AOFrame = ORG_CB(AOPerPass).frame;
+static const CORTAOFilterPassParameters Params = AOFrame.Params;
+
+CORTAO_FILTER_RESOURCES(ORG_RESOURCE)
 
 int2 GatherBase(float2 texCoords, int2 offset)
 {

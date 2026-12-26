@@ -1,12 +1,18 @@
 // The voxel interior's bricks as a cone sees them travelling along each axis direction; one group per brick, one thread per direction and column of cells.
 
+#include "Common/OrgResources.hlsli"
+
+#define RC_MIP_RESOURCES(X)                         \
+	X(EXTERN, RCVoxelConstants, RCVoxels, 2)         \
+	X(SRV, StructuredBuffer<uint>, CellInfo, 0)      \
+	X(SRV, StructuredBuffer<uint>, CellRadiance, 1)  \
+	X(UAV, RWStructuredBuffer<uint>, BrickMip, 0)
+ORG_PUSH_BLOCK(RC_MIP_RESOURCES(ORG_HANDLE))
+
 #include "RadianceCascades/Interior.hlsli"
 #include "RadianceCascades/Voxels.hlsli"
 
-StructuredBuffer<uint> CellInfo : register(t0);
-StructuredBuffer<uint> CellRadiance : register(t1);
-
-RWStructuredBuffer<uint> BrickMip : register(u0);
+RC_MIP_RESOURCES(ORG_RESOURCE)
 
 static const uint kColumns = 16;
 

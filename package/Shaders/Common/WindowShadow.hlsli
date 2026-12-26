@@ -18,7 +18,7 @@ namespace WindowShadow
 // - Drawcall Limit Fix's Lighting (the includer defines WINDOW_SHADOW_FRAME_TEXTURES): its frame textures t34, t40 and t41
 //   (DCLF::Integrations::InteriorSun).
 // - The native shadow mask (UTILITY_ORG): heap indices of its draw's spare texture slots t1, t3 and t7.
-// - The native volumetric lighting (ISVolumetricLightingAccumulateCS): its own resources.
+// - The native volumetric lighting (ISVolumetricLightingAccumulateCS) and the voxel interior (InteriorLightCS): their own resources.
 // - Every other build reads none: every cascade reads as an unwritten map does in D3D11, inactive and fully visible.
 // A cascade the frame wrote no entries for reads as at most one texel: unbound on D3D11 (0 by 0), the graph's null texture or an
 // entry map that does not exist (1 by 1). So Active and ReceiverVisibility take a map of one texel or less as none.
@@ -45,7 +45,7 @@ namespace WindowShadow
 	static Texture2D<float> FarEntry = ResourceDescriptorHeap[ORG_CB(ShadowMaskDraw).Textures[0].w];
 	static Texture2D<float> DistantEntry = ResourceDescriptorHeap[ORG_CB(ShadowMaskDraw).Textures[1].w];
 }
-#elif defined(CS_ORG_BINDLESS) && defined(VL_GENERATE_RESOURCES)
+#elif defined(CS_ORG_BINDLESS) && (defined(VL_GENERATE_RESOURCES) || defined(RC_LIGHT_RESOURCES))
 #	define WINDOW_SHADOW_RECEIVERS
 namespace WindowShadow
 {

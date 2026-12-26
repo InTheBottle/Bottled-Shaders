@@ -1,15 +1,28 @@
 // One pyramid level from the one below: the lit radiance under a [1 3 3 1] / 8 tent, the nearest surface and, from level 2 up, the probes.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// RadianceIn: rgb multiplied by the coverage in a
+// SurfaceIn: as Surface in CascadeCS
+// ProbesOut: as Probes in CascadeCS
+#define RC_DOWNSAMPLE_RESOURCES(X)                 \
+	X(SHARED, ConstantBuffer, Shared, 0)           \
+	X(EXTERN, RCConstants, RCPerPass, 1)           \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)  \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1) \
+	X(SRV, Texture2D<float4>, RadianceIn, 0)       \
+	X(SRV, Texture2D<uint2>, SurfaceIn, 1)         \
+	X(SRV, Texture2D<float4>, DepthNormal, 2)      \
+	X(SRV, Texture2D<uint2>, Surface0, 3)          \
+	X(UAV, RWTexture2D<float4>, RadianceOut, 0)    \
+	X(UAV, RWTexture2D<uint2>, SurfaceOut, 1)      \
+	X(UAV, RWTexture2D<float4>, ProbesOut, 2)
+ORG_PUSH_BLOCK(RC_DOWNSAMPLE_RESOURCES(ORG_HANDLE))
+
 #include "RadianceCascades/Common.hlsli"
 
-Texture2D<float4> RadianceIn : register(t0);  // rgb multiplied by the coverage in a
-Texture2D<uint2> SurfaceIn : register(t1);    // as Surface in CascadeCS
-Texture2D<float4> DepthNormal : register(t2);
-Texture2D<uint2> Surface0 : register(t3);
-
-RWTexture2D<float4> RadianceOut : register(u0);
-RWTexture2D<uint2> SurfaceOut : register(u1);
-RWTexture2D<float4> ProbesOut : register(u2);  // as Probes in CascadeCS
+RC_DOWNSAMPLE_RESOURCES(ORG_RESOURCE)
 
 static const float kSurfaceFalloff = 20.0;   // per share of inverse depth a texel lies behind its block's nearest surface
 static const float kFirstPersonRank = 1e-6;  // the first-person body only fills blocks that show nothing of the world

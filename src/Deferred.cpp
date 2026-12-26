@@ -407,16 +407,6 @@ void Deferred::DeferredPasses()
 
 	const auto& ssgi = globals::features::screenSpaceGI;
 
-	auto& radianceCascades = globals::features::radianceCascades;
-	if (radianceCascades.loaded) {
-		radianceCascades.RefreshE11Overlay();
-		radianceCascades.Draw();
-	}
-
-	auto& radianceReflections = globals::features::radianceReflections;
-	if (radianceReflections.loaded)
-		radianceReflections.Draw();
-
 	auto dispatchCount = Util::RenderDispatchCount();
 
 	auto& sss = globals::features::subsurfaceScattering;
@@ -477,10 +467,6 @@ void Deferred::DeferredPasses()
 
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
-
-	// Keep the finished image for next frame's reflections.
-	if (radianceReflections.loaded)
-		radianceReflections.CaptureScene(REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[forwardRenderTargets[0]].SRV));
 
 	if (dynamicCubemaps.loaded) {
 		ZoneScopedN("CS.Deferred.CubemapPostDeferred");
@@ -827,6 +813,12 @@ std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool
 		if (a_ssgiSpecular)
 			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
+
+	if (globals::features::radianceCascades.loaded)
+		defines.push_back({ "RADIANCE_CASCADES", nullptr });
+
+	if (globals::features::radianceReflections.loaded)
+		defines.push_back({ "RADIANCE_REFLECTIONS", nullptr });
 
 	if (globals::features::ibl.loaded)
 		defines.push_back({ "IBL", nullptr });

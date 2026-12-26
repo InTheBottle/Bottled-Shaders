@@ -1,13 +1,14 @@
 #pragma once
 
-#include "Buffer.h"
+#include <array>
+#include <memory>
+#include <string_view>
 
 /// Screen-space reflections with GGX lobes from ray reuse and its own temporal and spatial filter.
 struct RadianceReflections : public Feature
 {
 	virtual inline std::string GetName() override { return "Radiance Reflections"; }
 	virtual inline std::string GetShortName() override { return "RadianceReflections"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
@@ -30,18 +31,16 @@ struct RadianceReflections : public Feature
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
+	virtual void Prepass() override;
 
-	/** @brief Traces this frame's reflections. Called from the deferred pass before the composite. */
-	void Draw();
+	RadianceReflections();
+	~RadianceReflections();
 
-	/** @brief Keeps this frame's composited scene for the next frame's reflections. Called right after the deferred composite. */
-	void CaptureScene(ID3D11ShaderResourceView* composited);
+	/** @brief Full-resolution reflection (rgb) and cubemap weight (a) for the deferred composite, one texel while it is off. */
+	static constexpr std::string_view kPackedId = "RadianceReflections::Packed";
 
-	/** @brief True when this frame's result reaches the composite: enabled, shaders compiled, and Dynamic Cubemaps loaded. */
+	/** @brief True when this frame's result reaches the composite: enabled, and Dynamic Cubemaps loaded. */
 	bool Reflects() const;
-
-	/** @brief Full-resolution reflection (rgb) and confidence (a) for the deferred composite, or null when not reflecting this frame. */
-	ID3D11ShaderResourceView* GetCompositeSRV() const;
 
 	struct Settings
 	{
@@ -61,6 +60,7 @@ struct RadianceReflections : public Feature
 private:
 	static constexpr uint kHiZMips = 7;  ///< Mirrors kHiZMips in Common.hlsli.
 
+	/// Mirrors RRPerPass in Common.hlsli.
 	struct alignas(16) PassCB
 	{
 		float NDCToViewMul[2];
@@ -84,53 +84,18 @@ private:
 		uint FarDims[3];
 		float FarSky;
 		float RcStrength;
-		float _pad1[3];
+		uint FullSize[2];
+		float _pad1;
 	};
 	static_assert(sizeof(PassCB) % 16 == 0, "PassCB must be 16-byte aligned");
 
-	void CompileShaders();
-	void BuildHiZMips();
-	/// Creates the textures on the first frame the feature reflects.
-	void SetupTextures();
-	/// Frees the textures while the feature is switched off.
-	void ReleaseTextures();
+	struct Pass;
+
 	/// Clamps settings read from disk or the menu into their valid ranges.
 	void ValidateSettings();
-	bool ShadersReady() const { return prepCS && traceCS && resolveCS && hizCS && temporalCS && spatialCS && packCS; }
+	/// The grid the last frame traced on.
+	std::array<std::uint32_t, 2> TraceSize() const;
 	static constexpr int kMaxSpatialPasses = 3;
 
-	eastl::unique_ptr<ConstantBuffer> passCB = nullptr;
-	eastl::unique_ptr<Texture2D> texDepth[2] = { nullptr, nullptr };  ///< Half res view z; this frame and last.
-	eastl::unique_ptr<Texture2D> texNormalRough = nullptr;            ///< Half res view normal and roughness.
-	eastl::unique_ptr<Texture2D> texRadiance = nullptr;               ///< Half res lit radiance the hits read.
-	eastl::unique_ptr<Texture2D> texHiZ = nullptr;                    ///< Half res closest standard depth with mips, for the trace.
-	winrt::com_ptr<ID3D11UnorderedAccessView> uavHiZMips[kHiZMips];
-	winrt::com_ptr<ID3D11ShaderResourceView> srvHiZMips[kHiZMips];
-	eastl::unique_ptr<Texture2D> texNormalWS[2] = { nullptr, nullptr };  ///< Half res world normal; this frame and last.
-	eastl::unique_ptr<Texture2D> texRay = nullptr;                       ///< Per work pixel: hit position or ray direction, and pdf.
-	eastl::unique_ptr<Texture2D> texRayInfo = nullptr;                   ///< Per work pixel: hit confidence and fallback visibility.
-	eastl::unique_ptr<Texture2D> texReflection = nullptr;                ///< Half res resolved reflection (premultiplied) and cubemap weight, this frame.
-	eastl::unique_ptr<Texture2D> texHistory[2] = { nullptr, nullptr };   ///< Half res temporal accumulation; this frame and last.
-	eastl::unique_ptr<Texture2D> texFiltered[2] = { nullptr, nullptr };  ///< Ping-pong targets of the spatial passes.
-	eastl::unique_ptr<Texture2D> texStats[2] = { nullptr, nullptr };     ///< Half res frames accumulated and spread over time (luminance, cubemap weight); this frame and last.
-	int current = 0;                                                     ///< Which of the history pairs is written this frame.
-	bool hasHistory = false;
-	eastl::unique_ptr<Texture2D> texHitDist = nullptr;    ///< Half res ray length to the hit, this frame.
-	eastl::unique_ptr<Texture2D> texPrevScene = nullptr;  ///< Half res composited scene of last frame, linear (CaptureCS).
-	bool prevSceneValid = false;                          ///< Whether texPrevScene holds last frame's scene.
-	bool drawnThisFrame = false;                          ///< Draw ran since the last capture, so the pass constants are this frame's.
-	eastl::unique_ptr<Texture2D> texPacked = nullptr;     ///< Full res reflection for the deferred composite.
-	bool packedReady = false;
-	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;
-	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> prepCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> traceCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> resolveCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> hizCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> temporalCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> spatialCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> captureCS = nullptr;  ///< Optional: without it reflections show the lit diffuse target.
-	uint outputSize[2] = { 0, 0 };
-	uint captureSize[2] = { 0, 0 };  ///< Work grid of the frame last traced, for the capture.
+	std::unique_ptr<Pass> pass;
 };

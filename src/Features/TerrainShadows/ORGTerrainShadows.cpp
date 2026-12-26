@@ -93,6 +93,7 @@ struct ORGTerrainShadows::Impl
 	std::shared_ptr<Heightmap> current;
 	// Render thread. Heightmaps no client was made for yet, by id. The client's make takes the one its key names.
 	std::map<std::uint64_t, std::shared_ptr<Heightmap>> staged;
+	std::map<std::uint64_t, std::weak_ptr<GraphResources::Texture2D>> textures;
 	std::uint64_t lastId = 0;
 	bool halfResolution = true;
 };
@@ -212,6 +213,8 @@ namespace
 		a_next->maxDispatches = ((std::max)(a_next->shadowWidth, a_next->shadowHeight) + kStripeLength - 1) / kStripeLength;
 		a_next->pending.reserve(a_next->maxDispatches);
 		a_impl.staged[a_next->id] = a_next;
+		std::erase_if(a_impl.textures, [](const auto& a_entry) { return a_entry.second.expired(); });
+		a_impl.textures[a_next->id] = a_next->texture;
 		a_impl.current = a_next;
 		RenderGraph::Frame::Vars::Set(RenderGraph::Frame::Vars::HeightMap(), { a_next->id, { a_next->shadowWidth, a_next->shadowHeight } }, "Terrain Shadows");
 		logger::info("[ORG] Terrain Shadows: {}x{} heightmap #{} (format {}) staged with a {}x{} shadow map; it switches in with the frame revision that carries it",
@@ -395,6 +398,14 @@ bool ORGTerrainShadows::NeedsRefresh() const
 bool ORGTerrainShadows::HasHeightmap() const
 {
 	return IsActive() && impl->current;
+}
+
+std::shared_ptr<GraphResources::Texture2D> ORGTerrainShadows::HeightTexture(std::uint64_t a_id) const
+{
+	if (!IsActive())
+		return nullptr;
+	const auto found = impl->textures.find(a_id);
+	return found == impl->textures.end() ? nullptr : found->second.lock();
 }
 
 ORGTerrainShadows::ORGTerrainShadows() = default;

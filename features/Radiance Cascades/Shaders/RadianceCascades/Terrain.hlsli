@@ -1,4 +1,4 @@
-// What the far layer bounces (FarUpdateCS); include after Common.hlsli, with TerrainHeight and AlbedoAverage declared and TERRAIN_SHADOW_REGISTER defined.
+// What the far layer bounces (FarUpdateCS); include after Common.hlsli, with TerrainHeight, SunTransmittance and AlbedoAverage declared and TERRAIN_SHADOW_REGISTER defined.
 
 #ifndef RC_TERRAIN_HLSLI
 #define RC_TERRAIN_HLSLI
@@ -8,10 +8,8 @@
 #include "TerrainShadows/TerrainShadows.hlsli"
 
 #if defined(IBL)
+#	define IBL_DEFERRED
 #	include "IBL/IBL.hlsli"
-#endif
-#if defined(PHYSICAL_SKY)
-#	include "PhysicalSky/Common.hlsli"
 #endif
 
 // Linear albedo off-screen light bounces from.
@@ -36,8 +34,9 @@ float3 SunLight()
 {
 	float3 sun = Color::DirectionalLight(SharedData::DirLightColor.rgb);
 #if defined(PHYSICAL_SKY)
-	[branch] if (SharedData::physSkyData.enabled)
-		sun *= PhysSky::SampleDirLightTr(samplerLinearClamp);
+	// Mirrors PhysSky::SampleDirLightTr's cached path.
+	[branch] if (SharedData::physSkyData.enabled && SharedData::physSkyData.directionalLightEnabled)
+		sun *= SunTransmittance.Load(int3(0, 0, 0)).rgb;
 #endif
 	return sun;
 }

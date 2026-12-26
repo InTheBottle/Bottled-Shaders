@@ -3,6 +3,8 @@
 #ifndef RC_VOXELS_HLSLI
 #define RC_VOXELS_HLSLI
 
+#include "Common/OrgResources.hlsli"
+
 static const float kVoxelSize = 16.0;
 static const float kCellSize = kVoxelSize * 2.0;
 static const uint kBrickVoxels = 8;
@@ -16,46 +18,63 @@ static const uint kSlotBits = 11;        // a light key: slot + 1 in the low bit
 static const uint kNoTexture = 0xFFFFFFFFu;
 static const uint kMipWords = 9;      // a brick: premultiplied light met travelling along each axis direction (RGB9E5), then the six opacities as halves
 static const uint kSideThreads = 64;  // the passes over the listed sides run one thread a side
-static const uint kSideCount = 12;    // byte offset of the listed sides' count, behind the dispatch arguments
+static const uint kNoBrick = 0xFFFFFFFFu;     // BrickCoords: a slot without a brick
+static const uint kFreshBrick = 0x01000000u;  // BrickCoords: a slot that held another brick or none before
 
 static const float3 kFaceNormal[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 
-// debug counters, InteriorVoxels::Stats; VoxelStats is cleared every counted frame, VoxelTotals at the build
+// debug counters, InteriorVoxels::Stats; those below kStatClaimFails start again every counted frame
 static const uint kStatBricks = 0;
 static const uint kStatSurfaceCells = 1;
 static const uint kStatDefaultAlbedo = 2;
 static const uint kStatUnlitCells = 3;
-static const uint kStatSlots = 8;  // then reach, visible, lit cells per light slot
-static const uint kStatClaimFails = 0;
+static const uint kStatSlots = 8;          // then reach, visible, lit cells per light slot
+static const uint kStatClaimFails = 3080;  // since the build
 
-cbuffer RCVoxels : register(b2)
+struct RCVoxelConstants
 {
 	float3 GridOrigin;  // world position of brick 0
-	uint Stage;         // of InteriorVoxelizeCS and InteriorAlbedoCS
+	uint GroupsX;       // of the light traces
 	uint3 GridDims;     // bricks per axis
 	uint BrickCap;      // bricks the per-cell buffers hold
-	uint InstanceCount;
-	uint TriangleCount;
-	uint GroupsX;
-	uint LightCount;           // light slots uploaded
-	uint JobCount;             // lights whose visibility is traced this frame
-	uint CellCount;            // bricks * cells, for the per-cell passes
-	float Albedo;              // of a mesh without a readable texture
-	float BounceScale;         // RadianceCascades MultiBounce
-	uint TextureIndex;         // the texture being averaged
-	uint TextureFlags;         // bit 0 true pbr, bit 1 glow map, bits 8-15 the alpha test's reference
-	uint HitPass;              // InteriorGatherCS cones: kHits*
-	uint Stats;                // 1 while the debug section is open: the light pass counts into VoxelStats
-	uint3 RegionMin;           // voxelize: lowest brick the stages write, 0 on a full build; slide: lowest one that stays
-	uint CutSides;             // where the grid ends before the cell does: bit 2 * axis its low side, the next its high side
-	uint3 RegionMax;           // voxelize: brick past the highest the stages write, GridDims on a full build
-	uint RegionBuild;          // voxelize: 1 when only the region is built: a door moved, or the grid did
+	uint LightCount;    // light slots uploaded
+	uint JobCount;      // lights whose visibility is traced this frame
+	uint SideCount;     // surface sides listed
+	uint CutSides;      // where the grid ends before the cell does: bit 2 * axis its low side, the next its high side
+	float Albedo;       // of a mesh without a readable texture
+	float BounceScale;  // RadianceCascades MultiBounce
+	uint HitPass;       // InteriorGatherCS cones: kHits*
+	uint Stats;         // 1 while the debug section is open: the passes count into VoxelStats
 	float3 SunDirection;       // toward the sun, as the sun pass traced it
 	uint SunOn;                // 1 in a cell Interior Sun lights
 	float4 SunWindowRows[12];  // world to light space of the near, far and distant sun cascades, row vectors
 	uint SunWindows;           // bit per cascade with an Interior Sun window entry map
 	uint3 _padSunWindows;
 };
+
+struct RCVoxelConstantBuffer
+{
+	RCVoxelConstants frame;
+};
+
+ORG_RESOURCE(CBUFFER, RCVoxelConstantBuffer, RCVoxels, 2)
+static const RCVoxelConstants RCVoxelFrame = ORG_CB(RCVoxels).frame;
+static const float3 GridOrigin = RCVoxelFrame.GridOrigin;
+static const uint GroupsX = RCVoxelFrame.GroupsX;
+static const uint3 GridDims = RCVoxelFrame.GridDims;
+static const uint BrickCap = RCVoxelFrame.BrickCap;
+static const uint LightCount = RCVoxelFrame.LightCount;
+static const uint JobCount = RCVoxelFrame.JobCount;
+static const uint SideCount = RCVoxelFrame.SideCount;
+static const uint CutSides = RCVoxelFrame.CutSides;
+static const float Albedo = RCVoxelFrame.Albedo;
+static const float BounceScale = RCVoxelFrame.BounceScale;
+static const uint HitPass = RCVoxelFrame.HitPass;
+static const uint Stats = RCVoxelFrame.Stats;
+static const float3 SunDirection = RCVoxelFrame.SunDirection;
+static const uint SunOn = RCVoxelFrame.SunOn;
+static const float4 SunWindowRows[12] = RCVoxelFrame.SunWindowRows;
+static const uint SunWindows = RCVoxelFrame.SunWindows;
 
 uint SlotOf(uint key)
 {

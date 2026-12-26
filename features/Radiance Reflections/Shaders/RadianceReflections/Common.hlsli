@@ -6,9 +6,10 @@
 
 #include "Common/Math.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/OrgResources.hlsli"
 #include "Common/SharedData.hlsli"
 
-cbuffer RRPerPass : register(b1)
+struct RRConstants
 {
 	float2 NDCToViewMul;
 	float2 NDCToViewAdd;
@@ -38,11 +39,43 @@ cbuffer RRPerPass : register(b1)
 	float FarSky;   // sky weight in the far layer
 
 	float RcStrength;  // Radiance Cascades' Indirect Lighting multiplier, already in RcLight
-	float3 _pad1;
+	uint2 FullSize;    // full-resolution pixels in use this frame
+	float _pad1;
 };
 
-SamplerState samplerPointClamp : register(s0);
-SamplerState samplerLinearClamp : register(s1);
+struct RRConstantBuffer
+{
+	RRConstants frame;
+};
+
+ORG_RESOURCE(CBUFFER, RRConstantBuffer, RRPerPass, 1)
+// Copied from a member: DXC leaves fields undefined in a static copied from the buffer itself.
+static const RRConstants RRFrame = ORG_CB(RRPerPass).frame;
+static const float2 NDCToViewMul = RRFrame.NDCToViewMul;
+static const float2 NDCToViewAdd = RRFrame.NDCToViewAdd;
+static const uint2 WorkSize = RRFrame.WorkSize;
+static const float2 RcpWorkSize = RRFrame.RcpWorkSize;
+static const float2 FullUVScale = RRFrame.FullUVScale;
+static const float2 RcpTextureSize = RRFrame.RcpTextureSize;
+static const float MaxDistance = RRFrame.MaxDistance;
+static const uint StepCount = RRFrame.StepCount;
+static const float Thickness = RRFrame.Thickness;
+static const float RoughnessCutoff = RRFrame.RoughnessCutoff;
+static const float EdgeFade = RRFrame.EdgeFade;
+static const float Strength = RRFrame.Strength;
+static const float OcclusionStrength = RRFrame.OcclusionStrength;
+static const uint PrevSceneValid = RRFrame.PrevSceneValid;
+static const float HistoryWeight = RRFrame.HistoryWeight;
+static const uint FrameIndex = RRFrame.FrameIndex;
+static const uint SpatialStep = RRFrame.SpatialStep;
+static const uint ProbeFlags = RRFrame.ProbeFlags;
+static const uint3 FarDims = RRFrame.FarDims;
+static const float FarSky = RRFrame.FarSky;
+static const float RcStrength = RRFrame.RcStrength;
+static const uint2 FullSize = RRFrame.FullSize;
+
+ORG_RESOURCE(SAMPLER, SamplerState, samplerPointClamp, 0)
+ORG_RESOURCE(SAMPLER, SamplerState, samplerLinearClamp, 1)
 
 // Work-grid uv to the uv of the (possibly larger) allocated texture.
 float2 WorkToTexUV(float2 uv)

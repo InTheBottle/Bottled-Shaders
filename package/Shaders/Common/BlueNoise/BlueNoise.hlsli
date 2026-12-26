@@ -1,6 +1,7 @@
 #ifndef BLUE_NOISE_HLSLI
 #define BLUE_NOISE_HLSLI
 
+#include "Common/OrgResources.hlsli"
 #include "Common/Random.hlsli"
 
 #ifndef BLUE_NOISE_REGISTER
@@ -9,7 +10,12 @@
 
 namespace BlueNoise
 {
+#if defined(CS_ORG_BINDLESS)
+	// An EXTERN entry of the shader's resource list.
+	ORG_RESOURCE(SRV, Texture2DArray<unorm float>, Noise, 0)
+#else
 	Texture2DArray<unorm float> Noise : register(BLUE_NOISE_REGISTER);
+#endif
 
 	static const uint kTileSize = 64;
 	static const uint kSlices = 32;

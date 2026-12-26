@@ -1,3 +1,17 @@
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+#define CORTAO_MAIN_RESOURCES(X)                                 \
+	X(SHARED, ConstantBuffer, Shared, 0)                         \
+	X(EXTERN, AOConstants, AOPerPass, 1)                         \
+	X(SRV, Texture2D<uint>, Packed, 0)                           \
+	X(SRV, Texture2D<float4>, SrcNormalRoughness, 1)             \
+	X(SRV, Texture3D<unorm float>, OccluderLUT, 2)               \
+	X(EXTERN, Texture2DArray<unorm float>, Noise, 3)            \
+	X(UAV, RWTexture2D<unorm float4>, OutBentNormalOcclusion, 0) \
+	X(SAMPLER, SamplerState, samplerPointClamp, 0)
+ORG_PUSH_BLOCK(CORTAO_MAIN_RESOURCES(ORG_HANDLE))
+
 #include "Common/GBuffer.hlsli"
 #include "Common/SharedData.hlsli"
 
@@ -15,7 +29,7 @@
 
 #include "RadianceCascades/CORTAO/CORTAOMainPass.hlsli"
 
-cbuffer AOPerPass : register(b1)
+struct AOConstants
 {
 	uint4 PrepassParams;
 	uint MipCount;
@@ -23,13 +37,17 @@ cbuffer AOPerPass : register(b1)
 	CORTAOMainPassParameters Params;
 };
 
-Texture2D<uint> Packed : register(t0);
-Texture2D<float4> SrcNormalRoughness : register(t1);
-Texture3D<unorm float> OccluderLUT : register(t2);
+struct AOConstantBuffer
+{
+	AOConstants frame;
+};
 
-RWTexture2D<unorm float4> OutBentNormalOcclusion : register(u0);
+ORG_RESOURCE(CBUFFER, AOConstantBuffer, AOPerPass, 1)
+static const AOConstants AOFrame = ORG_CB(AOPerPass).frame;
+static const uint MipCount = AOFrame.MipCount;
+static const CORTAOMainPassParameters Params = AOFrame.Params;
 
-SamplerState samplerPointClamp : register(s0);
+CORTAO_MAIN_RESOURCES(ORG_RESOURCE)
 
 float3 cortao_loadNormal(int2 pixelCoords)
 {

@@ -17,9 +17,10 @@ bool WalkVoxels(float3 origin, float3 dir, uint ownCell, float weight, inout flo
 {
 	const float3 p = (origin - GridOrigin) / kVoxelSize;
 	int3 voxel = (int3)floor(p);
-	const int3 stepDir = dir > 0.0 ? 1 : -1;
+	const float3 forward = (float3)(dir > 0.0);
+	const int3 stepDir = (int3)(forward * 2.0 - 1.0);
 	const float3 tDelta = kVoxelSize / max(abs(dir), 1e-6);
-	float3 tMax = (dir > 0.0 ? floor(p) + 1.0 - p : p - floor(p)) * tDelta;
+	float3 tMax = lerp(p - floor(p), floor(p) + 1.0 - p, forward) * tDelta;
 	bool open = true;
 	[loop] for (uint i = 0; open && i < kNearSteps; ++i)
 	{
@@ -74,8 +75,8 @@ float CellOpacity(uint info, uint s, float start)
 // A brick's prefiltered light holds everything from its far side, so a cone that starts within its span would see what lies behind it.
 bool StartsInside(float3 brickMin, float3 dir, float3 origin)
 {
-	const bool3 inside = dir > 0.0 ? origin > brickMin : origin < brickMin + kBrickSize;
-	return any(inside && abs(dir) > 1e-3);
+	const float3 inside = lerp(brickMin + kBrickSize - origin, origin - brickMin, (float3)(dir > 0.0));
+	return any((float3)(inside > 0.0) * (float3)(abs(dir) > 1e-3) > 0.0);
 }
 
 // Everything a cone meets, front to back until it is stopped.
@@ -83,7 +84,7 @@ void WalkCone(float3 origin, float3 dir, uint ownCell, float weight)
 {
 	float alpha = 0;
 	const bool open = WalkVoxels(origin, dir, ownCell, weight, alpha);
-	const uint3 s = uint3(0, 2, 4) + (dir < 0.0 ? 1u : 0u);
+	const uint3 s = uint3(0, 2, 4) + (uint3)(dir < 0.0);
 	// a ray crossing a slab is stopped by it at any angle, so opacity is the strongest axis the ray crosses
 	const float3 crossing = saturate(abs(dir) * 2.0);
 	float t = kNearReach;

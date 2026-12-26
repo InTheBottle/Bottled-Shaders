@@ -11,8 +11,6 @@ feature's row here, when its port lands.
 
 | Feature | What it relied on | The port is |
 |---|---|---|
-| Radiance Cascades | Compute in `Prepass`, a voxel grid drawn with D3D11 | Compute passes; the voxel grid needs a view set ([view-sets.md](./view-sets.md)) or the ray scene ([ray-scene.md](./ray-scene.md)) |
-| Radiance Reflections | Compute after Radiance Cascades | Compute passes, after Radiance Cascades |
 | Neural Rendering | Compute, `SetupGeometry`, draws in `RenderPassImmediately` | Compute passes and a per-object record value |
 | Particle Simulation | Compute and draws inside `RenderEffects` | Compute passes and a draw family |
 | Fur Shells | Repeated draws of a shape in `DrawIndexed` | A draw family |
@@ -44,12 +42,13 @@ These parts of a running feature have no port yet.
 | Exponential Height Fog | Valley mist, weather colour on the world map, the fog history reset when the weather jumps |
 | Snow Deformation | Decals that are their own geometry (blood pools, footprint meshes) aren't subdivided with the land, so a coarse one can sink into or float over a trail |
 | Light Limit Fix | Fire Color saturation, tint and brightness on placed fires |
+| Radiance Cascades | The interior voxel layer: indoors only the screen gives light |
 | Interior Sun | Its own depth slices for interior volumetric light |
 | TruePBR | Foliage subsurface scattering latch |
 | Deferred | Debug View |
 | Lighting shader | The cheaper lite and reflections variants |
 
-Screen Space GI runs as Community Shaders has it, in place of Radiance Cascades. Procedural Aurora steps aside while Procedural Night Sky draws its own aurora.
+Screen Space GI stands down while Radiance Cascades is installed. Procedural Aurora steps aside while Procedural Night Sky draws its own aurora.
 
 ## Compiling a ported shader with DXC
 

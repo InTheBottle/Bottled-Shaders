@@ -1,7 +1,12 @@
 // Builds one mip of the closest-depth pyramid the trace marches through from the one below.
 
-Texture2D<float> Source : register(t0);
-RWTexture2D<float> Output : register(u0);
+#include "Common/OrgResources.hlsli"
+
+#define RR_HIZ_RESOURCES(X)               \
+	X(SRV, Texture2D<float>, Source, 0)   \
+	X(UAV, RWTexture2D<float>, Output, 0)
+ORG_PUSH_BLOCK(RR_HIZ_RESOURCES(ORG_HANDLE))
+RR_HIZ_RESOURCES(ORG_RESOURCE)
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	uint2 outputSize, sourceSize;

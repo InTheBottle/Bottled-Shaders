@@ -10,26 +10,42 @@
 // patch reflects as a slightly blurrier surface instead of one arbitrarily chosen normal, which is
 // what keeps normal-mapped surfaces from sparkling.
 
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+// PrevScene: work grid, linear
+// MotionVectors: full resolution, uv units
+// PrevDepth: last frame's work-grid view z
+// PrevNormalWS: last frame's work-grid world normal
+// OutDepth: view z
+// OutNormalRough: xyz view normal, w roughness
+// OutHiZ: closest standard depth of the 2x2 full-resolution pixels
+#define RR_PREP_RESOURCES(X)                         \
+	X(SHARED, ConstantBuffer, Shared, 0)             \
+	X(EXTERN, RRConstants, RRPerPass, 1)             \
+	X(EXTERN, SamplerState, samplerPointClamp, 0)    \
+	X(EXTERN, SamplerState, samplerLinearClamp, 1)   \
+	X(SRV, Texture2D<float>, SrcDepth, 0)            \
+	X(SRV, Texture2D<float4>, SrcNormalRoughness, 1) \
+	X(SRV, Texture2D<float4>, SrcRadiance, 2)        \
+	X(SRV, Texture2D<float4>, PrevScene, 3)          \
+	X(SRV, Texture2D<float2>, MotionVectors, 4)      \
+	X(SRV, Texture2D<float>, PrevDepth, 5)           \
+	X(SRV, Texture2D<float4>, PrevNormalWS, 6)       \
+	X(SRV, Texture2D<float3>, SrcReflectance, 7)     \
+	X(UAV, RWTexture2D<float>, OutDepth, 0)          \
+	X(UAV, RWTexture2D<float4>, OutNormalRough, 1)   \
+	X(UAV, RWTexture2D<float4>, OutRadiance, 2)      \
+	X(UAV, RWTexture2D<float>, OutHiZ, 3)            \
+	X(UAV, RWTexture2D<float4>, OutNormalWS, 4)
+ORG_PUSH_BLOCK(RR_PREP_RESOURCES(ORG_HANDLE))
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "RadianceReflections/Common.hlsli"
 
-Texture2D<float> SrcDepth : register(t0);
-Texture2D<float4> SrcNormalRoughness : register(t1);
-Texture2D<float4> SrcRadiance : register(t2);
-
-Texture2D<float4> PrevScene : register(t3);      // work grid, linear
-Texture2D<float2> MotionVectors : register(t4);  // full resolution, uv units
-Texture2D<float> PrevDepth : register(t5);       // last frame's work-grid view z
-Texture2D<float4> PrevNormalWS : register(t6);   // last frame's work-grid world normal
-Texture2D<float3> SrcReflectance : register(t7);
-
-RWTexture2D<float> OutDepth : register(u0);         // view z
-RWTexture2D<float4> OutNormalRough : register(u1);  // xyz view normal, w roughness
-RWTexture2D<float4> OutRadiance : register(u2);
-RWTexture2D<float> OutHiZ : register(u3);  // closest standard depth of the 2x2 full-resolution pixels
-RWTexture2D<float4> OutNormalWS : register(u4);
+RR_PREP_RESOURCES(ORG_RESOURCE)
 
 static const float kMaxSlope = 0.2;
 static const float kSameSurfaceDepth = 0.1;
@@ -96,7 +112,7 @@ static const float kSameSurfaceDepth = 0.1;
 		const float3 prevWS = FrameBuffer::ViewToWorld(UVToViewPosition((dtid.xy + 0.5) * RcpWorkSize, viewZ)) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 		const float stillZ = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1)).w;
 		float2 slope = float2(quadZ[1] - quadZ[0] + quadZ[3] - quadZ[2], quadZ[2] - quadZ[0] + quadZ[3] - quadZ[1]) / max(viewZ, 1e-3);
-		slope = abs(slope) < kMaxSlope ? slope : 0.0;
+		slope *= (float2)(abs(slope) < kMaxSlope);
 		const float tolerance = max(viewZ * 0.05, 1.0);
 		const int2 centre = (int2)floor(prevPos + 0.5);
 		float3 sum = 0;
