@@ -60,12 +60,21 @@ namespace
 	std::optional<bool> savedVanillaLensFlare;  // game thread
 	bool lensFlareReplaced = false;             // the choice last handed to the game thread
 
+	bool IsCameraUnderwater()
+	{
+		return CS_ENGINE_READ(Water, RecordTime, [] {
+			const auto* water = RE::TESWaterSystem::GetSingleton();
+			return water && (water->playerUnderwater || water->partiallyUnderwater);
+		}());
+	}
+
 	struct VanillaDoF_IsActive
 	{
 		static bool thunk(RE::ImageSpaceEffectDepthOfField* effect)
 		{
 			NativeHooks::Fired<VanillaDoF_IsActive>();
-			return !skipVanillaDoF && func(effect);
+			// The vanilla pass also draws the underwater fog
+			return (!skipVanillaDoF || IsCameraUnderwater()) && func(effect);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
