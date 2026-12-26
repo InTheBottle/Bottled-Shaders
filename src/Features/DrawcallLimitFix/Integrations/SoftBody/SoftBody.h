@@ -13,7 +13,7 @@ namespace DCLF::Integrations::SoftBody
 	// Common/BottledRegisters.hlsli's SOFT_BODY_REGISTER.
 	inline constexpr std::uint32_t kRowsRegister = 147;
 
-	/** @brief SoftBody.hlsli's Row: a shape, one vertex record, or eight contacts. */
+	/** @brief SoftBody.hlsli's Row: a shape, one vertex record, or eight contacts or surfaces. */
 	struct Row
 	{
 		std::uint32_t words[8]{};

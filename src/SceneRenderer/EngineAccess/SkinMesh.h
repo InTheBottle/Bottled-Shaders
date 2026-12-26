@@ -1,9 +1,11 @@
 #pragma once
 
+#include "SceneRenderer/EngineAccess/SkinFiner.h"
 #include "SceneRenderer/EngineAccess/SkinIndices.h"
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 #include <winrt/base.h>
@@ -60,9 +62,17 @@ namespace SceneRenderer
 
 		/**
 		 * @brief The mesh of a_partition, which a_geometry draws. Reads engine memory: a capture or a write hook only. A set whose vertex
-		 * buffer the engine replaced (body weight) gives a new mesh.
+		 * buffer the engine replaced (body weight) gives a new mesh. A finer mesh given for the set (Give) comes in its place.
 		 */
 		static std::shared_ptr<const SkinMesh> Capture(const RE::BSGeometry& a_geometry, const RE::NiSkinPartition& a_partition);
+		/** @brief As Capture, but the set's own mesh when a finer one stands in for it. */
+		static std::shared_ptr<const SkinMesh> CaptureOwn(const RE::BSGeometry& a_geometry, const RE::NiSkinPartition& a_partition);
+		/** @brief The CPU data of a_partition, whose own mesh a_own is. Nothing for a mesh that joins several buffers. Reads engine memory, as Capture. */
+		static std::optional<SkinFiner::Mesh> CopyOf(const RE::NiSkinPartition& a_partition, const SkinMesh& a_own);
+		/** @brief Any thread. a_finer as a mesh with the partitions of a_own. Null while the graph can't make its buffer. */
+		static std::shared_ptr<const SkinMesh> MakeFiner(const SkinMesh& a_own, SkinFiner::Mesh&& a_finer);
+		/** @brief Any thread. a_finer, or no mesh, stands in for a_own while that is the set's own mesh. False when it no longer is. The geometries on it need a new capture. */
+		static bool Give(const void* a_partition, const SkinMesh& a_own, std::shared_ptr<const SkinMesh> a_finer);
 		/** @brief A dismember skin's visible flags, one per partition, empty for another skin. Reads engine memory, as Capture. */
 		static std::vector<std::uint8_t> ShownOf(const RE::NiSkinInstance& a_skin);
 		/** @brief Any thread, at the end of a partition set, before its memory is freed: a new one at its address gets its own mesh. */
@@ -92,7 +102,7 @@ namespace SceneRenderer
 
 		winrt::com_ptr<ID3D11Buffer> vertexBuffer;  // the partitions' own, or ours for a morphed set or one with several
 		bool copied = false;                        // vertexBuffer is ours
-		bool joined = false;                        // it joins several, so no engine index buffer fits it
+		bool joined = false;                        // it joins several or is a finer one, so no engine index buffer fits it
 		std::uint64_t vertexDesc = 0;
 		std::uint32_t vertexCount = 0;
 		const char* refusal = nullptr;

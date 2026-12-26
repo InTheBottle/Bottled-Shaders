@@ -16,12 +16,37 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CurvePixelsPerSegment,
 	CurveStrength)
 
+namespace
+{
+	constexpr float kMinPixelsPerSegment = 4.0f;
+	constexpr float kMaxPixelsPerSegment = 40.0f;
+}
+
+float SoftBody::CurvePixels() const { return std::clamp(settings.CurvePixelsPerSegment, kMinPixelsPerSegment, kMaxPixelsPerSegment); }
+
 void SoftBody::DrawSettings()
 {
 	if (publishing.load(std::memory_order_relaxed))
 		ImGui::Text("%s", I18n::GetSingleton()->Format(TKEY("status_active"), { { "shapes", std::to_string(publishedShapes.load(std::memory_order_relaxed)) } }, "Soft body plugin connected. Shapes published: {shapes}").c_str());
 	else
 		ImGui::Text("%s", T(TKEY("status_idle"), "No soft body plugin is publishing. This feature is idle."));
+
+	ImGui::SeparatorText(T(TKEY("curve"), "Curved Surface"));
+	ImGui::Checkbox(T(TKEY("curved"), "Curve Triangles"), &settings.Curved);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("curved_tooltip"), "Draws each triangle of a published shape as a curved surface made of smaller triangles, which rounds its outline up close. Needs a plugin that publishes surface data."));
+	}
+	{
+		auto _ = Util::DisableGuard(!settings.Curved);
+		ImGui::SliderFloat(T(TKEY("curve_pixels"), "Segment Length (pixels)"), &settings.CurvePixelsPerSegment, kMinPixelsPerSegment, kMaxPixelsPerSegment, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("curve_pixels_tooltip"), "An edge is cut into pieces about this long on screen. Lower is rounder and costs more."));
+		}
+		ImGui::SliderFloat(T(TKEY("curve_strength"), "Curve Strength"), &settings.CurveStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("curve_strength_tooltip"), "How far the smaller triangles leave the original flat triangle. 0 = flat."));
+		}
+	}
 
 	ImGui::SeparatorText(T(TKEY("contact"), "Contact"));
 	ImGui::SliderFloat(T(TKEY("pressure_blanch"), "Pressed Skin Paleness"), &settings.PressureBlanch, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -47,7 +72,8 @@ void SoftBody::DrawDebugSection()
 	const char* views[] = {
 		T(TKEY("debug_view_off"), "Off"),
 		T(TKEY("debug_view_pressure"), "Pressure"),
-		T(TKEY("debug_view_stretch"), "Stretch (red) / compression (blue)")
+		T(TKEY("debug_view_stretch"), "Stretch (red) / compression (blue)"),
+		T(TKEY("debug_view_curve"), "Curve weight")
 	};
 	int view = static_cast<int>(debugView);
 	if (ImGui::Combo(T(TKEY("debug_view"), "Show"), &view, views, static_cast<int>(std::size(views))))

@@ -6,6 +6,7 @@
 #include "SceneRenderer/EngineAccess/Capture/LoadedCapture.h"
 #include "SceneRenderer/EngineAccess/Capture/NumberHolds.h"
 #include "SceneRenderer/EngineAccess/Capture/SceneTracker.h"
+#include "SceneRenderer/EngineAccess/Capture/FinerSkins.h"
 #include "SceneRenderer/EngineAccess/Capture/SkinPartitionWatch.h"
 #include "SceneRenderer/EngineAccess/Lifetime.h"
 #include "SceneRenderer/EngineAccess/SceneClock.h"
@@ -601,7 +602,7 @@ namespace SceneRenderer::SceneCapture
 			// The mirror gives a captured partition to every geometry of the skin. A decal's capture holds none to give.
 			if (!skinnedDecal) {
 				if (partition)
-					r.mesh = SkinMesh::Capture(a_geometry, *partition);
+					r.mesh = FinerSkins::AtCapture(a_geometry, *partition, SkinMesh::Capture(a_geometry, *partition));
 				r.shown = SkinMesh::ShownOf(*skin);
 				SkinPartitionWatch::Captured(partition);
 			}

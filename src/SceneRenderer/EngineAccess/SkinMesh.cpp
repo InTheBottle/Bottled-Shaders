@@ -33,8 +33,13 @@ namespace SceneRenderer
 	/** @brief The live sets' meshes. An entry is good only while its set lives: Forget takes it out at the end. */
 	struct SkinMesh::Meshes
 	{
+		struct Entry
+		{
+			std::shared_ptr<const SkinMesh> own;
+			std::shared_ptr<const SkinMesh> finer;  // stands in for own
+		};
 		std::mutex lock;
-		ankerl::unordered_dense::map<const void*, std::shared_ptr<const SkinMesh>> bySet;
+		ankerl::unordered_dense::map<const void*, Entry> bySet;
 
 		static Meshes& Get()
 		{
@@ -50,6 +55,15 @@ namespace SceneRenderer
 	}
 
 	std::shared_ptr<const SkinMesh> SkinMesh::Capture(const RE::BSGeometry& a_geometry, const RE::NiSkinPartition& a_partition)
+	{
+		auto own = CaptureOwn(a_geometry, a_partition);
+		auto& meshes = Meshes::Get();
+		std::scoped_lock guard(meshes.lock);
+		const auto it = meshes.bySet.find(&a_partition);
+		return it != meshes.bySet.end() && it->second.own == own && it->second.finer ? it->second.finer : own;
+	}
+
+	std::shared_ptr<const SkinMesh> SkinMesh::CaptureOwn(const RE::BSGeometry& a_geometry, const RE::NiSkinPartition& a_partition)
 	{
 		const auto* shape = a_partition.numPartitions ? a_partition.partitions[0].buffData : nullptr;
 		auto* const engine = shape ? reinterpret_cast<ID3D11Buffer*>(shape->vertexBuffer) : nullptr;
@@ -70,17 +84,66 @@ namespace SceneRenderer
 		{
 			std::scoped_lock guard(meshes.lock);
 			// A set already copied was a morphed one, so its untagged overlays take the copy too.
-			if (const auto it = meshes.bySet.find(&a_partition); it != meshes.bySet.end() && stands(*it->second))
-				return it->second;
+			if (const auto it = meshes.bySet.find(&a_partition); it != meshes.bySet.end() && stands(*it->second.own))
+				return it->second.own;
 		}
 		auto made = Make(a_geometry, a_partition, copy);
-		std::shared_ptr<const SkinMesh> replaced;  // released without the lock
+		Meshes::Entry replaced;  // released without the lock
 		std::scoped_lock guard(meshes.lock);
 		auto& kept = meshes.bySet[&a_partition];
-		if (kept && stands(*kept))
-			return kept;  // another capture made it meanwhile
-		replaced = std::exchange(kept, made);
+		if (kept.own && stands(*kept.own))
+			return kept.own;  // another capture made it meanwhile
+		replaced = std::exchange(kept, Meshes::Entry{ made, nullptr });
 		return made;
+	}
+
+	std::optional<SkinFiner::Mesh> SkinMesh::CopyOf(const RE::NiSkinPartition& a_partition, const SkinMesh& a_own)
+	{
+		if (a_own.refusal || a_own.joined || a_own.parts.empty() || a_own.parts.size() != a_partition.numPartitions || !a_own.parts.front().rawVertices || !SkinFiner::Knows(a_own.vertexDesc))
+			return std::nullopt;
+		SkinFiner::Mesh mesh{ .vertexDesc = a_own.vertexDesc, .vertexCount = a_own.vertexCount };
+		const std::uint64_t bytes = std::uint64_t(a_own.vertexCount) * (a_own.vertexDesc & 0xFu) * 4u;
+		D3D11_BUFFER_DESC desc{};
+		a_own.vertexBuffer->GetDesc(&desc);
+		if (!bytes || bytes > desc.ByteWidth)
+			return std::nullopt;
+		const auto* raw = static_cast<const std::uint8_t*>(a_own.parts.front().rawVertices);
+		mesh.vertices.assign(raw, raw + bytes);
+		for (std::uint32_t i = 0; i < a_partition.numPartitions; ++i) {
+			const auto* shape = a_partition.partitions[i].buffData;
+			const auto count = a_own.parts[i].count;
+			if (!shape || (!shape->rawIndexData && count))
+				return std::nullopt;
+			mesh.lists.emplace_back(shape->rawIndexData, shape->rawIndexData + count);
+		}
+		return mesh;
+	}
+
+	std::shared_ptr<const SkinMesh> SkinMesh::MakeFiner(const SkinMesh& a_own, SkinFiner::Mesh&& a_finer)
+	{
+		auto mesh = std::make_shared<SkinMesh>();
+		mesh->vertexBuffer = ::RenderGraph::Engine::Buffers::CreateOwnGeometry(false, a_finer.vertices.data(), static_cast<std::uint32_t>(a_finer.vertices.size()));
+		if (!mesh->vertexBuffer || a_finer.lists.size() != a_own.parts.size())
+			return nullptr;
+		mesh->vertexDesc = a_finer.vertexDesc;
+		mesh->vertexCount = a_finer.vertexCount;
+		mesh->copied = mesh->joined = true;
+		for (std::size_t i = 0; i < a_finer.lists.size(); ++i) {
+			mesh->parts.push_back({ .rendererData = mesh.get(), .first = static_cast<std::uint32_t>(mesh->indices.size()), .count = static_cast<std::uint32_t>(a_finer.lists[i].size()), .lodByte = a_own.parts[i].lodByte });
+			mesh->indices.insert(mesh->indices.end(), a_finer.lists[i].begin(), a_finer.lists[i].end());
+		}
+		return mesh;
+	}
+
+	bool SkinMesh::Give(const void* a_partition, const SkinMesh& a_own, std::shared_ptr<const SkinMesh> a_finer)
+	{
+		auto& meshes = Meshes::Get();
+		std::scoped_lock guard(meshes.lock);
+		const auto it = meshes.bySet.find(a_partition);
+		if (it == meshes.bySet.end() || it->second.own.get() != &a_own)
+			return false;
+		it->second.finer.swap(a_finer);
+		return true;
 	}
 
 	std::shared_ptr<const SkinMesh> SkinMesh::Make(const RE::BSGeometry& a_geometry, const RE::NiSkinPartition& a_partition, bool a_morphed)
@@ -256,7 +319,7 @@ namespace SceneRenderer
 
 	void SkinMesh::Forget(const void* a_partition)
 	{
-		std::shared_ptr<const SkinMesh> gone;  // released without the lock
+		Meshes::Entry gone;  // released without the lock
 		auto& meshes = Meshes::Get();
 		std::scoped_lock guard(meshes.lock);
 		if (const auto it = meshes.bySet.find(a_partition); it != meshes.bySet.end()) {

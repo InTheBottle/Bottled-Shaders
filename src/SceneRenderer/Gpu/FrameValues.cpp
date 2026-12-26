@@ -1,5 +1,6 @@
 // The render thread's Kick and the frame value producers it dispatches onto the preparation pool, one at a time.
 
+#include "SceneRenderer/EngineAccess/Capture/FinerSkins.h"
 #include "SceneRenderer/Gpu/FrameValuesImpl.h"
 #include "Snapshot/Holders.h"
 #include "Utils/ThreadSide.h"
@@ -417,6 +418,7 @@ namespace SceneRenderer
 			s.SampleRootViews(a_plans, *a_claims, views->samples);
 		// The frame values' input point is a main-thread write point: the skins the sampling jobs named are read here.
 		SkinPartitionWatch::CheckHolders();
+		FinerSkins::Check();
 		MaterialWrites::ReadAfterSetters();
 		return views;
 	}

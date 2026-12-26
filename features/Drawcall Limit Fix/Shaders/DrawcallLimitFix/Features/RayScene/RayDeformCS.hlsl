@@ -56,13 +56,14 @@ struct ShadingRow
 	uint4 LandscapeSeams[2];
 };
 
-// Mirrors SoftBody.hlsli's Row and HasVertices.
+// Mirrors SoftBody.hlsli's Row and flags.
 struct OffsetRow
 {
 	uint4 A;
 	uint4 B;
 };
 static const uint kHasVertices = 1u << 0;
+static const uint kHasSurfaces = 1u << 4;
 
 static StructuredBuffer<float4> DCLFPalettes = ResourceDescriptorHeap[PalettesIndex];
 
@@ -110,8 +111,62 @@ float SwayWeight(uint a_vertex)
 	return DCLFPullUnorm4(5, 0, first, second).w;
 }
 
+float3 SoftBodyRestPosition(uint a_vertex) { return asfloat(DeviceLoad(uint3, DeviceRefAdd(Vertices, a_vertex * Stride))); }
+
+float3 SoftBodyRotate(int2 a_rotation, float3 a_vector)
+{
+	float4 q = float4((a_rotation.x << 16) >> 16, a_rotation.x >> 16, (a_rotation.y << 16) >> 16, a_rotation.y >> 16);
+	const float lengthSq = dot(q, q);
+	if (lengthSq <= 0.0f)
+		return a_vector;
+	q *= rsqrt(lengthSq);
+	const float3 t = 2.0f * cross(q.xyz, a_vector);
+	return a_vector + q.w * t + cross(q.xyz, t);
+}
+
+// A vertex of a finer mesh, past the geometry's own. Mirrors SoftBody.hlsli's LoadBetween.
+float3 SoftBodyOffsetBetween(uint a_vertex, float3x3 a_bones, OffsetRow a_shape, StructuredBuffer<OffsetRow> a_rows, uint a_count)
+{
+	const uint2 words = DeviceLoad(uint2, DeviceRefAdd(Vertices, (a_vertex + 1) * Stride - 8));
+	const uint3 parents = uint3(words.x & 0xFFFF, words.x >> 16, words.y & 0xFFFF);
+	const uint3 parts = uint3((words.y >> 16) & 31, (words.y >> 21) & 31, (words.y >> 26) & 31);
+	if (any(parents >= a_shape.A.x) || parts.x + parts.y > parts.z || parts.z == 0)
+		return 0.0f;
+	const float3 share = float3(parts.x, parts.y, parts.z - parts.x - parts.y) / parts.z;
+	const float3 origin = SoftBodyRestPosition(parents.x);
+	float3 positions[3];
+	float3 normals[3];
+	float3 offset = 0.0f;
+	float3 onTriangle = 0.0f;
+	float curve = 0.0f;
+	[unroll] for (uint i = 0; i < 3; ++i)
+	{
+		const uint vertexRow = a_shape.A.z + parents[i];
+		const uint surfaceRow = a_shape.B.x + (parents[i] >> 3);
+		OffsetRow vertex = (OffsetRow)0;
+		if ((a_shape.A.y & kHasVertices) != 0 && vertexRow < a_count)
+			vertex = a_rows[vertexRow];
+		positions[i] = mul(a_bones, SoftBodyRestPosition(parents[i]) - origin) + asfloat(vertex.A.xyz);
+		offset += share[i] * asfloat(vertex.A.xyz);
+		onTriangle += share[i] * positions[i];
+		normals[i] = 0.0f;
+		if ((a_shape.A.y & kHasSurfaces) != 0 && surfaceRow < a_count) {
+			const OffsetRow surfaces = a_rows[surfaceRow];
+			const uint surface = (parents[i] & 4) != 0 ? surfaces.B[parents[i] & 3] : surfaces.A[parents[i] & 3];
+			const float3 normal = SoftBodyRotate(asint(vertex.B.zw), mul(a_bones, (int3(surface << 24, surface << 16, surface << 8) >> 24) / 127.0f));
+			const float lengthSq = dot(normal, normal);
+			if (lengthSq > 0.0f) {
+				normals[i] = normal * rsqrt(lengthSq);
+				curve += share[i] * (surface >> 24) / 255.0f;
+			}
+		}
+	}
+	const float3 along = -asfloat(a_shape.B.y) * curve * share * float3(dot(onTriangle - positions[0], normals[0]), dot(onTriangle - positions[1], normals[1]), dot(onTriangle - positions[2], normals[2]));
+	return offset + along.x * normals[0] + along.y * normals[1] + along.z * normals[2];
+}
+
 // How far a soft body plugin moves a vertex in the world. Mirrors SoftBody.hlsli's Load.
-float3 SoftBodyOffset(uint a_vertex)
+float3 SoftBodyOffset(uint a_vertex, float3x3 a_bones)
 {
 	StructuredBuffer<ShadingRow> shading = ResourceDescriptorHeap[ShapesIndex];
 	StructuredBuffer<OffsetRow> rows = ResourceDescriptorHeap[OffsetsIndex];
@@ -120,9 +175,12 @@ float3 SoftBodyOffset(uint a_vertex)
 	rows.GetDimensions(count, stride);
 	if (shapeRow == 0 || shapeRow >= count)
 		return 0.0f;
-	const uint4 shape = rows[shapeRow].A;  // vertices, flags, first vertex row
+	const OffsetRow shapeWords = rows[shapeRow];
+	const uint4 shape = shapeWords.A;  // vertices, flags, first vertex row
+	if (a_vertex >= shape.x)
+		return SoftBodyOffsetBetween(a_vertex, a_bones, shapeWords, rows, count);
 	const uint vertexRow = shape.z + a_vertex;
-	if (a_vertex >= shape.x || (shape.y & kHasVertices) == 0 || vertexRow >= count)
+	if ((shape.y & kHasVertices) == 0 || vertexRow >= count)
 		return 0.0f;
 	return asfloat(rows[vertexRow].A.xyz);
 }
@@ -155,7 +213,7 @@ float3 Deformed(uint a_vertex)
 	const float3x4 bones = Skinned::GetBoneTransformMatrixBindless(BoneFirst, BoneRows, indices, Eye, weights);
 	float3 blended = mul(bones, position);
 	if (OffsetsIndex != 0)
-		blended += SoftBodyOffset(a_vertex);
+		blended += SoftBodyOffset(a_vertex, (float3x3)bones);
 
 	StructuredBuffer<DCLFPlacement> placements = ResourceDescriptorHeap[PlacementsIndex];
 	const DCLFPlacement placement = placements[Slot];

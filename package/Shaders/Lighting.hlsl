@@ -298,7 +298,7 @@ struct RasterOutput
 #endif
 
 #if defined(SOFT_BODY_CONTACT)
-	float3 SoftBodyContact: TEXCOORD19;  // pressure, stretch; z: 1 on a shape the soft body plugin publishes
+	float4 SoftBodyContact: TEXCOORD19;  // SoftBody::Deformation::Contact
 #endif
 
 #if defined(DCLF_PULLED)
@@ -695,7 +695,7 @@ VS_OUTPUT main(VS_INPUT input
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
 #		if defined(SOFT_BODY_VS)
-	SoftBody::Deformation softBody = SoftBody::Load(DCLFObjectIndex);
+	SoftBody::Deformation softBody = SoftBody::Load(DCLFObjectIndex, (float3x3)worldMatrix);
 	previousWorldPosition.xyz += softBody.PreviousOffset;
 	worldPosition.xyz += softBody.Offset;
 #		endif
@@ -892,10 +892,10 @@ VS_OUTPUT main(VS_INPUT input
 // VertexAttributesOf: Lighting's), or a pipeline is built for a layout that lacks one and draws its defaults.
 VS_INPUT DCLFPulledInput(uint a_index, DCLFStream a_first, DCLFStream a_second)
 {
-	DCLFStreamsAt(a_index, a_first, a_second);
 #		if defined(SOFT_BODY_VS)
-	SoftBody::VertexIndex = a_index;
+	SoftBody::SetVertex(a_index, a_first);
 #		endif
+	DCLFStreamsAt(a_index, a_first, a_second);
 	VS_INPUT input;
 	input.Position = DCLFPullPosition(a_first, a_second);
 	input.TexCoord0 = DCLFPullHalf2(1, a_first, a_second);

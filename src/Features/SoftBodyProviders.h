@@ -10,6 +10,13 @@ namespace SoftBodyProviders
 	using VertexRecords = std::vector<CSVertexDeformationVertex>;
 	using ContactRecords = std::vector<CSVertexDeformationContact>;
 
+	/** @brief A shape's surface records, the same object while its geometry generation lasts. */
+	struct Surfaces
+	{
+		std::vector<CSVertexDeformationSurface> records;
+		std::shared_ptr<const std::vector<uint8_t>> curves;  // the weights alone, null when all are zero
+	};
+
 	struct Shape
 	{
 		const void* geometry = nullptr;
@@ -20,6 +27,7 @@ namespace SoftBodyProviders
 		// Shapes of one publication given the same records, such as layers drawn over a body, share one copy.
 		std::shared_ptr<const VertexRecords> vertices;
 		std::shared_ptr<const ContactRecords> contacts;
+		std::shared_ptr<const Surfaces> surfaces;
 	};
 
 	struct Publication

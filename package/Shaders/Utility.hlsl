@@ -425,7 +425,7 @@ VS_OUTPUT main(VS_INPUT input)
 
 #			if defined(SOFT_BODY_VS)
 	// Same deformation as Lighting.hlsl, so depth and shadow passes match the lit shape
-	SoftBody::Deformation softBody = SoftBody::Load(DCLFObjectIndex);
+	SoftBody::Deformation softBody = SoftBody::Load(DCLFObjectIndex, (float3x3)worldMatrix);
 	positionWS.xyz += softBody.Offset;
 	deformedRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
 #			endif
@@ -608,10 +608,10 @@ VS_OUTPUT DCLFShadowVertex(uint index, uint a_instance)
 	first.stride = vertexBuffer.w;
 	second.address = streamBuffer.xy;
 	second.stride = streamBuffer.w;
-	DCLFStreamsAt(index, first, second);
 #		if defined(SOFT_BODY_VS)
-	SoftBody::VertexIndex = index;
+	SoftBody::SetVertex(index, first);
 #		endif
+	DCLFStreamsAt(index, first, second);
 
 	VS_INPUT input;
 #		if defined(STENCIL_ABOVE_WATER)
@@ -797,8 +797,7 @@ VS_OUTPUT DCLFRefractionVertex(uint index, uint a_instance)
 		precise float4 positionWS = float4(mul(positionMS, transpose(worldMatrix)), 1);
 		float3x3 boneRSMatrix = Skinned::GetBoneRSMatrixBindless(boneOffset, DCLFObjects[object].DCLFBoneRows, boneIndices, boneWeights);
 #		if defined(SOFT_BODY_VS)
-		SoftBody::VertexIndex = index;
-		const SoftBody::Deformation softBody = SoftBody::Load(object);
+		const SoftBody::Deformation softBody = SoftBody::Load(object, (float3x3)worldMatrix);
 		positionWS.xyz += softBody.Offset;
 		boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
 #		endif

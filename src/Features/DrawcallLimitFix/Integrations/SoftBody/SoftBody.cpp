@@ -3,6 +3,7 @@
 #include "Features/SoftBody.h"
 #include "Features/SoftBodyProviders.h"
 #include "Globals.h"
+#include "SceneRenderer/EngineAccess/Capture/FinerSkins.h"
 #include "SceneRenderer/Extensions/FrameBindings.h"
 #include "SceneRenderer/Extensions/FrameRowSets.h"
 #include "SceneRenderer/Extensions/IntegrationStatus.h"
@@ -10,7 +11,9 @@
 #include "SceneRenderer/Extensions/VertexOffsets.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
 #include "SceneRenderer/Runtime/KeptState.h"
+#include "Snapshot/FrameCamera.h"
 #include "Utils/BufferRangeAllocator.h"
+#include "Utils/Game.h"
 #include "Utils/Zones.h"
 
 #include <algorithm>
@@ -29,13 +32,14 @@ namespace DCLF::Integrations::SoftBody
 
 		constexpr std::uint32_t kShapeRows = 1024;    // row 0 deforms nothing
 		constexpr std::uint32_t kMaxRows = 1u << 22;  // 128 MB of records
-		constexpr std::uint32_t kContactsPerRow = 8;
+		constexpr std::uint32_t kWordsPerRow = 8;     // contacts or surfaces, one word each
 
 		// SoftBody.hlsli's shape flags.
 		constexpr std::uint32_t kHasVertices = 1 << 0;
 		constexpr std::uint32_t kHasContacts = 1 << 1;
 		constexpr std::uint32_t kSettled = 1 << 2;
 		constexpr std::uint32_t kSettling = 1 << 3;
+		constexpr std::uint32_t kHasSurfaces = 1 << 4;
 
 		static_assert(sizeof(CSVertexDeformationVertex) == sizeof(Row));
 
@@ -65,6 +69,7 @@ namespace DCLF::Integrations::SoftBody
 				FrameShape shape;
 			};
 			std::vector<Shape> shapes;
+			float curveStrength = 0.0f;
 		};
 
 		// Render thread.
@@ -123,6 +128,7 @@ namespace DCLF::Integrations::SoftBody
 		{
 			auto input = std::make_shared<RowInput>();
 			input->shapes.reserve(a_shapes.size());
+			input->curveStrength = globals::features::softBody.CurveStrength();
 			for (const auto& shape : a_shapes) {
 				auto& owner = a_state.owners[shape.shape->geometry];
 				if (!owner.row) {
@@ -151,6 +157,42 @@ namespace DCLF::Integrations::SoftBody
 					a_state.freeRows.Release(it->second.row);
 				it = a_state.owners.erase(it);
 			}
+		}
+
+		/** @brief Asks for smaller triangles for the drawn shapes with a curve, and for their layers. */
+		void WantCurves(const CaptureState& a_state, const Api::ShadingFieldCapture& a_capture, const std::vector<FrameShape>& a_shapes)
+		{
+			namespace Finer = ::SceneRenderer::FinerSkins;
+			const auto& feature = globals::features::softBody;
+			const auto eye = Snapshot::FrameCamera::DrawnEye();
+			const Matrix projection = Snapshot::FrameCamera::Main().GetCameraProj().Transpose();
+			const float pixels = std::abs(projection(1, 1)) * 0.5f * Util::RenderSize().y / feature.CurvePixels();
+			std::vector<Finer::Wanted> wanted;
+			for (const auto& frame : a_shapes) {
+				const auto& surfaces = frame.shape->surfaces;
+				const auto& owner = a_state.owners.find(frame.shape->geometry)->second;
+				if (!surfaces || !surfaces->curves || !owner.row || !owner.skeleton)
+					continue;
+				Finer::Wanted item{ .weights = surfaces->curves };
+				for (const auto& [slot, skinned] : a_state.slots) {
+					if (skinned.row != owner.row)
+						continue;
+					RE::NiPointer<RE::BSGeometry> geometry(const_cast<RE::BSGeometry*>(a_capture.objectGeometry[slot]));
+					if (geometry.get() == frame.shape->geometry)
+						item.geometries.insert(item.geometries.begin(), std::move(geometry));
+					else
+						item.geometries.push_back(std::move(geometry));
+				}
+				if (item.geometries.empty() || item.geometries.front().get() != frame.shape->geometry)
+					continue;
+				const auto& bound = item.geometries.front()->worldBound;
+				const float distance = std::max(bound.center.GetDistance(eye) - bound.radius, 1.0f);
+				if (feature.CurveStrength() > 0.0f && std::isfinite(distance))
+					item.pieces = pixels * item.geometries.front()->world.scale / distance;
+				wanted.push_back(std::move(item));
+			}
+			if (!wanted.empty())
+				Finer::Want(std::move(wanted));
 		}
 
 		void Capture(Api::ShadingFieldCapture& a_capture)
@@ -225,6 +267,7 @@ namespace DCLF::Integrations::SoftBody
 			}
 			const auto drawn = std::ranges::count_if(state.owners, [](const auto& a_item) { return a_item.second.skeleton != nullptr; });
 			feature.NoteDrawn(static_cast<std::uint32_t>(drawn), layers);
+			WantCurves(state, a_capture, shapes);
 			ReleaseRows(state);
 		}
 
@@ -248,7 +291,8 @@ namespace DCLF::Integrations::SoftBody
 			std::uint32_t generation = 0;
 			std::uint32_t vertexCount = 0;
 			std::uint64_t seen = 0;
-			Range vertices, contacts;
+			Range vertices, contacts, surfaces;
+			std::shared_ptr<const SoftBodyProviders::Surfaces> written;  // what surfaces holds
 			bool settling = false;
 		};
 
@@ -301,19 +345,34 @@ namespace DCLF::Integrations::SoftBody
 			for (std::size_t i = 0; i < a_records.size(); ++i) {
 				std::uint32_t word = 0;
 				std::memcpy(&word, &a_records[i], sizeof(a_records[i]));
-				rows[i / kContactsPerRow].words[i % kContactsPerRow] = word;
+				rows[i / kWordsPerRow].words[i % kWordsPerRow] = word;
 			}
 			a_state.rows.MarkRange(a_range.first, a_range.count);
+		}
+
+		void WriteSurfaces(ProducerState& a_state, ShapeState& a_shape, const std::shared_ptr<const SoftBodyProviders::Surfaces>& a_surfaces)
+		{
+			if (a_shape.written == a_surfaces)
+				return;
+			a_shape.written = nullptr;
+			if (!a_surfaces || !Allocate(a_state, a_shape.surfaces, (a_shape.vertexCount + kWordsPerRow - 1) / kWordsPerRow)) {
+				Free(a_state, a_shape.surfaces);
+				return;
+			}
+			std::memcpy(a_state.rows.Mutable().data() + a_shape.surfaces.first, a_surfaces->records.data(), a_surfaces->records.size() * sizeof(CSVertexDeformationSurface));
+			a_state.rows.MarkRange(a_shape.surfaces.first, a_shape.surfaces.count);
+			a_shape.written = a_surfaces;
 		}
 
 		void Clear(ProducerState& a_state, ShapeState& a_shape)
 		{
 			Free(a_state, a_shape.vertices);
 			Free(a_state, a_shape.contacts);
+			Free(a_state, a_shape.surfaces);
 			a_shape = {};
 		}
 
-		void WriteShape(ProducerState& a_state, std::uint32_t a_row, const FrameShape& a_frame)
+		void WriteShape(ProducerState& a_state, std::uint32_t a_row, const FrameShape& a_frame, float a_curveStrength)
 		{
 			const auto& shape = *a_frame.shape;
 			auto& state = a_state.shapes[a_row];
@@ -341,7 +400,7 @@ namespace DCLF::Integrations::SoftBody
 				} else {
 					state.settling = state.vertices.count != 0;
 				}
-				if (shape.contacts && Allocate(a_state, state.contacts, (shape.vertexCount + kContactsPerRow - 1) / kContactsPerRow))
+				if (shape.contacts && Allocate(a_state, state.contacts, (shape.vertexCount + kWordsPerRow - 1) / kWordsPerRow))
 					WriteContacts(a_state, state.contacts, *shape.contacts);
 				else
 					Free(a_state, state.contacts);
@@ -349,12 +408,14 @@ namespace DCLF::Integrations::SoftBody
 				Free(a_state, state.vertices);
 			}
 
-			std::uint32_t flags = state.contacts.count ? kHasContacts : 0u;
+			WriteSurfaces(a_state, state, shape.surfaces);
+
+			std::uint32_t flags = (state.contacts.count ? kHasContacts : 0u) | (state.surfaces.count ? kHasSurfaces : 0u);
 			if (state.settling)
 				flags |= kSettling;
 			else if (state.vertices.count)
 				flags |= kHasVertices | (settled ? kSettled : 0u);
-			(void)a_state.rows.Set(a_row, Row{ { shape.vertexCount, flags, state.vertices.first, state.contacts.first } });
+			(void)a_state.rows.Set(a_row, Row{ { shape.vertexCount, flags, state.vertices.first, state.contacts.first, state.surfaces.first, std::bit_cast<std::uint32_t>(a_curveStrength) } });
 		}
 
 		void Sample(Api::FrameRowSetProducer& a_producer)
@@ -371,7 +432,7 @@ namespace DCLF::Integrations::SoftBody
 			}
 			++state.samples;
 			for (const auto& item : input->shapes)
-				WriteShape(state, item.row, item.shape);
+				WriteShape(state, item.row, item.shape, input->curveStrength);
 			std::erase_if(state.live, [&](std::uint32_t a_row) {
 				if (state.shapes[a_row].seen == state.samples)
 					return false;
@@ -402,7 +463,7 @@ namespace DCLF::Integrations::SoftBody
 			const auto slot = state.slots.find(a_slot);
 			if (slot == state.slots.end() || !slot->second.row)
 				return {};
-			return { FrameValues::Get().RowSetIndex(rowSet), slot->second.serial * kShapeRows + slot->second.row };
+			return { FrameValues::Get().RowSetIndex(rowSet), (slot->second.serial * kShapeRows + slot->second.row) ^ std::uint64_t(std::bit_cast<std::uint32_t>(state.input->curveStrength)) << 32 };
 		}
 
 		void Install(Api::InstallContext& a_context)

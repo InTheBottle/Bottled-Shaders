@@ -39,13 +39,16 @@ struct SoftBody : Feature
 
 	/** @brief Render thread, once a frame. Samples each provider and gives the newest shapes, one for a geometry, by geometry. */
 	std::vector<FrameShape> SampleFrame();
+	/** @brief How far the curve takes a point off its triangle, 0 .. 1. 0 while the triangles stay flat. */
+	float CurveStrength() const { return settings.Curved ? std::clamp(settings.CurveStrength, 0.0f, 1.0f) : 0.0f; }
+	/** @brief The length on screen, in pixels, of the pieces an edge is cut into. */
+	float CurvePixels() const;
 	/** @brief Render thread. The shapes the frame draws deformed, and the layers of other mods drawn over them. For the settings page. */
 	void NoteDrawn(uint32_t a_shapes, uint32_t a_layers);
 
 	struct Settings
 	{
 		float PressureBlanch = 0.35f;
-		// Curved triangles need a tessellation stage, which the renderer does not have. The values are only kept.
 		bool Curved = true;
 		float CurvePixelsPerSegment = 10.0f;
 		float CurveStrength = 0.75f;
@@ -70,7 +73,8 @@ private:
 	{
 		Off,
 		Pressure,
-		Stretch
+		Stretch,
+		Curve
 	};
 	DebugView debugView = DebugView::Off;
 

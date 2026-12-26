@@ -13,6 +13,15 @@ namespace
 {
 	using SoftBodyProviders::Publication;
 	using SoftBodyProviders::Shape;
+	using SoftBodyProviders::Surfaces;
+
+	struct SurfaceEntry
+	{
+		uint32_t generation;
+		std::shared_ptr<const Surfaces> surfaces;
+	};
+
+	using SurfaceCache = std::unordered_map<const void*, SurfaceEntry>;
 
 	template <class T>
 	using RecordCopies = std::unordered_map<const T*, std::shared_ptr<const std::vector<T>>>;
@@ -37,6 +46,7 @@ namespace
 		CSVertexDeformationRenderFrame callback = nullptr;
 		void* userData = nullptr;
 		std::shared_ptr<const Publication> publication;
+		std::shared_ptr<const SurfaceCache> surfaces;
 		uint64_t published = 0;
 		uint64_t sampled = 0;
 		bool retiring = false;
@@ -82,6 +92,22 @@ namespace
 		return CS_VERTEX_DEFORMATION_OK;
 	}
 
+	std::shared_ptr<const Surfaces> SurfacesOf(const CSVertexDeformationShape& a_input, const SurfaceCache* a_previous)
+	{
+		if (a_previous) {
+			const auto found = a_previous->find(a_input.geometry);
+			if (found != a_previous->end() && found->second.generation == a_input.generation && found->second.surfaces->records.size() == a_input.vertex_count)
+				return found->second.surfaces;
+		}
+		auto surfaces = std::make_shared<Surfaces>();
+		surfaces->records.assign(a_input.surfaces, a_input.surfaces + a_input.vertex_count);
+		std::vector<uint8_t> curves(a_input.vertex_count);
+		std::ranges::transform(surfaces->records, curves.begin(), &CSVertexDeformationSurface::curve);
+		if (std::ranges::any_of(curves, [](uint8_t a_curve) { return a_curve != 0; }))
+			surfaces->curves = std::make_shared<const std::vector<uint8_t>>(std::move(curves));
+		return surfaces;
+	}
+
 	CSVertexDeformationResult CS_VERTEX_DEFORMATION_CALL RegisterProvider(const CSVertexDeformationProviderDesc* a_desc, CSVertexDeformationProvider* a_provider) noexcept
 	try {
 		if (!a_desc || a_desc->struct_size < sizeof(*a_desc) || a_desc->reserved || !a_provider)
@@ -108,6 +134,7 @@ namespace
 			return CS_VERTEX_DEFORMATION_INVALID_ARGUMENT;
 
 		std::shared_ptr<Provider> provider;
+		std::shared_ptr<const SurfaceCache> previousSurfaces;
 		{
 			std::lock_guard lock(registry.mutex);
 			const auto it = registry.providers.find(a_provider);
@@ -116,6 +143,7 @@ namespace
 			provider = it->second;
 			if (a_frame->serial <= provider->published)
 				return CS_VERTEX_DEFORMATION_STALE_SERIAL;
+			previousSurfaces = provider->surfaces;
 		}
 
 		auto publication = std::make_shared<Publication>();
@@ -123,6 +151,7 @@ namespace
 		publication->serial = a_frame->serial;
 		publication->shapes.reserve(a_frame->shape_count);
 		PublicationCopies copies;
+		auto surfaces = std::make_shared<SurfaceCache>();
 		std::unordered_set<const void*> seen;
 		for (uint32_t i = 0; i < a_frame->shape_count; ++i) {
 			const auto& input = a_frame->shapes[i];
@@ -134,6 +163,10 @@ namespace
 			const auto result = CopyShape(input, shape, copies);
 			if (result != CS_VERTEX_DEFORMATION_OK)
 				return result;
+			if (input.surfaces) {
+				shape.surfaces = SurfacesOf(input, previousSurfaces.get());
+				surfaces->emplace(shape.geometry, SurfaceEntry{ shape.generation, shape.surfaces });
+			}
 		}
 
 		std::lock_guard lock(registry.mutex);
@@ -143,6 +176,7 @@ namespace
 			return CS_VERTEX_DEFORMATION_STALE_SERIAL;
 		provider->published = publication->serial;
 		provider->publication = std::move(publication);
+		provider->surfaces = std::move(surfaces);
 		return CS_VERTEX_DEFORMATION_OK;
 	} catch (...) {
 		return CS_VERTEX_DEFORMATION_ERROR;
