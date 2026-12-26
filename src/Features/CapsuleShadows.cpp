@@ -351,7 +351,7 @@ void CapsuleShadows::Capture(Snapshot::Builder& a_builder)
 	self.capsuleCount = 0;
 	const auto& settings = self.settings;
 	if (settings.Enabled && (settings.AmbientStrength > 0.0f || settings.ShadowStrength > 0.0f) && !a_builder.Built().menus.loading) {
-		self.Collect();
+		self.Collect(a_builder.GameCamera().position);
 	} else {
 		self.actorStates.clear();
 	}
@@ -361,9 +361,8 @@ void CapsuleShadows::Capture(Snapshot::Builder& a_builder)
 	a_builder.Set(Block{ self.frame });
 }
 
-void CapsuleShadows::Collect()
+void CapsuleShadows::Collect(const RE::NiPoint3& eye)
 {
-	const RE::NiPoint3 eye = Util::GetEyePosition();
 	const float maxDistanceSq = settings.MaxDistance * settings.MaxDistance;
 
 	++captureCount;

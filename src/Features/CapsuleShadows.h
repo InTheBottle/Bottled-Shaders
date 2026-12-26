@@ -111,7 +111,7 @@ private:
 	};
 
 	static void Capture(Snapshot::Builder& a_builder);
-	void Collect();
+	void Collect(const RE::NiPoint3& eye);
 	void CollectLights();
 	void AddActor(RE::Actor* a_actor, float a_deltaTime);
 	uint32_t AddSkeletonCapsules(const ActorState& a_state, float a_scale);
