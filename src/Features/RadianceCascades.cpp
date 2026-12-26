@@ -28,7 +28,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ExteriorResolution,
 	Quality,
 	Thickness,
-	Strength,
 	AOPower,
 	AOSource,
 	AOQuality,
@@ -195,7 +194,6 @@ void RadianceCascades::ApplyE11Overlay()
 	if (appliedE11Overlay.active) {
 		settings.Enabled = appliedE11Overlay.enabled;
 		settings.AOPower = appliedE11Overlay.aoPower;
-		settings.Strength = appliedE11Overlay.strength;
 	}
 }
 
@@ -236,7 +234,6 @@ void RadianceCascades::ValidateSettings()
 	settings.ExteriorResolution = std::clamp(settings.ExteriorResolution, (int)kExteriorHalf, (int)kExteriorResolutionCount - 1);
 	settings.Quality = std::clamp(settings.Quality, (int)kQualityLow, (int)kQualityCount - 1);
 	settings.Thickness = std::clamp(settings.Thickness, 1.0f, 500.0f);
-	settings.Strength = std::clamp(settings.Strength, 0.0f, 10.0f);
 	settings.AOPower = Util::ClampFinite(settings.AOPower, 1.0f, 0.0f, 6.0f);
 	settings.AOSource = std::clamp(settings.AOSource, (int)kAOCascades, (int)kAOSourceCount - 1);
 	settings.AOQuality = std::clamp(settings.AOQuality, (int)kAOQualityLow, (int)kAOQualityCount - 1);
@@ -262,7 +259,6 @@ void RadianceCascades::DrawSettings()
 		if (appliedE11Overlay.active) {
 			edited.Enabled = userSettings.Enabled;
 			edited.AOPower = userSettings.AOPower;
-			edited.Strength = userSettings.Strength;
 		}
 		userSettings = edited;
 	});
@@ -282,12 +278,6 @@ void RadianceCascades::DrawSettings()
 		ImGui::Text("%s", T(TKEY("light_scene_tooltip"), "Applies this indirect light and AO to the scene. Off, it still runs so the debug views can be inspected."));
 
 	ImGui::SeparatorText(T(TKEY("ambient"), "Ambient"));
-	{
-		auto strengthGuard = Util::DisableGuard(e11Managed);
-		ImGui::SliderFloat(T(TKEY("indirect_lighting"), "Indirect Lighting"), &settings.Strength, 0.0f, 10.0f, "%.2f");
-	}
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("indirect_lighting_tooltip"), "Brightness of all bounced light: from surfaces on screen, from off screen outdoors and from the interior voxels. 1 is one physical bounce. Does not change the AO."));
 	ImGui::Checkbox(T(TKEY("replace_ambient"), "Replace Ambient"), &settings.ReplaceAmbient);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("replace_ambient_tooltip"), "The game's flat ambient gives way to light bounced from lamps, fires and lit surfaces, down to the kept shares below. Outdoors the ambient is the sky's light, so it stays whole until Exterior Ambient Kept is lowered."));
@@ -831,7 +821,7 @@ RadianceCascades::PassCB RadianceCascades::FillConstants(bool traceAmbient)
 	cb.FullSize[1] = std::min((uint)std::ceil(fullDyn.y), texPacked->desc.Height);
 
 	cb.Thickness = settings.Thickness;
-	cb.Strength = settings.Strength;
+	cb.Strength = appliedE11Overlay.active ? appliedE11Overlay.strength : 1.0f;  // 1 is one physical bounce
 	cb.AOPower = settings.AOPower;
 	cb.AORadius = settings.AORadius;
 	cb.FrameIndex = globals::state->frameCount;
@@ -866,7 +856,7 @@ RadianceCascades::PassCB RadianceCascades::FillConstants(bool traceAmbient)
 		cb.AmbientBounce = AmbientKept();
 	else
 		cb.AmbientBounce = InteriorLayerLights() ? settings.InteriorAmbientBounce : 1.0f;
-	cb.MultiBounce = hasHistory ? settings.MultiBounce / std::max(settings.Strength, 1.0f) : 0.0f;
+	cb.MultiBounce = hasHistory ? settings.MultiBounce / std::max(cb.Strength, 1.0f) : 0.0f;
 
 	const auto& skylighting = globals::features::skylighting;
 	const auto& ibl = globals::features::ibl;

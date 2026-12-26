@@ -118,7 +118,6 @@ struct RadianceCascades : public Feature
 		int ExteriorResolution = kExteriorHalf;  ///< ExteriorResolution: half or quarter of Skylighting's grid per axis.
 		int Quality = kQualityMedium;            ///< CascadeQuality.
 		float Thickness = 1.0f;                  ///< Assumed depth of surfaces seen on screen, game units.
-		float Strength = 1.0f;                   ///< Indirect Lighting: multiplier on all gathered light; 1 is one physical bounce.
 		float AOPower = 1.0f;
 		int AOSource = kAOTraced;            ///< AOSource; falls back to the cascades when the traced AO cannot run.
 		int AOQuality = kAOQualityMedium;    ///< AOQuality of the traced AO.
