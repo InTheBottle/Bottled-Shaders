@@ -218,6 +218,7 @@ namespace Snapshot
 		HeatHaze,                // Features/HeatHaze.h, HeatHaze::Block
 		Rainbows,                // Features/Rainbows.h, Rainbows::Block
 		ProceduralLightning,     // Features/ProceduralLightning.h, ProceduralLightning::Block
+		ParticleSim,             // Features/ParticleSim.h, ParticleSim::Block
 		ProceduralNightSky,      // Features/ProceduralNightSky.h, ProceduralNightSky::Block
 		NightEye,                // Features/NightEye.h, NightEye::Block
 		CameraFX,                // Features/CameraFX.h, CameraFX::Block

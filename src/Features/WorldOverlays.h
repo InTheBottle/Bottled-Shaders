@@ -18,6 +18,7 @@ namespace WorldOverlays
 		kNightSky,
 		kRainbows = 100,
 		kLightning = 200,
+		kParticles = 250,
 		kHeatHaze = 300
 	};
 
@@ -56,6 +57,8 @@ namespace WorldOverlays
 
 	/** @brief Setup, for the first overlay that reads the sky's tables. */
 	void SetupSky();
+	/** @brief Render side. The tables that have a producer now. */
+	SkyReads SeeSky();
 	/** @brief Prepass of each overlay that reads the sky's tables. */
 	void ObserveSky();
 	RenderGraph::Frame::Dependencies SkyDependencies();

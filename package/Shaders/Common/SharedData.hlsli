@@ -937,6 +937,13 @@ namespace SharedData
 		float4 Eye;     // Camera in world units, then 1 / blanket height; zero in w while the blanket is off
 	};
 
+	struct WaterDyeSettings
+	{
+		float4 Window;  // Centre in world units in xy, extent, then 1 while there is any
+		uint Map;       // Heap index
+		uint3 pad;
+	};
+
 	struct ProceduralAuroraSettings
 	{
 		float4 FringeColor;  // xyz: lower edge color, w: lower edge amount
@@ -1011,6 +1018,7 @@ namespace SharedData
 		ProceduralAuroraSettings NSCB(SharedData, proceduralAuroraSettings);
 		AtmosphericOpticsSettings NSCB(SharedData, atmosphericOpticsSettings);
 		SnowBlanketSettings NSCB(SharedData, snowBlanketSettings);
+		WaterDyeSettings NSCB(SharedData, waterDyeSettings);
 	};
 	ORG_SHARED_VIEW(FeatureData)
 	ORG_SHARED_ALIAS(FeatureData, SharedData, GrassLightingSettings, grassLightingSettings)
@@ -1053,6 +1061,7 @@ namespace SharedData
 	ORG_SHARED_ALIAS(FeatureData, SharedData, ProceduralAuroraSettings, proceduralAuroraSettings)
 	ORG_SHARED_ALIAS(FeatureData, SharedData, AtmosphericOpticsSettings, atmosphericOpticsSettings)
 	ORG_SHARED_ALIAS(FeatureData, SharedData, SnowBlanketSettings, snowBlanketSettings)
+	ORG_SHARED_ALIAS(FeatureData, SharedData, WaterDyeSettings, waterDyeSettings)
 
 	ORG_HEADER_SRV(Texture2D<float4>, DepthTexture, 17)
 

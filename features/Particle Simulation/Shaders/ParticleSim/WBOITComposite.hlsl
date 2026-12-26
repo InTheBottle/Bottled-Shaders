@@ -1,5 +1,10 @@
-Texture2D<float4> Accumulation : register(t0);
-Texture2D<float4> Revealage : register(t1);
+#include "Common/OrgResources.hlsli"
+
+#define COMPOSITE_RESOURCES(X)                 \
+	X(SRV, Texture2D<float4>, Accumulation, 0) \
+	X(SRV, Texture2D<float4>, Revealage, 1)
+ORG_PUSH_BLOCK(COMPOSITE_RESOURCES(ORG_HANDLE))
+COMPOSITE_RESOURCES(ORG_RESOURCE)
 
 float4 VSMain(uint vertexID : SV_VertexID) : SV_Position
 {

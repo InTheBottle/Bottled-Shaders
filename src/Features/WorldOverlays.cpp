@@ -127,15 +127,19 @@ void WorldOverlays::SetupSky()
 		s_sky = std::make_unique<RenderGraph::Frame::Observed<SkyReads>>("WorldOverlays.Sky");
 }
 
-void WorldOverlays::ObserveSky()
+WorldOverlays::SkyReads WorldOverlays::SeeSky()
 {
-	if (!s_sky)
-		return;
 	const auto& sky = globals::features::physicalSky;
-	s_sky->Observe({ .medium = ORGViewAtmosphere::Get().MediumPublished(),
+	return { .medium = ORGViewAtmosphere::Get().MediumPublished(),
 		.fog = globals::features::exponentialHeightFog.loaded,
 		.sky = sky.loaded,
-		.clouds = sky.loaded && sky.VolumetricCloudsEnabled() });
+		.clouds = sky.loaded && sky.VolumetricCloudsEnabled() };
+}
+
+void WorldOverlays::ObserveSky()
+{
+	if (s_sky)
+		s_sky->Observe(SeeSky());
 }
 
 RenderGraph::Frame::Dependencies WorldOverlays::SkyDependencies()

@@ -1,14 +1,14 @@
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+#include "ParticleSim/DrawResources.hlsli"
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "ParticleSim/Common.hlsli"
 
-#if defined(MOUNTAIN_CLOUD)
-StructuredBuffer<ParticleSim::CloudSprite> Clouds : register(t0);
-#else
-StructuredBuffer<ParticleSim::Particle> Particles : register(t0);
-StructuredBuffer<ParticleSim::SmokeOccluder> SmokeOccluders : register(t1);
-#endif
+PARTICLE_COMMON_RESOURCES(ORG_RESOURCE)
+PARTICLE_VERTEX_RESOURCES(ORG_RESOURCE)
 
 /** Fades a smoke puff out as the camera nears or enters it, so smoke never veils the whole view. */
 float SmokeNearFade(float radius, float range)
@@ -110,7 +110,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	float3 normal = baseNormal * tiltCos + sideAxis * tiltSin;
 	float3 widthAxis = sideAxis * tiltCos - baseNormal * tiltSin;
 
-	float2 corner = float2(vertexID & 1u, vertexID >> 1u) * 2.0 - 1.0;
+	float2 corner = ParticleSim::QuadCorner(vertexID);
 	float3 center = particle.Position - FrameBuffer::CameraPosAdjust.xyz;
 	float centerDepth = max(mul(FrameBuffer::CameraViewProj, float4(center, 1.0)).w, 1.0);
 	float pixelWorld = 2.0 * centerDepth / max(abs(FrameBuffer::CameraProj[1][1]) * ParticleSim::RenderHeight, 1.0);
@@ -255,7 +255,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	if ((cloud.Kind == ParticleSim::CloudKindMist || billboard) && plane != 0u)
 		return output;
 
-	float2 corner = float2(vertexID & 1u, vertexID >> 1u) * 2.0 - 1.0;
+	float2 corner = ParticleSim::QuadCorner(vertexID);
 	if (cloud.Kind == ParticleSim::CloudKindMist) {
 		float3 base = cloud.Position - FrameBuffer::CameraPosAdjust.xyz;
 		float3 sphereCenter = base + float3(0.0, 0.0, cloud.HalfHeight);
@@ -360,7 +360,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 		fade = smoothstep(0.0, 0.08, life) * (1.0 - smoothstep(0.3, 1.0, life));
 
 	float seed = ParticleSim::Hash(instanceID, asuint(particle.GroundZ));
-	float2 corner = float2(vertexID & 1u, vertexID >> 1u) * 2.0 - 1.0;
+	float2 corner = ParticleSim::QuadCorner(vertexID);
 	float3 center = particle.Position - FrameBuffer::CameraPosAdjust.xyz;
 	float3 right = FrameBuffer::ViewToWorld(float3(1.0, 0.0, 0.0), false);
 	float3 up = FrameBuffer::ViewToWorld(float3(0.0, 1.0, 0.0), false);

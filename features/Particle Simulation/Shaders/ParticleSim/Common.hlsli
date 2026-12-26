@@ -1,6 +1,8 @@
 #ifndef __PARTICLE_SIM_COMMON_HLSLI__
 #define __PARTICLE_SIM_COMMON_HLSLI__
 
+#include "Common/OrgResources.hlsli"
+
 namespace ParticleSim
 {
 	static const uint SlotsPerEvent = 64;
@@ -159,7 +161,7 @@ namespace ParticleSim
 	static const uint MaxMovers = 16;
 	static const uint MaxForces = 8;
 
-	cbuffer ParticleFrame : register(b0)
+	struct FrameValues
 	{
 		float4 FogNearColor;
 		float4 FogFarColor;
@@ -198,6 +200,54 @@ namespace ParticleSim
 		float4 ForceParams;
 	};
 
+	ORG_RESOURCE(CBUFFER, FrameValues, ParticleFrame, 0)
+
+	static float4 FogNearColor = ORG_CB(ParticleFrame).FogNearColor;
+	static float4 FogFarColor = ORG_CB(ParticleFrame).FogFarColor;
+	static float4 FogParams = ORG_CB(ParticleFrame).FogParams;
+	static float DeltaTime = ORG_CB(ParticleFrame).DeltaTime;
+	static float Gravity = ORG_CB(ParticleFrame).Gravity;
+	static uint EventCount = ORG_CB(ParticleFrame).EventCount;
+	static uint MaxParticles = ORG_CB(ParticleFrame).MaxParticles;
+	static float DustIntensity = ORG_CB(ParticleFrame).DustIntensity;
+	static float SnowIntensity = ORG_CB(ParticleFrame).SnowIntensity;
+	static float SplashIntensity = ORG_CB(ParticleFrame).SplashIntensity;
+	static float SizeScale = ORG_CB(ParticleFrame).SizeScale;
+	static float LifetimeScale = ORG_CB(ParticleFrame).LifetimeScale;
+	static float Opacity = ORG_CB(ParticleFrame).Opacity;
+	static float SoftDistance = ORG_CB(ParticleFrame).SoftDistance;
+	static uint FrameFlags = ORG_CB(ParticleFrame).FrameFlags;
+	static float2 Wind = ORG_CB(ParticleFrame).Wind;
+	static float Time = ORG_CB(ParticleFrame).Time;
+	static float WadeIntensity = ORG_CB(ParticleFrame).WadeIntensity;
+	static int2 BlanketCell = ORG_CB(ParticleFrame).BlanketCell;
+	static int2 FieldTile = ORG_CB(ParticleFrame).FieldTile;
+	static float4 SurfaceParams = ORG_CB(ParticleFrame).SurfaceParams;
+	static uint2 SurfaceMasks = ORG_CB(ParticleFrame).SurfaceMasks;
+	static float2 WadeCounts = ORG_CB(ParticleFrame).WadeCounts;
+	static uint MoverCount = ORG_CB(ParticleFrame).MoverCount;
+	static uint LeafBase = ORG_CB(ParticleFrame).LeafBase;
+	static uint LeafMax = ORG_CB(ParticleFrame).LeafMax;
+	static float LeafGroundTime = ORG_CB(ParticleFrame).LeafGroundTime;
+	static float LeafSizeScale = ORG_CB(ParticleFrame).LeafSizeScale;
+	static float LeafWind = ORG_CB(ParticleFrame).LeafWind;
+	static float RenderHeight = ORG_CB(ParticleFrame).RenderHeight;
+	static uint LeafFlags = ORG_CB(ParticleFrame).LeafFlags;
+	static float4 FireflyParams = ORG_CB(ParticleFrame).FireflyParams;
+	static float4 ForceParams = ORG_CB(ParticleFrame).ForceParams;
+
+	float4 MoverRow(uint row)
+	{
+		return ORG_CB(ParticleFrame).Movers[row];
+	}
+
+	/** A quad's corner from a six-vertex triangle list. */
+	float2 QuadCorner(uint vertexID)
+	{
+		uint index = vertexID < 3u ? vertexID : 6u - vertexID;
+		return float2(index & 1u, index >> 1u) * 2.0 - 1.0;
+	}
+
 	float Hash(uint seed)
 	{
 		seed ^= seed >> 16;
@@ -219,8 +269,8 @@ namespace ParticleSim
 		uint count = min((uint)(ForceParams.x + 0.5), MaxForces);
 		[loop] for (uint i = 0; i < count; i++)
 		{
-			float4 source = Forces[i * 2];
-			float4 push = Forces[i * 2 + 1];
+			float4 source = ORG_CB(ParticleFrame).Forces[i * 2];
+			float4 push = ORG_CB(ParticleFrame).Forces[i * 2 + 1];
 			float3 offset = position - source.xyz;
 			float distance = length(offset);
 			if (distance >= source.w)

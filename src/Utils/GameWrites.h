@@ -84,6 +84,7 @@ enum class GameWrite : std::uint8_t
 	kSnowPrints,
 	kScreenshotIni,
 	kAuroraWorldspaces,
+	kParticleHides,
 	kSkySyncWorldspaces,
 	// The render graph.
 	kScreenSizeAfterResize,
@@ -142,6 +143,7 @@ namespace GameThread
 		{ "Snow Deformation: actors lowered into their prints", kMainTick },
 		{ "Screenshot: bAllowScreenShot", kNowOrMainTick },
 		{ "Procedural Aurora's disabled worldspaces", kMainTick },
+		{ "Particle Simulation: cloud cards and fire smoke it replaces", kNowOrMainTick },
 		{ "Sky Sync's disabled worldspaces", kMainTick },
 		{ "the engine's screen size after a resize", kMainTick },
 		{ "Run test conditions", kMainTick },

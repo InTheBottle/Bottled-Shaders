@@ -1,17 +1,27 @@
 #pragma once
 
-#include "Buffer.h"
-#include "Utils/AsyncShaderSet.h"
+#include "Features/SnowDeformation.h"
+#include "Snapshot/FrameSnapshot.h"
+#include "Wind.h"
+
+namespace DirectX
+{
+	class ScratchImage;
+}
+
+class ParticleGraph;
 
 #pragma warning(push)
 #pragma warning(disable: 4324)
 
 struct ParticleSim : Feature
 {
+	ParticleSim();
+	~ParticleSim();
+
 	virtual inline std::string GetName() override { return "Particle Simulation"; }
 	virtual std::string GetDisplayName() override { return T("feature.particle_sim.name", "Particle Simulation"); }
 	virtual inline std::string GetShortName() override { return "ParticleSim"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual inline std::string_view GetShaderDefineName() override { return "PARTICLE_SIM"; }
 	bool HasShaderDefine(RE::BSShader::Type a_type) override { return a_type == RE::BSShader::Type::Water; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }
@@ -201,8 +211,26 @@ struct ParticleSim : Feature
 	};
 	static_assert(sizeof(SmokeOccluder) == 32);
 
+	static constexpr uint32_t kMaxParticles = 16384;
+	static constexpr uint32_t kMaxLeaves = 16384;
+	static constexpr uint32_t kMaxEventsPerFrame = 256;
+	static constexpr uint32_t kMaxCloudSprites = 4096;
+	static constexpr uint32_t kMaxSmokePuffs = 480;
 	static constexpr uint32_t kMaxMovers = 16;
 	static constexpr uint32_t kMaxForces = 8;
+	static constexpr uint32_t kMaxDyeLeaks = 8;
+	static constexpr float kMaxDeltaTime = 0.1f;
+
+	// Mirrors FrameFlag* in ParticleSim/Common.hlsli
+	static constexpr uint32_t kFrameFlagWetness = 1u << 0;
+	static constexpr uint32_t kFrameFlagSnowCover = 1u << 1;
+	static constexpr uint32_t kFrameFlagFog = 1u << 2;
+	static constexpr uint32_t kFrameFlagInterior = 1u << 3;
+	static constexpr uint32_t kFrameFlagBlanket = 1u << 4;
+	static constexpr uint32_t kFrameFlagField = 1u << 5;
+	static constexpr uint32_t kFrameFlagWBOIT = 1u << 6;
+	static constexpr uint32_t kFrameFlagSolidPass = 1u << 7;
+	static constexpr uint32_t kFrameFlagFrontPass = 1u << 8;
 
 	struct alignas(16) FrameData
 	{
@@ -244,27 +272,76 @@ struct ParticleSim : Feature
 	};
 	static_assert(sizeof(FrameData) == 992);
 
-	struct alignas(16) DyeFrameData
+	/** @brief One game frame's draws. Commit fills what only the render side knows (ParticleSim/ParticleGraph.cpp). */
+	struct Block
 	{
-		float2 Centre;
-		float2 PreviousCentre;
-		float Extent;
-		float TexelSize;
-		float FlowStep;
-		float Diffusion;
-		float Decay;
-		uint BlobCount;
-		float2 FlowOffset;
-		float2 FlowSize;
-		float2 Padding;
-		float4 Blobs[8];
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::ParticleSim;
+
+		struct Dye
+		{
+			bool active = false;
+			uint32_t leakCount = 0;
+			float2 centre{};
+			std::array<float4, kMaxDyeLeaks> leaks{};  // xy, radius, dye per second (negative is green)
+		};
+
+		struct FireGrade
+		{
+			float brightness = 1.0f;
+			float saturation = 1.0f;
+			float4 tint{ 1.0f, 1.0f, 1.0f, 0.0f };
+		};
+
+		bool particles = false;  // any particle may still be alive
+		bool wboit = false;
+		FrameData frame{};
+		Dye dye{};
+		FireGrade fire{};
+		std::shared_ptr<const std::vector<CloudSprite>> clouds;  // back to front
+		std::shared_ptr<const std::vector<SmokeOccluder>> occluders;
+
+		bool operator==(const Block& a_other) const;
 	};
-	static_assert(sizeof(DyeFrameData) == 192);
+
+	/** @brief What the simulation has not been given yet, summed over the captures since the last take. */
+	struct Step
+	{
+		float deltaTime = 0.0f;
+		bool clear = false;  // before the events
+		std::vector<SpawnEvent> events;
+	};
+
+	struct CloudImages
+	{
+		std::unique_ptr<DirectX::ScratchImage> sheet;
+		std::unique_ptr<DirectX::ScratchImage> mist;
+
+		CloudImages();
+		~CloudImages();
+	};
+
+	/** @brief Game thread. Runs the emitters and sets the block. */
+	static void Capture(Snapshot::Builder& a_builder);
+	/** @brief Render thread. The steps since the last call. */
+	Step TakeStep();
+	/** @brief Render thread. The cloud textures DataLoaded read, once. */
+	std::shared_ptr<CloudImages> TakeCloudImages();
+	// Mirrors WaterDyeSettings in SharedData.hlsli
+	struct alignas(16) CommonBufferData
+	{
+		float4 Window;
+		uint Map;
+		uint pad[3];
+	};
+	static_assert(sizeof(CommonBufferData) == 32);
+
+	/** @brief Render side. The blood dye for the water shader. */
+	CommonBufferData GetCommonBufferData() const;
 
 	Settings settings;
 
 	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
+	virtual void Prepass() override;
 	virtual void PostPostLoad() override;
 	virtual void DataLoaded() override;
 	/** @brief True when a placed fire with this base object gets the fire colour grade in the effect shader. */
@@ -274,6 +351,7 @@ struct ParticleSim : Feature
 	/** @brief Requests a particle clear: the GPU buffer is only aged by the simulate pass, so particles from the session being left would otherwise replay after a load. */
 	virtual void GameReset() override
 	{
+		const std::scoped_lock settingsGuard(settingsLock);
 		clearRequested = true;
 		hasLastCamera = false;
 		movers.clear();
@@ -329,9 +407,6 @@ struct ParticleSim : Feature
 	 *  @param a_modelName The mesh path the engine is about to load.
 	 *  @param a_position Where the effect is placed, in world space. */
 	void NoteEffectSpawn(const char* a_modelName, const RE::NiPoint3& a_position);
-	/** @brief Gives the water shader the blood dye field for the draw being set up. Called on the render thread from the water shader's geometry setup. */
-	void BindWaterDye();
-	void Render(RE::BSShaderAccumulator* a_accumulator);
 
 private:
 	struct PendingFootstep
@@ -386,7 +461,6 @@ private:
 		uint32_t wadesThisSecond = 0;
 		uint32_t wadesLastSecond = 0;
 		float secondTimer = 0.0f;
-		uint64_t renderedFrames = 0;
 		uint32_t leavesThisSecond = 0;
 		uint32_t leavesLastSecond = 0;
 		uint32_t ambientThisSecond = 0;
@@ -470,11 +544,34 @@ private:
 	const LeafCover& ClassifyLeafTexture(RE::TESLandTexture* a_texture);
 	uint32_t ReserveSlots(uint32_t a_count);
 	uint32_t ReserveLeafSlots(uint32_t a_count);
-	FrameData BuildFrameData(float a_deltaTime, uint32_t a_eventCount) const;
-	void Dispatch(float a_deltaTime, bool a_clear);
+	FrameData BuildFrameData(bool a_interior) const;
+	void Update(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, bool a_interior);
+	void TurnOff();
+	void CaptureDye(const RE::NiPoint3& a_cameraPosition);
 
-	void UpdateShaders();
-	std::vector<std::pair<const char*, const char*>> GetFeatureDefines() const;
+	std::mutex settingsLock;
+	Block block;
+	uint32_t gameFrame = 0;
+
+	std::mutex stepMutex;
+	Step pendingStep;
+
+	/** @brief What the render side hands the emitters: the wind, and the legs that ploughed through the snow blanket. */
+	struct Feed
+	{
+		Wind::Ambient wind{};
+		std::vector<SnowDeformation::WadeEmitter> wade;
+		uint32_t wadeSerial = 0;
+	};
+	std::mutex feedMutex;
+	Feed feed;
+	Wind::Ambient gameWind{};
+	std::vector<SnowDeformation::WadeEmitter> wadeEmitters;
+	uint32_t wadeSerial = 0;
+	float wadeDelta = 0.0f;
+	std::shared_ptr<CloudImages> cloudImages;  // under feedMutex
+
+	std::unique_ptr<ParticleGraph> graph;
 
 	std::mutex pendingMutex;
 	std::vector<PendingFootstep> pendingFootsteps;
@@ -563,10 +660,8 @@ private:
 		float originY = 0.0f;
 	};
 	std::vector<SmokePuff> smokePuffs;
-	std::vector<SmokeOccluder> smokeOccluders;
-	eastl::unique_ptr<Buffer> smokeOccluderBuffer;
-	/** @brief Uploads the visible smoke puffs for the particle vertex shader, which dims fireflies and embers behind them; returns how many. */
-	uint32_t UploadSmokeOccluders(ID3D11DeviceContext* a_context);
+	/** @brief The visible smoke puffs for the particle vertex shader, which dims fireflies and embers behind them. */
+	void CaptureSmokeOccluders();
 	/** @brief Height of the first collision straight above a_from within kSmokeCeilingReach, skipping hits closer than a_skipBelow (a forge hood or chimney mouth); FLT_MAX when open. */
 	static float FindSmokeCeiling(const RE::NiPoint3& a_from, float a_skipBelow);
 	std::vector<RE::NiPoint4> smokeSources;
@@ -598,21 +693,14 @@ private:
 	std::unordered_map<RE::FormID, int32_t> cloudBases;
 	std::vector<CloudSprite> cloudSprites;
 	std::vector<std::pair<float, uint32_t>> cloudOrder;
-	std::vector<CloudSprite> cloudUpload;
 	const RE::TESWorldSpace* cloudWorld = nullptr;
 	float cloudScanTimer = 1.0f;
 	bool cloudSpritesDirty = false;
 	bool cloudFullScanPending = true;
 	bool cloudStaticsHidden = false;
-	bool cloudSheetTried = false;
 	float cloudSheetAspect = 8.0f;
-	winrt::com_ptr<ID3D11ShaderResourceView> cloudSheet;
-	eastl::unique_ptr<Buffer> cloudBuffer;
-	winrt::com_ptr<ID3D11SamplerState> cloudSampler;
-	winrt::com_ptr<ID3D11ShaderResourceView> mistTile;
-	winrt::com_ptr<ID3D11SamplerState> mistSampler;
-	winrt::com_ptr<ID3D11VertexShader> cloudVS;
-	winrt::com_ptr<ID3D11PixelShader> cloudPS;
+	bool cloudSheetLoaded = false;
+	bool mistTileLoaded = false;
 	/** @brief Records a_ref if it is a mountain cloud static and hides its card; false while its 3D is missing or not yet placed, so the caller can retry. */
 	bool TrackCloudRef(RE::TESObjectREFR* a_ref);
 	std::mutex loadedRefMutex;
@@ -621,32 +709,15 @@ private:
 	std::vector<std::pair<RE::FormID, uint32_t>> settlingRefs;
 	/** @brief Hides the cloud cards and fire smoke of refs whose 3D just loaded, before the periodic scans reach them. */
 	void HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_clouds);
-	eastl::unique_ptr<Texture2D> wboitAccumulation;
-	eastl::unique_ptr<Texture2D> wboitRevealage;
-	eastl::unique_ptr<Texture2D> wboitFront;
-	winrt::com_ptr<ID3D11BlendState> wboitBlendState;
-	winrt::com_ptr<ID3D11BlendState> frontBlendState;
-	winrt::com_ptr<ID3D11BlendState> compositeBlendState;
-	winrt::com_ptr<ID3D11VertexShader> compositeVS;
-	winrt::com_ptr<ID3D11PixelShader> compositePS;
-	bool wboitCreateFailed = false;
-	bool wboitFrame = false;
-	bool wboitDrawn = false;
-	/** @brief Readies the order-independent accumulation targets for this frame; false keeps the sorted premultiplied path. */
-	bool PrepareWBOIT();
-	/** @brief Binds the accumulation targets (cleared on the frame's first draw) or the main target, with the matching blend state. */
-	void BindParticleTargets(ID3D11DeviceContext* a_context, ID3D11RenderTargetView* a_mainTarget);
-	/** @brief Resolves the accumulated clouds and particles over the main target. */
-	void CompositeWBOIT();
 	/** @brief Records the placed mountain cloud statics in loaded cells (kept for the session per worldspace) and hides their cards. */
 	void ScanClouds();
 	/** @brief Turns each recorded cloud into a row of world-fixed crossed-plane sprites along the card it replaces. */
 	void BuildCloudSprites();
 	/** @brief Shows or hides the cloud statics of every recorded anchor whose 3D is loaded. */
 	void SetCloudStaticsHidden(bool a_hidden);
-	/** @brief Draws the cloud sprites into the main target, back to front, or into the order-independent accumulation targets. */
-	void RenderClouds(const RE::NiPoint3& a_cameraPosition);
-	bool LoadCloudSheet();
+	/** @brief Sorts the cloud, mist and smoke sprites in reach back to front into the block. */
+	void CaptureClouds(const RE::NiPoint3& a_cameraPosition);
+	void LoadCloudSheet();
 	struct MistPatch
 	{
 		CloudSprite sprite{};
@@ -665,30 +736,14 @@ private:
 	float mistMorning = 0.0f;
 	/** @brief Keeps low mist patches drifting on open water around the camera on early mornings. */
 	void UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
-	std::vector<std::pair<const char*, const char*>> GetPixelDefines() const;
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
 	std::unordered_map<RE::FormID, ActorBreath> actorBreath;
-	std::vector<RE::NiPointer<RE::Actor>> nearbyActors;
+	std::vector<RE::NiPointer<RE::Actor>> nearbyActors;  // holder: ParticleSim.Actors
 	bool testBurstQueued = false;
 	uint32_t leafOverride = 0;
 	bool highlightDebris = false;
 
-	eastl::unique_ptr<Buffer> particleBuffer;
-	eastl::unique_ptr<Buffer> eventBuffer;
-	eastl::unique_ptr<ConstantBuffer> frameConstants;
-
-	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	winrt::com_ptr<ID3D11BlendState> blendState;
-	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
-	winrt::com_ptr<ID3D11DepthStencilState> depthStencilState;
-
-	winrt::com_ptr<ID3D11ComputeShader> spawnCS;
-	winrt::com_ptr<ID3D11ComputeShader> simulateCS;
-	winrt::com_ptr<ID3D11VertexShader> particleVS;
-	winrt::com_ptr<ID3D11PixelShader> particlePS;
-	Util::AsyncShaderSet shaders;
-	bool shadersQueued = false;
 	struct DyeLeak
 	{
 		RE::NiPoint3 position;
@@ -698,18 +753,8 @@ private:
 		float rate = 0.0f;
 		bool green = false;
 	};
-	eastl::unique_ptr<Texture2D> dyeTextures[2];
-	eastl::unique_ptr<ConstantBuffer> dyeConstants;
-	eastl::unique_ptr<ConstantBuffer> dyeWaterConstants;
-	winrt::com_ptr<ID3D11ComputeShader> dyeCS;
 	std::vector<DyeLeak> dyeLeaks;
-	float2 dyeCentre{};
 	float dyeEndTime = -1000.0f;
-	uint32_t dyeCurrent = 0;
-	bool dyeActive = false;
-	bool PrepareWaterDye();
-	void UpdateWaterDye(float a_deltaTime);
-	void StopWaterDye();
 
 	std::unordered_map<RE::BGSTextureSet*, LeafCover> leafTextureCache;
 	std::vector<Mover> movers;
@@ -725,7 +770,6 @@ private:
 	RE::NiPoint3 lastCameraPosition;
 	bool hasLastCamera = false;
 	bool clearRequested = true;
-	uint32_t lastRenderedFrame = UINT32_MAX;
 
 	DebugInfo debug;
 };

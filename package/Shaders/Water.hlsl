@@ -120,6 +120,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		undef WETNESS_EFFECTS
 #		undef WATER_EFFECTS
 #		undef WATER_PARALLAX
+#		undef PARTICLE_SIM
 #		undef EXP_HEIGHT_FOG
 #		undef PHYSICAL_SKY
 #		undef EXTENDED_HORIZON
@@ -991,38 +992,6 @@ Texture2D<float4> FlowMapTex : register(t8);
 Texture2D<float4> FlowMapNormalsTex : register(t9);
 Texture2D<float4> SSRReflectionTex : register(t10);
 Texture2D<float4> RawSSRReflectionTex : register(t11);
-#			endif
-
-#			if defined(PARTICLE_SIM)
-Texture2D<float2> BloodDyeTex : register(t13);
-
-cbuffer BloodDyePerFrame : register(b10)
-{
-	float4 BloodDyeParams;
-};
-
-float3 ApplyBloodDye(float3 color, float2 worldPosition)
-{
-	[branch] if (BloodDyeParams.w > 0.0)
-	{
-		float2 uv = (worldPosition - BloodDyeParams.xy) / BloodDyeParams.z + 0.5;
-		[branch] if (all(uv > 0.0) && all(uv < 1.0))
-		{
-			uint width, height;
-			BloodDyeTex.GetDimensions(width, height);
-			float2 texel = uv * float2(width, height) - 0.5;
-			int2 corner = int2(floor(texel));
-			float2 blend = texel - corner;
-			float2 dye = lerp(lerp(BloodDyeTex.Load(int3(corner, 0)), BloodDyeTex.Load(int3(corner + int2(1, 0), 0)), blend.x),
-				lerp(BloodDyeTex.Load(int3(corner + int2(0, 1), 0)), BloodDyeTex.Load(int3(corner + int2(1, 1), 0)), blend.x), blend.y);
-			float2 amount = 1.0 - exp(-max(dye, 0.0) * 1.25);
-			float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
-			color = lerp(color, color * float3(0.75, 0.06, 0.05) + luminance * float3(0.3, 0.004, 0.004), amount.x);
-			color = lerp(color, color * float3(0.3, 0.6, 0.06) + luminance * float3(0.1, 0.16, 0.01), amount.y);
-		}
-	}
-	return color;
-}
 #			endif
 
 #			if defined(DCLF_BINDLESS)
@@ -1920,6 +1889,33 @@ struct DiffuseOutput
 	float3 refractedViewDirection;
 };
 
+#			if defined(PARTICLE_SIM) && (defined(CS_ORG_BINDLESS) || defined(DCLF_BINDLESS))
+float3 ApplyBloodDye(float3 color, float2 worldPosition)
+{
+	const float4 window = SharedData::waterDyeSettings.Window;
+	[branch] if (window.w > 0.0)
+	{
+		float2 uv = (worldPosition - window.xy) / window.z + 0.5;
+		[branch] if (all(uv > 0.0) && all(uv < 1.0))
+		{
+			Texture2D<float2> BloodDyeTex = ResourceDescriptorHeap[SharedData::waterDyeSettings.Map];
+			uint width, height;
+			BloodDyeTex.GetDimensions(width, height);
+			float2 texel = uv * float2(width, height) - 0.5;
+			int2 corner = int2(floor(texel));
+			float2 blend = texel - corner;
+			float2 dye = lerp(lerp(BloodDyeTex.Load(int3(corner, 0)), BloodDyeTex.Load(int3(corner + int2(1, 0), 0)), blend.x),
+				lerp(BloodDyeTex.Load(int3(corner + int2(0, 1), 0)), BloodDyeTex.Load(int3(corner + int2(1, 1), 0)), blend.x), blend.y);
+			float2 amount = 1.0 - exp(-max(dye, 0.0) * 1.25);
+			float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
+			color = lerp(color, color * float3(0.75, 0.06, 0.05) + luminance * float3(0.3, 0.004, 0.004), amount.x);
+			color = lerp(color, color * float3(0.3, 0.6, 0.06) + luminance * float3(0.1, 0.16, 0.01), amount.y);
+		}
+	}
+	return color;
+}
+#			endif
+
 static const float MaxUnderwaterExposedRadiance = 2.0;
 
 DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, float3 viewPosition, float depth)
@@ -2218,7 +2214,7 @@ PS_OUTPUT main(PS_INPUT input)
 #				endif
 
 	DiffuseOutput diffuseOutput = GetWaterDiffuseColor(input, normal, viewDirection, distanceMul, depthControl.y, fresnel, viewPosition, depth);
-#				if defined(PARTICLE_SIM)
+#				if defined(PARTICLE_SIM) && (defined(CS_ORG_BINDLESS) || defined(DCLF_BINDLESS))
 	diffuseOutput.refractionColor = ApplyBloodDye(diffuseOutput.refractionColor, input.WPosition.xy + FrameBuffer::CameraPosAdjust.xy);
 	diffuseOutput.refractionDiffuseColor = ApplyBloodDye(diffuseOutput.refractionDiffuseColor, input.WPosition.xy + FrameBuffer::CameraPosAdjust.xy);
 #				endif

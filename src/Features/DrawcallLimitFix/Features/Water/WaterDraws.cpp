@@ -12,6 +12,7 @@
 #include "SceneRenderer/Render/Passes/DeferredRanges.h"
 #include "EnginePorts/Textures/GpuTextures.h"
 #include "Features/DrawcallLimitFix/Features/Water/Water.h"
+#include "Features/ParticleSim/ParticleGraph.h"
 
 #include "Globals.h"
 #include "EnginePorts/Constants/EngineConstants.h"
@@ -286,6 +287,8 @@ namespace DCLF::Features::Water::WaterDraws
 			a_inputs.AddEngineCopy(Colour::kMAIN);
 			// The flow map at t8, written by the ImageSpace port's flow copies. Not published with Unified Water, whose map is a file's.
 			a_inputs.Add(::RenderGraph::Engine::ImageSpace::kFlowMapId);
+			// The blood dye, which Water.hlsl reads by SharedData's heap index.
+			a_inputs.Add(ParticleGraph::kDyeId);
 		}
 
 		DrawsState& GetState()

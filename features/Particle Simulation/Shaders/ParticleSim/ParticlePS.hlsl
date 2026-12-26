@@ -1,3 +1,7 @@
+#include "ParticleSim/PixelResources.hlsli"
+#include "ParticleSim/DrawResources.hlsli"
+PARTICLE_PIXEL_RESOURCES
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
@@ -8,15 +12,9 @@
 #define BLUE_NOISE_REGISTER t5
 #include "Common/BlueNoise/BlueNoise.hlsli"
 
-SamplerState LinearSampler : register(s0);
-
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> SceneDepth : register(t0);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t0);
-#endif
-Texture2D<float4> ShadowMaskTexture : register(t1);
-Texture2D<float> FrontDepth : register(t4);
+PARTICLE_COMMON_RESOURCES(ORG_RESOURCE)
+PARTICLE_PIXEL_OWN_RESOURCES(ORG_RESOURCE)
+PARTICLE_CLOUD_RESOURCES(ORG_RESOURCE)
 
 #define SampColorSampler LinearSampler
 
@@ -596,10 +594,6 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 }
 
 #if defined(MOUNTAIN_CLOUD)
-Texture2D<float4> CloudSheet : register(t2);
-Texture2D<float4> MistTile : register(t3);
-SamplerState CloudSampler : register(s1);
-SamplerState MistSampler : register(s2);
 
 /** Light scattered towards the eye by a cloud or mist fragment of the given opacity: mean sky light plus sunlight through a Henyey-Greenstein lobe. Sunlight from behind the cloud only crosses its thin parts, so the forward lobe lights the fringe and leaves the dense body to the sky light. The dense body also shadows itself, so it takes less of the sun from any side and less of the sky. */
 float3 CloudLighting(float3 positionWS, float3 viewDirection, float density)

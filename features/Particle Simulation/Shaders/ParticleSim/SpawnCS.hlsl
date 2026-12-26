@@ -1,3 +1,21 @@
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+#define SPAWN_RESOURCES(X)                                          \
+	X(SHARED, ConstantBuffer, Shared, 0)                            \
+	X(SRV, Texture2D<float>, SceneDepth, 0)                         \
+	X(SRV, Texture2D<unorm float3>, AlbedoTexture, 1)               \
+	X(SRV, Texture2D<unorm float3>, NormalRoughnessTexture, 2)      \
+	X(SRV, Texture2D<float>, SnowMapTexture, 3)                     \
+	X(SRV, StructuredBuffer<ParticleSim::SpawnEvent>, Events, 4)    \
+	X(EXTERN, Texture3D<sh2>, SkylightingProbeArray, 5)             \
+	X(SRV, Texture2D<float>, BlanketRaise, 6)                       \
+	X(SRV, Texture2D<float>, DeformationField, 7)                   \
+	X(UAV, RWStructuredBuffer<ParticleSim::Particle>, Particles, 0) \
+	X(SAMPLER, SamplerState, LinearSampler, 0)                      \
+	X(EXTERN, ParticleSim::FrameValues, ParticleFrame, 0)
+ORG_PUSH_BLOCK(SPAWN_RESOURCES(ORG_HANDLE))
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
@@ -10,22 +28,7 @@
 #	define SKYLIGHTING_PROBE_REGISTER t5
 #	include "Skylighting/Skylighting.hlsli"
 #endif
-
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> SceneDepth : register(t0);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t0);
-#endif
-Texture2D<unorm float3> AlbedoTexture : register(t1);
-Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
-Texture2D<float> SnowMapTexture : register(t3);
-StructuredBuffer<ParticleSim::SpawnEvent> Events : register(t4);
-Texture2D<float> BlanketRaise : register(t6);
-Texture2D<float> DeformationField : register(t7);
-
-RWStructuredBuffer<ParticleSim::Particle> Particles : register(u0);
-
-SamplerState LinearSampler : register(s0);
+SPAWN_RESOURCES(ORG_RESOURCE)
 
 groupshared uint gsCounts[ParticleSim::TypeCount];
 groupshared float3 gsGroundColor;

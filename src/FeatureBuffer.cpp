@@ -141,5 +141,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::proceduralSun.GetCommonBufferData(),
 		globals::features::proceduralAurora.GetCommonBufferData(),
 		globals::features::atmosphericOptics.GetCommonBufferData(),
-		globals::features::snowDeformation.GetCommonBufferData());
+		globals::features::snowDeformation.GetCommonBufferData(),
+		globals::features::particleSim.GetCommonBufferData());
 }

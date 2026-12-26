@@ -1,14 +1,23 @@
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+#define SIMULATE_RESOURCES(X)                                       \
+	X(SHARED, ConstantBuffer, Shared, 0)                            \
+	X(UAV, RWStructuredBuffer<ParticleSim::Particle>, Particles, 0) \
+	X(SRV, Texture2D<float>, ZenithDepth, 1)                        \
+	X(EXTERN, ParticleSim::FrameValues, ParticleFrame, 0)
+ORG_PUSH_BLOCK(SIMULATE_RESOURCES(ORG_HANDLE))
+
 #include "Common/FrameBuffer.hlsli"
 #include "Common/SharedData.hlsli"
 #include "ParticleSim/Common.hlsli"
 
-RWStructuredBuffer<ParticleSim::Particle> Particles : register(u0);
-
 #if defined(SKYLIGHTING)
 #	include "Skylighting/Skylighting.hlsli"
+#endif
+SIMULATE_RESOURCES(ORG_RESOURCE)
 
-Texture2D<float> ZenithDepth : register(t1);
-
+#if defined(SKYLIGHTING)
 bool ZenithOccluderDepth(float3 positionMS, out float occluderDepth)
 {
 	float gap;
@@ -301,8 +310,8 @@ void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force
 	if (ParticleSim::LeafFlags & ParticleSim::LeafFlagReact) {
 		[loop] for (uint m = 0; m < ParticleSim::MoverCount; m++)
 		{
-			float4 moverPosition = ParticleSim::Movers[m * 2];
-			float4 moverVelocity = ParticleSim::Movers[m * 2 + 1];
+			float4 moverPosition = ParticleSim::MoverRow(m * 2);
+			float4 moverVelocity = ParticleSim::MoverRow(m * 2 + 1);
 			float moverSpeed = length(moverVelocity.xy);
 			if (moverSpeed < 25.0 || (resting && (fluff || perched)))
 				continue;
@@ -493,4 +502,8 @@ void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force
 	}
 
 	Particles[index] = particle;
+}
+
+[numthreads(64, 1, 1)] void ClearMain(uint3 dispatchID : SV_DispatchThreadID) {
+	Particles[dispatchID.x] = (ParticleSim::Particle)0;
 }
