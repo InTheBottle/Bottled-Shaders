@@ -33,9 +33,14 @@ namespace LandscapeSeams
 	// quad's row. Row 0 is all zero.
 	StructuredBuffer<QuadData> DCLFSeamQuads : register(t39);
 
-	uint Descriptor(uint index)
+	// Each word's low 22 bits are its descriptor. The high ten of a borrowed layer's first two hold its height map's (CaptureSlot).
+	uint DescriptorWord(uint index)
 	{
 		return DCLFShading[DCLFObjectIndex].LandscapeSeamsTextures[index >> 2][index & 3];
+	}
+	uint Descriptor(uint index)
+	{
+		return DescriptorWord(index) & 0x3FFFFFu;
 	}
 	// A heap index that stays in the heap on a row with no seam data (zero). A compiler may load a descriptor before the branch that
 	// guards its use, and 0xFFFFFFFF reads past the heap: a GPU page fault on AMD.
@@ -52,6 +57,11 @@ namespace LandscapeSeams
 	Texture2D<float4> Borrowed(uint layer, uint texture)
 	{
 		return ResourceDescriptorHeap[DCLF_SEAM_INDEX(HeapIndex(2 + layer * 3 + texture))];
+	}
+	Texture2D<float4> BorrowedHeight(uint layer)
+	{
+		const uint descriptor = (DescriptorWord(2 + layer * 3) >> 22) | ((DescriptorWord(3 + layer * 3) >> 22) << 10);
+		return ResourceDescriptorHeap[DCLF_SEAM_INDEX(max(descriptor, 1u) - 1u)];
 	}
 
 	/**

@@ -27,12 +27,18 @@ namespace DCLF::Features::Landscape
 {
 	namespace
 	{
+		// A quad's textures: LandscapeSeamsFix's shader slots, then the borrowed layers' height maps.
+		constexpr std::size_t kFirstHeight = LandscapeSeamsFix::NumPSTextures;
+		constexpr std::size_t kViews = kFirstHeight + LandscapeSeamsFix::MaxExtraLayers;
+		// A row word's descriptor bits. The heap holds a million descriptors, so the rest carry half of a height map's 20 bits.
+		constexpr std::uint32_t kIndexBits = 22, kHeightHalfBits = 32 - kIndexBits, kHeightHalfMask = (1u << kHeightHalfBits) - 1;
+
 		struct Captured
 		{
 			std::shared_ptr<const LandscapeSeamsFix::Resources> source;
-			std::array<GpuTextures::Binding, LandscapeSeamsFix::NumPSTextures> bindings;
-			std::array<ID3D11ShaderResourceView*, LandscapeSeamsFix::NumPSTextures> views{};
-			std::array<ID3D11ShaderResourceView*, LandscapeSeamsFix::NumPSTextures> wanted{};  // the last capture's: views, or what a waiting quad waits for
+			std::array<GpuTextures::Binding, kViews> bindings;
+			std::array<ID3D11ShaderResourceView*, kViews> views{};
+			std::array<ID3D11ShaderResourceView*, kViews> wanted{};  // the last capture's: views, or what a waiting quad waits for
 			const RE::BSGeometry* geometry = nullptr;
 			std::uint32_t row = 0;  // the quad table's row, 0 for none
 			// The last value put, while every texture was bound. A rebuilt quad (a neighbour's land loaded) keeps drawing it until
@@ -91,7 +97,7 @@ namespace DCLF::Features::Landscape
 			table.rows[a_row].source.reset();
 			table.freeRows.Release(a_row);
 		}
-		using Views = std::array<ID3D11ShaderResourceView*, LandscapeSeamsFix::NumPSTextures>;
+		using Views = std::array<ID3D11ShaderResourceView*, kViews>;
 		std::unordered_set<std::uint32_t> candidates;
 		std::unordered_map<std::uint32_t, Captured> captured;
 		std::uint32_t generation = ~0u;
@@ -105,7 +111,7 @@ namespace DCLF::Features::Landscape
 		// This frame's quads that drew their last complete value while a new source's textures were asked for.
 		std::uint32_t heldSources = 0;
 		// This frame's invalid bindings (asked for, or failed) by texture slot.
-		std::array<std::uint32_t, LandscapeSeamsFix::NumPSTextures> invalidSlots{};
+		std::array<std::uint32_t, kViews> invalidSlots{};
 
 		/**
 		 * @brief The seam textures' bindings. An import can take milliseconds, so the capture never imports: it asks the import lane
@@ -198,16 +204,20 @@ namespace DCLF::Features::Landscape
 			Views views{};
 			views[0] = a_source.weights.get();
 			// kDataSlot stays null: the quad table holds the data.
-			for (std::size_t extra = 0; extra < a_source.extras.size(); ++extra)
+			const auto put = [&](std::size_t a_view, const RE::NiSourceTexturePtr& a_texture) {
+				if (!a_texture)
+					return;
+				views[a_view] = MaterialPort::ViewOf(a_texture.get());
+				if (!views[a_view]) {
+					MaterialWrites::WatchTextureLoad(a_texture.get(), Bindings().loads);
+					views[a_view] = MaterialPort::ViewOf(a_texture.get());
+				}
+			};
+			for (std::size_t extra = 0; extra < a_source.extras.size(); ++extra) {
 				for (std::size_t t = 0; t < a_source.extras[extra].size(); ++t)
-					if (const auto& texture = a_source.extras[extra][t]) {
-						auto& view = views[2 + extra * LandscapeSeamsFix::TexturesPerExtra + t];
-						view = MaterialPort::ViewOf(texture.get());
-						if (!view) {
-							MaterialWrites::WatchTextureLoad(texture.get(), Bindings().loads);
-							view = MaterialPort::ViewOf(texture.get());
-						}
-					}
+					put(2 + extra * LandscapeSeamsFix::TexturesPerExtra + t, a_source.extras[extra][t]);
+				put(kFirstHeight + extra, a_source.heights[extra]);
+			}
 			return views;
 		}
 
@@ -251,7 +261,7 @@ namespace DCLF::Features::Landscape
 			}
 			if (!changed)
 				return true;
-			std::array<GpuTextures::Binding, LandscapeSeamsFix::NumPSTextures> bindings{};
+			std::array<GpuTextures::Binding, kViews> bindings{};
 			bool valid = views[0] != nullptr;
 			// These are IMMUTABLE D3D11 resources or file textures, exempt from graph tracking, so one import per view is enough.
 			for (std::size_t t = 0; t < views.size(); ++t) {
@@ -272,7 +282,7 @@ namespace DCLF::Features::Landscape
 				a_capture.Put(a_slot, previous.value, previous.sealed);
 				return true;
 			}
-			std::array<std::uint32_t, LandscapeSeamsFix::NumPSTextures> indices{};
+			std::array<std::uint32_t, kViews> indices{};
 			std::vector<std::shared_ptr<const void>> owners;
 			owners.reserve(views.size());
 			if (sourceChanged || !previous.row) {
@@ -295,9 +305,16 @@ namespace DCLF::Features::Landscape
 			previous.source = std::move(source);
 			previous.views = views;
 			std::array<float, Api::kShadingFieldValueFloats> value{};
-			static_assert(sizeof(indices) == sizeof(value));
+			// The row has no word for the height maps: LandscapeSeams.hlsli reads them from the high bits of their layers' words.
+			static_assert(sizeof(std::uint32_t) * kFirstHeight == sizeof(value));
+			for (std::size_t extra = 0; extra < LandscapeSeamsFix::MaxExtraLayers; ++extra) {
+				const auto height = indices[kFirstHeight + extra];
+				const auto first = 2 + extra * LandscapeSeamsFix::TexturesPerExtra;
+				indices[first] |= (height & kHeightHalfMask) << kIndexBits;
+				indices[first + 1] |= (height >> kHeightHalfBits) << kIndexBits;
+			}
 			if (valid)
-				std::memcpy(value.data(), indices.data(), sizeof(indices));
+				std::memcpy(value.data(), indices.data(), sizeof(value));
 			auto sealed = textures.Seal(owners);
 			previous.complete = valid;
 			previous.waiting = false;

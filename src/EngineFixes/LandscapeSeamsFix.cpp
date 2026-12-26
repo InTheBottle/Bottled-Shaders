@@ -9,6 +9,7 @@
 #include <span>
 
 #include "EnginePorts/Tripwire/Tripwire.h"
+#include "Features/TerrainHelper.h"
 #include "Globals.h"
 #include "RenderGraph/Async/Lanes.h"
 #include "ShaderCache.h"
@@ -26,6 +27,7 @@ namespace
 
 	constexpr uint32_t FlagPbr = 1u << 0;
 	constexpr uint32_t FlagGlint = 1u << 8;
+	constexpr uint32_t FlagDisplacement = 1u << 16;
 	constexpr uint32_t FlagValid = 1u << 31;
 
 	constexpr int GridMax = static_cast<int>(LandscapeSeamsFix::GridSize) - 1;
@@ -35,6 +37,7 @@ namespace
 
 	constexpr auto DiffuseTexture = static_cast<RE::BSTextureSet::Texture>(0);
 	constexpr auto NormalTexture = static_cast<RE::BSTextureSet::Texture>(1);
+	constexpr auto HeightTexture = static_cast<RE::BSTextureSet::Texture>(3);
 	constexpr auto RmaosTexture = static_cast<RE::BSTextureSet::Texture>(5);
 
 	constexpr int PerimeterIndex(int a_x, int a_y)
@@ -421,12 +424,14 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 		data.ExtraCount = extra + 1;
 
 		auto& layer = resources->extras[extra];
+		auto& height = resources->heights[extra];
 		textureSet->SetTexture(DiffuseTexture, layer[0]);
 		textureSet->SetTexture(NormalTexture, layer[1]);
 
 		if (a_healed.pbr) {
 			if (const auto* pbrData = truePBR.GetPBRTextureSetData(textureSet)) {
 				textureSet->SetTexture(RmaosTexture, layer[2]);
+				textureSet->SetTexture(HeightTexture, height);
 
 				data.Flags |= FlagPbr << extra;
 				if (pbrData->glintParameters.enabled)
@@ -445,7 +450,13 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 			static_assert(MaxExtraLayers == 2, "IsSnow and SpecPower hold one component per borrowed layer");
 			(extra == 0 ? data.IsSnow.x : data.IsSnow.y) = landTexture->shaderTextureIndex != 0 ? 1.0f : 0.0f;
 			(extra == 0 ? data.SpecPower.x : data.SpecPower.y) = static_cast<float>(static_cast<uint8_t>(landTexture->specularExponent));
+			if (auto* heightSet = globals::features::terrainHelper.GetDisplacementSet(landTexture))
+				heightSet->SetTexture(HeightTexture, height);
 		}
+		if (height == defaults.defaultTextureBlack || height == defaults.defaultTextureNormalMap)
+			height = nullptr;
+		if (height != nullptr)
+			data.Flags |= FlagDisplacement << extra;
 
 		if (layer[0] == nullptr)
 			layer[0] = defaults.defaultTextureBlack;

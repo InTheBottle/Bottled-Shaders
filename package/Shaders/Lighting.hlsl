@@ -2445,18 +2445,41 @@ LandscapeBlend BlendLandscapeLayers(PS_INPUT input, float2 uv, bool landscapeSea
 #	endif      // LANDSCAPE
 
 #	if defined(LANDSCAPE) && defined(EMAT) && (defined(EM_VT_BAKE) || defined(EM_TERRAIN_VT_DIRECT))
-/// Height of borrowed layer `layer` from its colour map's alpha; 0 where the height is in a displacement map, which no draw binds.
-float BorrowedLayerHeight(uint layer, Texture2D<float4> colorTexture, float weight, float2 coords, float mipLevel, StochasticOffsets sharedOffset)
+/// The mip of a borrowed layer's texture, from the UV gradients: it is sampled inside a branch.
+float BorrowedLayerMip(Texture2D<float4> heightTexture, float4 uvGradients)
+{
+	float2 dims;
+	heightTexture.GetDimensions(dims.x, dims.y);
+#		if !defined(PARALLAX) && !defined(TRUE_PBR)
+	dims /= 2.0;  // as GetMipLevelFromDims
+#		endif
+	return ExtendedMaterials::GetMipLevelFromTexelGradients(uvGradients.xy * dims, uvGradients.zw * dims);
+}
+
+/// Height of borrowed layer `layer`: its height map's where it has one, else its colour map's alpha. TruePBR colour has no height.
+float BorrowedLayerHeight(uint layer, Texture2D<float4> colorTexture, float weight, float2 coords, float4 uvGradients, StochasticOffsets sharedOffset)
 {
 	float height = 0.0;
-#		if !defined(TRUE_PBR)
-	[branch] if (weight > 0.01 && !LandscapeSeams::HasFlag(LandscapeSeams::FlagDisplacement, layer))
+	[branch] if (weight > 0.01)
 	{
-		height = ExtendedMaterials::TerrainParallaxTexSample(colorTexture, coords, mipLevel, sharedOffset, layer).w - 0.5;
-	}
+		bool hasHeightMap = false;
+#		if defined(DCLF_BINDLESS_DRAW)
+		hasHeightMap = LandscapeSeams::HasFlag(LandscapeSeams::FlagDisplacement, layer);
+		[branch] if (hasHeightMap)
+		{
+			Texture2D<float4> heightTexture = LandscapeSeams::BorrowedHeight(layer);
+			height = (ExtendedMaterials::TerrainParallaxTexSample(heightTexture, coords, BorrowedLayerMip(heightTexture, uvGradients), sharedOffset, layer).x - 0.5) * LandscapeSeams::Data.PBRParams[layer].y;
+		}
 #		endif
-	return height;
+#		if !defined(TRUE_PBR)
+		[branch] if (!hasHeightMap)
+		{
+			height = ExtendedMaterials::TerrainParallaxTexSample(colorTexture, coords, BorrowedLayerMip(colorTexture, uvGradients), sharedOffset, layer).w - 0.5;
+		}
+#		endif
 	}
+	return height;
+}
 
 /// Blended landscape height at HeightScale 1; height blending also sharpens the weights (sum 1, the two borrowed layers last).
 float BlendLandscapeHeights(float2 world, uint4 layerIds, float2 coords, float mipLevels[6], StochasticOffsets sharedOffset, inout float4 w1, inout float4 w2)
@@ -2487,8 +2510,9 @@ float BlendLandscapeHeights(float2 world, uint4 layerIds, float2 coords, float m
 	float heights[EM_TERRAIN_LAYERS];
 	[unroll] for (uint j = 0; j < 6; j++)
 		heights[j] = engineHeights[j];
-	heights[6] = BorrowedLayerHeight(0, LANDSCAPE_SEAMS_COLOR(0), w2.z, coords, mipLevels[0], sharedOffset);
-	heights[7] = BorrowedLayerHeight(1, LANDSCAPE_SEAMS_COLOR(1), w2.w, coords, mipLevels[0], sharedOffset);
+	const float4 uvGradients = float4(ddx(coords), ddy(coords));
+	heights[6] = BorrowedLayerHeight(0, LANDSCAPE_SEAMS_COLOR(0), w2.z, coords, uvGradients, sharedOffset);
+	heights[7] = BorrowedLayerHeight(1, LANDSCAPE_SEAMS_COLOR(1), w2.w, coords, uvGradients, sharedOffset);
 
 	float height;
 	if (heightBlend)
