@@ -97,6 +97,7 @@ namespace
 	constexpr float kRainSoften = 0.5f;
 	constexpr float kSnowHeightHold = 0.5f;
 	constexpr float kLandMeshInterval = 0.25f;
+	constexpr std::size_t kDecalsPerUpdate = 4;
 	constexpr float kMinLandSpacing = 4.0f;
 	constexpr float kNearLand = 192.0f;
 	constexpr int32_t kLandReach = 32;
@@ -861,10 +862,7 @@ void SnowDeformation::GatherStamps()
 			UpdateSnowHeights({}, 1.0e6f);
 		landMesh.Clear();
 		landLevels = {};
-		{
-			std::scoped_lock lock(decalLock);
-			decalGeometries.clear();
-		}
+		UpdateDecals(true);
 		std::scoped_lock lock(stampLock);
 		pendingStamps.clear();
 		measuredSinks.clear();
@@ -924,10 +922,7 @@ void SnowDeformation::GatherStamps()
 
 	for (auto& stamp : gatherStamps)
 		stamp.coverage = gatherSnowCover ? SnowCoverUpperBound(static_cast<float>(stamp.x), static_cast<float>(stamp.y), stamp.landZ, stamp.normalZ, StampReach(stamp.radius, stamp.halfWidth, kCellSize * kCoarseScale)) : 0.0f;
-	{
-		std::scoped_lock lock(decalLock);
-		std::erase_if(decalGeometries, [](const auto& a_entry) { return a_entry.second->GetRefCount() <= 1; });
-	}
+	UpdateDecals(false);
 	if (player)
 		UpdateLandMesh();
 
@@ -1400,6 +1395,34 @@ void SnowDeformation::UpdateLandMesh()
 	landLevels = wanted;
 }
 
+void SnowDeformation::UpdateDecals(bool a_clear)
+{
+	std::vector<RE::NiPointer<RE::BSGeometry>> gone, refine;
+	{
+		const std::scoped_lock lock(decalLock);
+		for (auto it = decalGeometries.begin(); it != decalGeometries.end();) {
+			auto& decal = it->second;
+			if (a_clear || decal.geometry->GetRefCount() <= 1) {
+				if (decal.refined)
+					gone.push_back(decal.geometry);
+				it = decalGeometries.erase(it);
+				continue;
+			}
+			if (!decal.refined && refine.size() < kDecalsPerUpdate) {
+				decal.refined = true;
+				refine.push_back(decal.geometry);
+			}
+			++it;
+		}
+	}
+	for (const auto& geometry : gone)
+		DrawcallLimitFix::SetGeometryMesh(*geometry, nullptr);
+	for (const auto& geometry : refine)
+		if (const auto* shape = geometry->AsTriShape())
+			if (const auto mesh = SnowDeformationLand::RefineDecal(*shape))
+				DrawcallLimitFix::SetGeometryMesh(*geometry, &*mesh);
+}
+
 bool SnowDeformation::IsLandDecal(const void* a_geometry) const
 {
 	std::scoped_lock lock(decalLock);
@@ -1460,19 +1483,19 @@ void SnowDeformation::Hooks::Explosion_Initialize::thunk(RE::Explosion* a_explos
 	singleton.QueueImpact(event);
 }
 
-void SnowDeformation::Hooks::BSTempEffectGeometryDecal_Initialize::thunk(RE::BSTempEffectGeometryDecal* a_decal)
+void SnowDeformation::Hooks::BSTempEffectSimpleDecal_Initialize::thunk(RE::BSTempEffectSimpleDecal* a_decal)
 {
 	func(a_decal);
 	globals::features::snowDeformation.RegisterDecal(a_decal);
 }
 
-void SnowDeformation::RegisterDecal(RE::BSTempEffectGeometryDecal* a_decal)
+void SnowDeformation::RegisterDecal(RE::BSTempEffectSimpleDecal* a_decal)
 {
-	if (!a_decal || !a_decal->decal || !gatherEnabled.load(std::memory_order_relaxed) || !IsLandscapeGeometry(a_decal->attachedGeometry.get()))
+	if (!a_decal || !a_decal->effect3D || !gatherEnabled.load(std::memory_order_relaxed) || !IsLandscapeGeometry(a_decal->GetRuntimeData().avShape.get()))
 		return;
 	std::scoped_lock lock(decalLock);
 	if (decalGeometries.size() < 4096)
-		decalGeometries[a_decal->decal.get()] = a_decal->decal;
+		decalGeometries.try_emplace(a_decal->effect3D.get(), LandDecal{ a_decal->effect3D });
 }
 
 RE::BSEventNotifyControl SnowDeformation::SpellCastSink::ProcessEvent(const RE::TESSpellCastEvent* a_event, RE::BSTEventSource<RE::TESSpellCastEvent>*)
@@ -1506,7 +1529,7 @@ void SnowDeformation::Hooks::Install()
 	stl::write_vfunc<0xBD, Projectile_AddImpact<RE::ConeProjectile>>(RE::VTABLE_ConeProjectile[0]);
 	stl::write_vfunc<0xBD, Projectile_AddImpact<RE::GrenadeProjectile>>(RE::VTABLE_GrenadeProjectile[0]);
 	stl::write_vfunc<0xA2, Explosion_Initialize>(RE::VTABLE_Explosion[0]);
-	stl::write_vfunc<0x25, BSTempEffectGeometryDecal_Initialize>(RE::VTABLE_BSTempEffectGeometryDecal[0]);
+	stl::write_vfunc<0x25, BSTempEffectSimpleDecal_Initialize>(RE::VTABLE_BSTempEffectSimpleDecal[0]);
 	logger::info("[SnowDeformation] Installed hooks");
 }
 
@@ -1530,8 +1553,7 @@ void SnowDeformation::PostPostLoad()
 		self.actorShapes.clear();
 		self.landMesh.Clear();
 		self.landLevels = {};
-		const std::scoped_lock lock(self.decalLock);
-		self.decalGeometries.clear();
+		self.UpdateDecals(true);
 	};
 	Register({ .name = "SnowDeformation.ActorShapes", .bound = Bound::World, .side = Side::Game,
 		.count = [] { return Count{ .items = globals::features::snowDeformation.actorShapes.size() }; },

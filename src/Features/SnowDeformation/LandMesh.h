@@ -34,6 +34,9 @@ namespace SnowDeformationLand
 		std::uint8_t At(std::int32_t a_x, std::int32_t a_y) const { return levels[IndexOf(a_x, a_y)]; }
 	};
 
+	/** @brief A decal's mesh with every triangle split evenly, so it bends with the land under it. Nothing for a mesh that is fine already or has another layout. */
+	std::optional<DrawcallLimitFix::GeometryMesh> RefineDecal(const RE::BSTriShape& a_decal);
+
 	/** @brief Main thread. */
 	class LandMesh
 	{

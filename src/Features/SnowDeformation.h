@@ -124,7 +124,7 @@ struct SnowDeformation : Feature
 	void QueueImpact(ImpactEvent a_event);
 
 	/** @brief Remembers a geometry decal attached to landscape so its draws follow the displaced surface. */
-	void RegisterDecal(RE::BSTempEffectGeometryDecal* a_decal);
+	void RegisterDecal(RE::BSTempEffectSimpleDecal* a_decal);
 	/** @brief Any thread. Whether a geometry is a decal on the land. */
 	bool IsLandDecal(const void* a_geometry) const;
 
@@ -197,9 +197,9 @@ struct SnowDeformation : Feature
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
-		struct BSTempEffectGeometryDecal_Initialize
+		struct BSTempEffectSimpleDecal_Initialize
 		{
-			static void thunk(RE::BSTempEffectGeometryDecal* a_decal);
+			static void thunk(RE::BSTempEffectSimpleDecal* a_decal);
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
@@ -352,6 +352,8 @@ private:
 	void CommitField();
 	void PublishLandActivity();
 	void UpdateLandMesh();
+	/** @brief Main thread. Gives new land decals finer meshes and lets go of the ones the engine did, or of all. */
+	void UpdateDecals(bool a_clear);
 	void GatherStamps();
 	void MeasureBlanket();
 	void AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& a_anchor, std::vector<Stamp>& a_stamps);
@@ -463,7 +465,12 @@ private:
 	std::mutex impactLock;
 	std::unordered_set<RE::FormID> dirtyActors;
 	std::mutex dirtyLock;
-	std::unordered_map<const RE::BSGeometry*, RE::NiPointer<RE::BSGeometry>> decalGeometries;  // holder: SnowDeformation.Decals
+	struct LandDecal
+	{
+		RE::NiPointer<RE::BSGeometry> geometry;  // holder: SnowDeformation.Decals
+		bool refined = false;
+	};
+	std::unordered_map<const RE::BSGeometry*, LandDecal> decalGeometries;  // holder: SnowDeformation.Decals
 	mutable std::mutex decalLock;
 	SpellCastSink spellCastSink;
 	EquipSink equipSink;

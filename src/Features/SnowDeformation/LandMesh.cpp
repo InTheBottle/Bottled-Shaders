@@ -23,6 +23,9 @@ namespace SnowDeformationLand
 		constexpr std::size_t kUv = 0x10;
 		constexpr std::size_t kBytes = 0x14;
 		constexpr std::uint32_t kMaxVertices = std::numeric_limits<std::uint16_t>::max();
+		constexpr float kDecalSpacing = 8.0f;
+		constexpr std::uint32_t kMaxDecalSplit = 16;
+		constexpr std::uint32_t kMaxDecalVertices = 8192;
 
 		struct Vertex
 		{
@@ -31,7 +34,7 @@ namespace SnowDeformationLand
 			std::array<float, kStride - kBytes> bytes{};
 		};
 
-		Vertex Decode(const std::byte* a_vertex)
+		Vertex Decode(const std::byte* a_vertex, std::size_t a_stride = kStride)
 		{
 			Vertex vertex;
 			std::memcpy(vertex.position.data(), a_vertex, sizeof(vertex.position));
@@ -39,17 +42,17 @@ namespace SnowDeformationLand
 			std::memcpy(uv.data(), a_vertex + kUv, sizeof(uv));
 			for (std::size_t i = 0; i < uv.size(); ++i)
 				vertex.uv[i] = DirectX::PackedVector::XMConvertHalfToFloat(uv[i]);
-			for (std::size_t i = 0; i < vertex.bytes.size(); ++i)
+			for (std::size_t i = 0; i < a_stride - kBytes; ++i)
 				vertex.bytes[i] = static_cast<float>(std::to_integer<std::uint8_t>(a_vertex[kBytes + i]));
 			return vertex;
 		}
 
-		void Encode(const Vertex& a_vertex, std::byte* a_out)
+		void Encode(const Vertex& a_vertex, std::byte* a_out, std::size_t a_stride = kStride)
 		{
 			std::memcpy(a_out, a_vertex.position.data(), sizeof(a_vertex.position));
 			const std::array uv{ DirectX::PackedVector::XMConvertFloatToHalf(a_vertex.uv[0]), DirectX::PackedVector::XMConvertFloatToHalf(a_vertex.uv[1]) };
 			std::memcpy(a_out + kUv, uv.data(), sizeof(uv));
-			for (std::size_t i = 0; i < a_vertex.bytes.size(); ++i)
+			for (std::size_t i = 0; i < a_stride - kBytes; ++i)
 				a_out[kBytes + i] = static_cast<std::byte>(std::clamp(std::lround(a_vertex.bytes[i]), 0l, 255l));
 		}
 
@@ -96,6 +99,78 @@ namespace SnowDeformationLand
 			Util::SetResourceName(buffer.get(), a_name);
 			return buffer;
 		}
+	}
+
+	std::optional<DrawcallLimitFix::GeometryMesh> RefineDecal(const RE::BSTriShape& a_decal)
+	{
+		using Attribute = RE::BSGraphics::Vertex::Attribute;
+		const auto* mesh = a_decal.GetGeometryRuntimeData().rendererData;
+		const auto& counts = a_decal.GetTrishapeRuntimeData();
+		if (!mesh || !mesh->rawVertexData || !mesh->rawIndexData || !counts.vertexCount || !counts.triangleCount)
+			return std::nullopt;
+		auto desc = mesh->vertexDesc;
+		const std::size_t stride = desc.GetSize();
+		if (stride <= kBytes || stride > kStride || desc.GetAttributeOffset(Attribute::VA_TEXCOORD0) != kUv || desc.GetAttributeOffset(Attribute::VA_NORMAL) != kBytes ||
+			desc.HasFlag(RE::BSGraphics::Vertex::VF_UV_2) || desc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED))
+			return std::nullopt;
+		const auto* raw = reinterpret_cast<const std::byte*>(mesh->rawVertexData);
+		const std::span<const std::uint16_t> from(reinterpret_cast<const std::uint16_t*>(mesh->rawIndexData), counts.triangleCount * 3u);
+
+		std::vector<Vertex> corners(counts.vertexCount);
+		for (std::size_t i = 0; i < corners.size(); ++i)
+			corners[i] = Decode(raw + i * stride, stride);
+		float longest = 0.0f;
+		for (std::size_t t = 0; t < from.size(); t += 3) {
+			for (std::size_t i = 0; i < 3; ++i) {
+				if (from[t + i] >= corners.size())
+					return std::nullopt;
+				const auto& a = corners[from[t + i]].position;
+				const auto& b = corners[from[t + (i + 1) % 3] < corners.size() ? from[t + (i + 1) % 3] : 0].position;
+				longest = (std::max)(longest, std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+			}
+		}
+		// One split for the whole decal, so its triangles share the points of the edges between them.
+		auto split = static_cast<std::uint32_t>(std::clamp(std::ceil(longest * a_decal.world.scale / kDecalSpacing), 1.0f, static_cast<float>(kMaxDecalSplit)));
+		const auto verticesOf = [&](std::uint32_t a_split) { return counts.triangleCount * (a_split + 1) * (a_split + 2) / 2; };
+		while (split > 1 && verticesOf(split) > kMaxDecalVertices)
+			--split;
+		if (split == 1)
+			return std::nullopt;
+
+		const std::uint32_t vertexCount = verticesOf(split);
+		std::vector<std::byte> vertices(static_cast<std::size_t>(vertexCount) * stride);
+		std::vector<std::uint16_t> indices;
+		indices.reserve(static_cast<std::size_t>(from.size()) * split * split);
+		std::uint32_t next = 0;
+		for (std::size_t t = 0; t < from.size(); t += 3) {
+			const Vertex &a = corners[from[t]], &b = corners[from[t + 1]], &c = corners[from[t + 2]];
+			const std::uint32_t first = next;
+			for (std::uint32_t row = 0; row <= split; ++row) {
+				const float down = static_cast<float>(row) / static_cast<float>(split);
+				const Vertex left = Along(a, b, down), right = Along(a, c, down);
+				for (std::uint32_t i = 0; i <= row; ++i, ++next)
+					Encode(row ? Along(left, right, static_cast<float>(i) / static_cast<float>(row)) : a, vertices.data() + next * stride, stride);
+			}
+			const auto point = [&](std::uint32_t a_row, std::uint32_t a_i) { return static_cast<std::uint16_t>(first + a_row * (a_row + 1) / 2 + a_i); };
+			for (std::uint32_t row = 0; row < split; ++row) {
+				for (std::uint32_t i = 0; i <= row; ++i) {
+					indices.insert(indices.end(), { point(row, i), point(row + 1, i), point(row + 1, i + 1) });
+					if (i < row)
+						indices.insert(indices.end(), { point(row, i), point(row + 1, i + 1), point(row, i + 1) });
+				}
+			}
+		}
+
+		DrawcallLimitFix::GeometryMesh made{
+			.vertices = MakeBuffer(vertices, D3D11_BIND_VERTEX_BUFFER, "SnowDeformation::DecalVertices"),
+			.indices = MakeBuffer(std::as_bytes(std::span(indices)), D3D11_BIND_INDEX_BUFFER, "SnowDeformation::DecalIndices"),
+			.vertexDesc = std::bit_cast<std::uint64_t>(mesh->vertexDesc),
+			.vertexCount = vertexCount,
+			.triangleCount = static_cast<std::uint32_t>(indices.size() / 3)
+		};
+		if (!made.vertices || !made.indices)
+			return std::nullopt;
+		return made;
 	}
 
 	LandMesh::~LandMesh()
