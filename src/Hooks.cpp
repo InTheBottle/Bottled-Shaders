@@ -1503,16 +1503,16 @@ namespace Hooks
 						if (computeShader)
 							shader = computeShader;
 						if (isVLGenerate)
-							vl.OnGenerateDispatch(computeShader != nullptr, threadGroupCountZ);
+							vl.OnGenerateDispatch(computeShader ? isShader : nullptr, threadGroupCountZ);
 					}
 				}
-				// The game's own shaders for these two can't read reversed depth; ours accumulates the volume along depth in one pass
-				const bool reversed = globals::features::reverseZ.IsActive();
-				if (isVLGenerate && !vl.IsVolumeAccumulated() && reversed) {
+				// The game's own generate shader can't read reversed depth, so there is no volume until ours has compiled
+				const bool noVolume = !vl.IsVolumeReplaced() && globals::features::reverseZ.IsActive();
+				if (isVLGenerate && noVolume) {
 					vl.SetGenerateResources(false);
 					return;
 				}
-				if (isVLRaymarch && (vl.IsVolumeAccumulated() || reversed))
+				if (isVLRaymarch && (vl.IsVolumeAccumulated() || noVolume))
 					return;
 				func(renderer, shader, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
 				if (isVLGenerate)
