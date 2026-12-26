@@ -619,37 +619,6 @@
                 ]
             }
         ],
-        "Menu/BackgroundBlurHorizontal.hlsl": [
-            {
-                "profile": "vs_5_0",
-                "entry": "VS_Main",
-                "defines": []
-            },
-            {
-                "profile": "ps_5_0",
-                "entry": "PS_Main",
-                "defines": []
-            }
-        ],
-        "Menu/BackgroundBlurVertical.hlsl": [
-            {
-                "profile": "ps_5_0",
-                "entry": "PS_Main",
-                "defines": []
-            }
-        ],
-        "Menu/BackgroundBlurComposite.hlsl": [
-            {
-                "profile": "ps_5_0",
-                "entry": "PS_Main",
-                "defines": []
-            },
-            {
-                "profile": "ps_5_0",
-                "entry": "PS_Clear",
-                "defines": []
-            }
-        ],
         "PhysicalSky/CloudBoundary.hlsl": [
             {
                 "profile": "vs_5_0",
