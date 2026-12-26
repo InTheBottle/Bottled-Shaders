@@ -27,8 +27,8 @@ namespace DCLF::TextureFeedback
 	// A grass bucket's word is at kSlots plus the bucket's slot (RunGrass.hlsl).
 	inline constexpr std::uint32_t kGrassSlots = 1024, kWords = kSlots + kGrassSlots;
 
-	/** @brief The textures of each live grass bucket, by slot: identities, never dereferenced. Null for an empty place. */
-	using GrassViews = std::vector<std::array<const ID3D11ShaderResourceView*, 6>>;
+	/** @brief The textures of each live grass bucket, by slot, six for each of its three tiers: identities, never dereferenced. Null for an empty place. */
+	using GrassViews = std::vector<std::array<const ID3D11ShaderResourceView*, 18>>;
 	/** @brief Any thread. What the streaming worker asks resolution for, until the next call. */
 	void PublishGrassViews(std::shared_ptr<const GrassViews> a_views);
 	/** @brief Any thread. Null before the first grass. */

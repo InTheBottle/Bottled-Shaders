@@ -39,6 +39,7 @@ public:
 	struct LODMesh
 	{
 		RE::NiPointer<RE::NiAVObject> modelRoot;
+		const RE::BSLightingShaderMaterialBase* material = nullptr;  // Null without a diffuse texture. modelRoot keeps it.
 		ID3D11Buffer* vertexBuffer = nullptr;
 		ID3D11Buffer* indexBuffer = nullptr;
 		uint32_t indexCount = 0;
@@ -75,6 +76,8 @@ public:
 private:
 	static bool FindLODShape(RE::NiAVObject* object, RE::BSTriShape*& shape);
 	static std::string StemOf(const char* path);
+	/** @brief Returns an LOD shape's material, or nullptr when it has no diffuse texture. */
+	static const RE::BSLightingShaderMaterialBase* FindLODMaterial(RE::BSTriShape* shape);
 
 	/** @brief Loads one tier's .nif into an entry. Runs on the loader lane. */
 	static void LoadLODMesh(LODMesh& entry, const std::string& stem, LODTier tier);

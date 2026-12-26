@@ -1,6 +1,7 @@
 #include "GrassMeshLibrary.h"
 #include "Features/GrassLighting.h"
 #include "RenderGraph/Async/Lanes.h"
+#include "Snapshot/EngineReads.h"
 
 GrassMeshLibrary::~GrassMeshLibrary() = default;
 
@@ -164,6 +165,18 @@ bool GrassMeshLibrary::FindLODShape(RE::NiAVObject* object, RE::BSTriShape*& sha
 	return true;
 }
 
+const RE::BSLightingShaderMaterialBase* GrassMeshLibrary::FindLODMaterial(RE::BSTriShape* shape)
+{
+	const auto* property = shape->GetGeometryRuntimeData().shaderProperty.get();
+	if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get() || !property->material)
+		return nullptr;
+
+	// The engine loads a model's textures while linking it.
+	const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+	const auto& diffuse = material->diffuseTexture;
+	return diffuse && diffuse != CS_ENGINE_READ(GraphicsState, Other, globals::game::graphicsState)->GetRuntimeData().defaultTextureNormalMap ? material : nullptr;
+}
+
 void GrassMeshLibrary::LoadLODMesh(LODMesh& entry, const std::string& stem, LODTier tier)
 {
 	entry.state = LoadState::kUnavailable;
@@ -197,6 +210,7 @@ void GrassMeshLibrary::LoadLODMesh(LODMesh& entry, const std::string& stem, LODT
 				entry.canopyHeight = GrassLighting::GetCanopyHeight(bound.center.z, bound.radius);
 				entry.occlusionRadius = bound.radius + std::hypot(bound.center.x, bound.center.y, bound.center.z - 0.5f * std::abs(entry.canopyHeight));
 				entry.pinBase = NeedsBasePin(ts);
+				entry.material = FindLODMaterial(ts);
 
 				if (vertexStride != 0 && entry.indexCount != 0)
 					entry.state = LoadState::kReady;

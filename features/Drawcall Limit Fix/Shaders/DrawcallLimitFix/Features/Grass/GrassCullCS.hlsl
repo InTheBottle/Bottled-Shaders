@@ -40,7 +40,7 @@ cbuffer GrassCullConstants : register(b0)
 // GrassLayout.h.
 static const uint kInstanceBytes = 32;
 static const uint kShapeRowBytes = 32;
-static const uint kBucketRowBytes = 224;
+static const uint kBucketRowBytes = 288;
 static const uint kFrameBytes = 12;  // GrassInstances::InstanceFrame, the wind halfs, then fade unorm16 and flags in the high 16, then the light number
 static const uint kLitInstances = 65536;
 static const uint kTiers = 3;

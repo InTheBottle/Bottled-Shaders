@@ -57,10 +57,22 @@ namespace DCLF::Features::Grass
 		std::uint64_t operator()(const BucketKey& a_key) const noexcept;
 	};
 
-	/** @brief A bucket's material. The textures stay referenced while the bucket lives. */
-	struct BucketSource
+	/** @brief The textures a mesh is drawn with. They stay referenced while the bucket lives. */
+	struct GrassMaps
 	{
 		RE::NiPointer<RE::NiSourceTexture> diffuse, normal, rmaos, features0, features1, emissive;
+	};
+
+	/** @brief A LOD mesh's own textures. */
+	struct LodMaps : GrassMaps
+	{
+		bool own = false;     // false: the tier draws with the bucket's
+		bool simple = false;  // no PBR maps match its diffuse (kBucketSimpleTier)
+	};
+
+	/** @brief A bucket's material. */
+	struct BucketSource : GrassMaps
+	{
 		float boundCenter[3]{};
 		float modelRadius = 0.0f;
 		float wavePeriod = 1.0f;
@@ -155,6 +167,7 @@ namespace DCLF::Features::Grass
 		std::uint32_t shapes = 0;  // shape groups drawn in it
 		std::uint32_t total = 0;
 		std::array<const void*, GrassInstances::kTiers> meshes{};
+		std::array<LodMaps, GrassInstances::kTiers - 1> lodMaps;  // tiers 1 and 2
 		// Shared with Grass Optimizations. The bucket holds the record's activeBuckets while it lives.
 		void* lodMesh = nullptr;
 		bool lodPending = false;

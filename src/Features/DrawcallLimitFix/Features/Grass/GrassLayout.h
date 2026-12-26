@@ -81,6 +81,9 @@ namespace DCLF::GrassInstances
 	// Shifted by the tier: its mesh's sway is capped by height, so its base stays planted (GrassMeshLibrary::NeedsBasePin).
 	inline constexpr std::uint32_t kBucketPinBase = 1u << 6;
 	inline constexpr std::uint32_t kBucketPinBaseMask = ((1u << kTiers) - 1) * kBucketPinBase;
+	// Shifted by the tier: its LOD mesh has a diffuse of its own without the PBR maps to match, so it always shades simply.
+	inline constexpr std::uint32_t kBucketSimpleTier = kBucketPinBase << kTiers;
+	inline constexpr std::uint32_t kBucketSimpleTierMask = ((1u << kTiers) - 1) * kBucketSimpleTier;
 
 	struct BucketRow
 	{
@@ -110,8 +113,18 @@ namespace DCLF::GrassInstances
 		float fuzzRoughness = -1.0f;                      // TruePBR's PBRParams5.x: negative uses the base roughness
 		float occlusionRadius = 0.0f;                    // the canopy sphere's radius, the largest of the drawn tiers'
 		std::uint32_t pad2 = 0;
+		// Tiers 1 and 2's textures: their LOD mesh's own, or the full mesh's. 32 bytes a tier.
+		DescriptorIndex middleDiffuse;
+		std::uint32_t middleLayoutTexel = 0;
+		DescriptorIndex middleNormal, middleRmaos, middleFeatures, middleFuzz, middleEmissive;
+		std::uint32_t middlePad = 0;
+		DescriptorIndex farDiffuse;
+		std::uint32_t farLayoutTexel = 0;
+		DescriptorIndex farNormal, farRmaos, farFeatures, farFuzz, farEmissive;
+		std::uint32_t farPad = 0;
 	};
-	static_assert(sizeof(BucketRow) == 224);
+	static_assert(sizeof(BucketRow) == 288 && offsetof(BucketRow, middleDiffuse) == 224 && offsetof(BucketRow, middleEmissive) == 248 &&
+				  offsetof(BucketRow, farDiffuse) == 256 && offsetof(BucketRow, farEmissive) == 280);
 	static_assert(offsetof(BucketRow, flags) == 12 && offsetof(BucketRow, visibleBase) == 16 && offsetof(BucketRow, instanceCount) == 28 &&
 				  offsetof(BucketRow, diffuseIndex) == 32 && offsetof(BucketRow, alphaRef) == 44 && offsetof(BucketRow, boundCenter) == 48 &&
 				  offsetof(BucketRow, modelRadius) == 60 && offsetof(BucketRow, wavePeriod) == 64 && offsetof(BucketRow, distScale) == 68 &&

@@ -63,7 +63,7 @@ ORG_RESOURCE(UNREAD_LATCH, DirectionalShadowLightData, DirectionalShadowLight, 9
 // GrassLayout.h.
 static const uint kInstanceBytes = 32;
 static const uint kShapeRowBytes = 32;
-static const uint kBucketRowBytes = 224;
+static const uint kBucketRowBytes = 288;
 static const uint kFrameBytes = 12;
 static const uint kFrameTierMask = 3;
 static const uint kFrameSimpleShading = 8;

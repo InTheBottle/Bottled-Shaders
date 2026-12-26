@@ -6,6 +6,9 @@
 #include "SceneRenderer/Gpu/GpuResources.h"
 #include "SceneRenderer/Render/Dropped.h"
 #include "Features/GrassLighting.h"
+#include "Snapshot/EngineReads.h"
+#include "TruePBR.h"
+#include "TruePBR/BSLightingShaderMaterialPBR.h"
 
 #include "GrassShared/GrassFrame.h"
 #include "GrassShared/GrassMeshLibrary.h"
@@ -60,6 +63,30 @@ namespace DCLF::Features::Grass
 			a_row.fuzzRoughness = a_source.fuzzRoughness;
 			const float canopy = GrassLighting::GetCanopyHeight(a_source.boundCenter[2], a_source.modelRadius);
 			std::fill_n(a_row.canopyHeight, kTiers, canopy);
+		}
+
+		// A LOD mesh with a diffuse of its own draws with its own maps, whose UVs match it.
+		LodMaps LodMapsOf(const ::GrassMeshLibrary::LODMesh& a_lod, const Bucket& a_bucket)
+		{
+			LodMaps maps;
+			auto* diffuse = a_lod.material ? a_lod.material->diffuseTexture.get() : nullptr;
+			if (!diffuse || diffuse == a_bucket.source.diffuse.get() || !diffuse->rendererTexture || !diffuse->rendererTexture->resourceView)
+				return maps;
+			maps.own = true;
+			maps.diffuse.reset(diffuse);
+			if (!a_bucket.key.pbr)
+				return maps;
+			if (const auto* pbr = TruePBR::GetGrassLODMaterial(a_lod.material, a_bucket.source.pbrFlags)) {
+				maps.normal = pbr->normalTexture;
+				maps.rmaos = pbr->rmaosTexture;
+				maps.features0 = pbr->featuresTexture0;
+				maps.features1 = pbr->featuresTexture1;
+				maps.emissive = pbr->emissiveTexture;
+				return maps;
+			}
+			maps.simple = true;
+			maps.emissive = CS_ENGINE_READ(GraphicsState, RecordTime, globals::game::graphicsState)->GetRuntimeData().defaultTextureBlack;
+			return maps;
 		}
 	}
 
@@ -338,7 +365,9 @@ namespace DCLF::Features::Grass
 				source.vertexBuffer.copy_from(lod->vertexBuffer);
 				source.indexBuffer.copy_from(lod->indexBuffer);
 				bucket.meshes[tier] = AddMeshUser(std::move(source));
+				bucket.lodMaps[tier - 1] = LodMapsOf(*lod, bucket);
 			}
+			bucket.bound = false;
 			bucket.lodPending = false;
 			--lodPending;
 			MarkBucket(bucket.slot);
