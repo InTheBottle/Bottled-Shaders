@@ -1161,6 +1161,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 
 	const float baseY = yFor(altitudeKm.x);
 	const float topY = yFor(altitudeKm.y);
+	cloudCrossSectionDrawFrame = globals::state->frameCount;
 	const auto* slab = settings.enableVolumetricClouds && texCloudCrossSection && cloudCrossSectionReady ?
 	                       texCloudCrossSection->srv.get() :
 	                       nullptr;
@@ -2455,7 +2456,7 @@ void PhysicalSky::Prepass()
 				cloudAmbientValid = false;
 				volCloudHistoryKey = historyKey;
 			}
-			if (cloudCrossSectionDirty)
+			if (cloudCrossSectionDirty && globals::state->frameCount - cloudCrossSectionDrawFrame <= 1u)
 				RenderCloudCrossSection();
 			RenderVolumetricClouds(VolumetricCloudPass::kShadowVolume);
 		}

@@ -156,7 +156,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::CursorImageSettings,
 	File,
 	HotspotX,
-	HotspotY)
+	HotspotY,
+	SourceTheme)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::CursorSettings,
@@ -281,7 +282,7 @@ void Menu::CursorToJson(json& cursorJson, const ThemeSettings::CursorSettings& c
 	json types = json::object();
 	for (const auto& [key, type] : kCursorTypeKeys) {
 		const auto& settings = cursor.Types[static_cast<size_t>(type)];
-		if (!settings.File.empty() || settings.HotspotX != 0.0f || settings.HotspotY != 0.0f) {
+		if (!settings.File.empty() || settings.HotspotX != 0.0f || settings.HotspotY != 0.0f || !settings.SourceTheme.empty()) {
 			types[key] = settings;
 		}
 	}
@@ -738,7 +739,7 @@ void Menu::Init()
 	imgui_io.ConfigDockingWithShift = settings.RequireShiftToDock;
 	imgui_io.BackendFlags = ImGuiBackendFlags_HasMouseCursors | ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_HasGamepad;
 
-	cachedIniPath = Util::PathHelpers::GetImGuiIniPath().string();
+	cachedIniPath = Util::PathHelpers::ToUtf8(Util::PathHelpers::GetImGuiIniPath());
 	imgui_io.IniFilename = cachedIniPath.c_str();
 
 	// Register settings handler to persist display size for cross-session resolution change detection

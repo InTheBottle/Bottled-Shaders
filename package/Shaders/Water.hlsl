@@ -1685,10 +1685,19 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 #						if defined(ICE_SURFACE)
+	float3 iceSunlight = dirShadow;
+#							if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled)
+		iceSunlight *= PhysSky::SampleDirLightTr(DepthSampler) * PhysSky::GetDirlightTransmittance(input.WPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, DepthSampler, true);
+#							endif
+#							if defined(EXP_HEIGHT_FOG)
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		iceSunlight *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+#							endif
 #							if defined(SKYLIGHTING)
-	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, skylightingDiffuse, Normals01Sampler, finalColorPreFog, waterOpacity);
+	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, iceSunlight, skylightingDiffuse, Normals01Sampler, finalColorPreFog, waterOpacity);
 #							else
-	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, 1.0, Normals01Sampler, finalColorPreFog, waterOpacity);
+	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, iceSunlight, 1.0, Normals01Sampler, finalColorPreFog, waterOpacity);
 #							endif
 #						endif
 

@@ -40,7 +40,13 @@ PS_OUTPUT main(PS_INPUT input)
 	float2 screenPosition = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(input.TexCoord);
 	float depth = FrameBuffer::ToStandardDepth(DepthTex.Sample(DepthSampler, screenPosition).x);
 
-	float repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, depth, 0).x, 0, 0.9999);
+#	if defined(REVERSE_Z)
+	// The game's depth tables are built for a near plane of 15, whatever the camera uses
+	float tableDepth = saturate(1 - (1 - depth) * max(15.0 / SharedData::CameraData.y, 1));
+#	else
+	float tableDepth = depth;
+#	endif
+	float repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, tableDepth, 0).x, 0, 0.9999);
 	float vl = g_IntensityX_TemporalY.x * VLTex.SampleLevel(VLSampler, float3(input.TexCoord, repartition), 0).x;
 
 	const bool dither = !SharedData::enbSettings.Enable || !SharedData::enbSettings.GameVolumetricRaysDisableDithering;

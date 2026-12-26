@@ -1563,11 +1563,8 @@ void NeuralRendering::BeginFrame()
 		}
 		activePlacement = settings.placement;
 	}
-	if (!settings.enabled && resourcesActive) {
-		DestroyModelResources();
-		resourcesActive = false;
-		activePlacement = UINT_MAX;
-	}
+	if (!settings.enabled && (resourcesActive || materialCategoriesSnapshot))
+		DestroyFrameResources();
 
 	// A held frame only means something while the placement that captured it is still running.
 	const bool frameHoldPlacement = IsPlacement(Placement::kFinishedImage) || IsPlacement(Placement::kAfterUpscaling);
@@ -2132,9 +2129,10 @@ NeuralRendering::DisplayTransform NeuralRendering::MakeDisplayTransform() const
 		if (autoExposure && autoExposure->enabled && autoExposure->GetAdaptationSRV()) {
 			display.postProcessExposure = true;
 			display.postProcessAdaptationSRV = autoExposure->GetAdaptationSRV();
-			display.postProcessExposureScale = 0.18f * std::exp2(autoExposure->settings.ExposureCompensation) / std::max(globals::state->preExposure, 1e-6f);
-			display.postProcessAdaptationRange[0] = std::exp2(autoExposure->settings.AdaptationRange.x - 3.0f);
-			display.postProcessAdaptationRange[1] = std::exp2(autoExposure->settings.AdaptationRange.y - 3.0f);
+			const auto parameters = autoExposure->GetExposureParameters();
+			display.postProcessExposureScale = parameters.ExposureTarget * std::exp2(parameters.CompensationEV) / std::max(globals::state->preExposure, 1e-6f);
+			display.postProcessAdaptationRange[0] = parameters.LuminanceRange.x;
+			display.postProcessAdaptationRange[1] = parameters.LuminanceRange.y;
 		}
 	}
 	return display;

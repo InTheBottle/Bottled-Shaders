@@ -116,6 +116,7 @@ namespace
 	constexpr uint32_t kMaxLeavesPerEvent = 24;
 	constexpr float kLeavesPerStep = 9.0f;
 	constexpr float kLeafFlightTime = 6.0f;
+	constexpr float kBirdFlightTime = 48.0f;  // longest bird Lifetime in SpawnCS
 	constexpr float kMoverMinSpeed = 25.0f;
 	constexpr float kNoWater = -1.0e9f;
 	constexpr uint32_t kDyeSize = 512;
@@ -1209,19 +1210,17 @@ void ParticleSim::SetupResources()
 
 void ParticleSim::ClearShaderCache()
 {
+	shaders.Cancel();
+	shadersQueued = false;
 	spawnCS = nullptr;
 	simulateCS = nullptr;
 	particleVS = nullptr;
 	particlePS = nullptr;
-	shaderCompileFailed = false;
 	dyeCS = nullptr;
-	dyeCompileFailed = false;
 	cloudVS = nullptr;
 	cloudPS = nullptr;
-	cloudCompileFailed = false;
 	compositeVS = nullptr;
 	compositePS = nullptr;
-	compositeCompileFailed = false;
 	wboitCreateFailed = false;
 }
 
@@ -1237,36 +1236,32 @@ std::vector<std::pair<const char*, const char*>> ParticleSim::GetFeatureDefines(
 	return defines;
 }
 
-ID3D11ComputeShader* ParticleSim::GetSpawnCS()
+void ParticleSim::UpdateShaders()
 {
-	if (!spawnCS && !shaderCompileFailed) {
-		spawnCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\SpawnCS.hlsl", GetFeatureDefines(), "cs_5_0")));
-		shaderCompileFailed = !spawnCS;
+	if (!shadersQueued) {
+		shadersQueued = true;
+		const auto computeDefines = GetFeatureDefines();
+		const auto pixelDefines = GetPixelDefines();
+		shaders.Add(spawnCS, L"Data\\Shaders\\ParticleSim\\SpawnCS.hlsl", computeDefines);
+		shaders.Add(simulateCS, L"Data\\Shaders\\ParticleSim\\SimulateCS.hlsl", computeDefines);
+		shaders.Add(particleVS, L"Data\\Shaders\\ParticleSim\\ParticleVS.hlsl");
+		shaders.Add(particlePS, L"Data\\Shaders\\ParticleSim\\ParticlePS.hlsl", pixelDefines);
+		shaders.Add(dyeCS, L"Data\\Shaders\\ParticleSim\\DyeCS.hlsl");
+		shaders.Add(compositeVS, L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "VSMain");
+		shaders.Add(compositePS, L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "PSMain");
+		if (cloudSheet) {
+			auto cloudDefines = pixelDefines;
+			cloudDefines.push_back({ "MOUNTAIN_CLOUD", nullptr });
+			shaders.Add(cloudVS, L"Data\\Shaders\\ParticleSim\\ParticleVS.hlsl", { { "MOUNTAIN_CLOUD", nullptr } });
+			shaders.Add(cloudPS, L"Data\\Shaders\\ParticleSim\\ParticlePS.hlsl", std::move(cloudDefines));
+		}
 	}
-	return spawnCS.get();
-}
-
-ID3D11ComputeShader* ParticleSim::GetSimulateCS()
-{
-	if (!simulateCS && !shaderCompileFailed) {
-		simulateCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\SimulateCS.hlsl", GetFeatureDefines(), "cs_5_0")));
-		shaderCompileFailed = !simulateCS;
-	}
-	return simulateCS.get();
-}
-
-ID3D11ComputeShader* ParticleSim::GetDyeCS()
-{
-	if (!dyeCS && !dyeCompileFailed) {
-		dyeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\DyeCS.hlsl", {}, "cs_5_0")));
-		dyeCompileFailed = !dyeCS;
-	}
-	return dyeCS.get();
+	shaders.Publish();
 }
 
 bool ParticleSim::PrepareWaterDye()
 {
-	const bool wanted = settings.BloodInWater && simulationTime < dyeEndTime && dyeTextures[0] && dyeTextures[1] && GetDyeCS();
+	const bool wanted = settings.BloodInWater && simulationTime < dyeEndTime && dyeTextures[0] && dyeTextures[1] && dyeCS;
 	if (wanted && !dyeActive) {
 		auto context = globals::d3d::context;
 		const float clearDye[4]{};
@@ -1356,15 +1351,6 @@ void ParticleSim::BindWaterDye()
 	}
 }
 
-ID3D11VertexShader* ParticleSim::GetParticleVS()
-{
-	if (!particleVS && !shaderCompileFailed) {
-		particleVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticleVS.hlsl", {}, "vs_5_0")));
-		shaderCompileFailed = !particleVS;
-	}
-	return particleVS.get();
-}
-
 std::vector<std::pair<const char*, const char*>> ParticleSim::GetPixelDefines() const
 {
 	auto defines = GetFeatureDefines();
@@ -1383,27 +1369,6 @@ std::vector<std::pair<const char*, const char*>> ParticleSim::GetPixelDefines() 
 	if (globals::features::volumetricShadows.loaded)
 		defines.push_back({ "VOLUMETRIC_SHADOWS", nullptr });
 	return defines;
-}
-
-ID3D11PixelShader* ParticleSim::GetParticlePS()
-{
-	if (!particlePS && !shaderCompileFailed) {
-		particlePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticlePS.hlsl", GetPixelDefines(), "ps_5_0")));
-		shaderCompileFailed = !particlePS;
-	}
-	return particlePS.get();
-}
-
-bool ParticleSim::PrepareCloudShaders()
-{
-	if ((!cloudVS || !cloudPS) && !cloudCompileFailed) {
-		cloudVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticleVS.hlsl", { { "MOUNTAIN_CLOUD", nullptr } }, "vs_5_0")));
-		auto defines = GetPixelDefines();
-		defines.push_back({ "MOUNTAIN_CLOUD", nullptr });
-		cloudPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticlePS.hlsl", defines, "ps_5_0")));
-		cloudCompileFailed = !cloudVS || !cloudPS;
-	}
-	return cloudVS && cloudPS;
 }
 
 bool ParticleSim::LoadCloudSheet()
@@ -1488,6 +1453,8 @@ void ParticleSim::DataLoaded()
 {
 	LoadCloudSheet();
 	BuildFireBases();
+	if (settings.Enabled)
+		UpdateShaders();
 
 	if (const auto module = REX::W32::GetModuleHandleW(L"Precision.dll")) {
 		const auto request = reinterpret_cast<PrecisionInterop::RequestPluginAPI>(REX::W32::GetProcAddress(module, "RequestPluginAPI"));
@@ -4029,6 +3996,7 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	if (!particleBuffer || !eventBuffer || !frameConstants)
 		return;
 
+	UpdateShaders();
 	wboitFrame = PrepareWBOIT();
 	wboitDrawn = false;
 	if (wboitFrame) {
@@ -4084,7 +4052,7 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	hasLastCamera = true;
 
 	debug.cloudSprites = 0;
-	const bool cloudShaders = cloudSheet && (settings.MountainClouds || settings.RiverMist > 0.0f || settings.FireSmoke > 0.0f) && PrepareCloudShaders();
+	const bool cloudShaders = cloudSheet && (settings.MountainClouds || settings.RiverMist > 0.0f || settings.FireSmoke > 0.0f) && cloudVS && cloudPS;
 	const bool cloudsWanted = cloudShaders && settings.MountainClouds;
 	smokeActive = cloudShaders && settings.FireSmoke > 0.0f && !Util::IsInterior();
 	if (clear || !cloudShaders || Util::IsInterior())
@@ -4138,7 +4106,7 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	if (!frameEvents.empty())
 		lastSpawnTime = simulationTime;
 
-	const bool leavesAlive = (simulationTime - lastLeafTime) < (kLeafFlightTime + settings.LeafGroundTime) * 2.5f + 0.5f;
+	const bool leavesAlive = (simulationTime - lastLeafTime) < std::max((kLeafFlightTime + settings.LeafGroundTime) * 2.5f, kBirdFlightTime) + 0.5f;
 	if (leavesAlive)
 		BuildMovers(cameraPosition);
 	else
@@ -4162,12 +4130,7 @@ bool ParticleSim::PrepareWBOIT()
 	}
 	if (wboitCreateFailed || !wboitBlendState || !compositeBlendState || !frontBlendState)
 		return false;
-	if ((!compositeVS || !compositePS) && !compositeCompileFailed) {
-		compositeVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "vs_5_0", "VSMain")));
-		compositePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "ps_5_0", "PSMain")));
-		compositeCompileFailed = !compositeVS || !compositePS;
-	}
-	if (compositeCompileFailed)
+	if (!compositeVS || !compositePS)
 		return false;
 
 	auto renderer = globals::game::renderer;
@@ -4295,11 +4258,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	if (!context || !renderer)
 		return;
 
-	auto spawn = GetSpawnCS();
-	auto simulate = GetSimulateCS();
-	auto vertexShader = GetParticleVS();
-	auto pixelShader = GetParticlePS();
-	if (!spawn || !simulate || !vertexShader || !pixelShader)
+	if (!spawnCS || !simulateCS || !particleVS || !particlePS)
 		return;
 
 	auto& runtimeData = renderer->GetRuntimeData();
@@ -4391,7 +4350,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 			surface.field
 		};
 		context->CSSetShaderResources(0, kCSResourceSlots, resources);
-		context->CSSetShader(spawn, nullptr, 0);
+		context->CSSetShader(spawnCS.get(), nullptr, 0);
 		context->Dispatch(eventCount, 1, 1);
 
 		ID3D11ShaderResourceView* nullResources[kCSResourceSlots] = {};
@@ -4400,7 +4359,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 
 	ID3D11ShaderResourceView* zenithOcclusion = skylighting.loaded && skylighting.texZenithOcclusion ? skylighting.texZenithOcclusion->srv.get() : nullptr;
 	context->CSSetShaderResources(1, 1, &zenithOcclusion);
-	context->CSSetShader(simulate, nullptr, 0);
+	context->CSSetShader(simulateCS.get(), nullptr, 0);
 	context->Dispatch(kMaxBuffered / 64, 1, 1);
 	ID3D11ShaderResourceView* nullSimulateResource = nullptr;
 	context->CSSetShaderResources(1, 1, &nullSimulateResource);
@@ -4423,7 +4382,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	context->VSSetConstantBuffers(0, 1, &frameBuffer);
 	context->VSSetConstantBuffers(12, 1, &perFrame);
 	context->VSSetShaderResources(0, kVSResourceSlots, vertexResources);
-	context->VSSetShader(vertexShader, nullptr, 0);
+	context->VSSetShader(particleVS.get(), nullptr, 0);
 
 	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV), nullptr, nullptr, wboitFrame ? wboitFront->srv.get() : nullptr };
 	ID3D11SamplerState* pixelSamplers[kPSSamplerSlots] = { sampler };
@@ -4432,7 +4391,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	context->PSSetConstantBuffers(12, 1, &perFrame);
 	context->PSSetShaderResources(0, kPSResourceSlots, pixelResources);
 	context->PSSetSamplers(0, kPSSamplerSlots, pixelSamplers);
-	context->PSSetShader(pixelShader, nullptr, 0);
+	context->PSSetShader(particlePS.get(), nullptr, 0);
 
 	context->DrawInstanced(4, kMaxBuffered, 0, 0);
 
