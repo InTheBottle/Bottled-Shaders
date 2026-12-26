@@ -1,13 +1,16 @@
 #pragma once
 
-#include "Buffer.h"
+#include "RenderGraph/Frame/Declare.h"
+#include "RenderGraph/RasterProgram.h"
+#include "Snapshot/FrameSnapshot.h"
+
+#include <mutex>
 
 struct HeatHaze : Feature
 {
 	virtual inline std::string GetName() override { return "Heat Haze"; }
 	virtual std::string GetDisplayName() override { return T("feature.heat_haze.name", "Heat Haze"); }
 	virtual inline std::string GetShortName() override { return "HeatHaze"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSkyAndWeather; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
@@ -31,24 +34,37 @@ struct HeatHaze : Feature
 	{
 		float4 Plumes[kMaxPlumes];
 		float4 PlumeParams[kMaxPlumes];
-		float2 UVMax;
 		float Time;
 		float Strength;
+		float pad[2];
+
+		bool operator==(const FrameData&) const = default;
 	};
 	static_assert(sizeof(FrameData) % 16 == 0);
+
+	/** @brief The plumes in view this update, and how far the nearest fire is. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::HeatHaze;
+
+		FrameData frame{};
+		uint32_t plumeCount = 0;
+		float nearestFire = std::numeric_limits<float>::max();
+
+		bool operator==(const Block&) const = default;
+	};
 
 	Settings settings;
 
 	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
 	virtual void PostPostLoad() override;
-	virtual void Prepass() override;
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
-	void Render(RE::BSShaderAccumulator* a_accumulator);
+	static void Capture(Snapshot::Builder& a_builder);
+	/** @brief Render owner. The distance to the nearest fire's edge, or the largest float without one. */
 	float GetNearestFireDistance() const;
 
 private:
@@ -60,34 +76,20 @@ private:
 	};
 
 	void ScanFires();
-	void SelectPlumes();
-	void Draw();
-	bool EnsureSceneCopy(const D3D11_TEXTURE2D_DESC& a_desc);
-	bool BuildCopyBoxes(const float2& a_resolution, const float2& a_size);
+	void SelectPlumes(const RE::NiPoint3& eye);
+	void Update(const RE::NiPoint3& a_eye, const Snapshot::MenuStates& a_menus);
 
-	ID3D11VertexShader* GetVS();
-	ID3D11PixelShader* GetPS();
-
+	std::mutex settingsLock;
 	std::vector<Fire> fires;
 	std::vector<RE::NiBound> fireSamples;
 	std::vector<std::pair<float, uint32_t>> fireOrder;
 	std::unordered_map<RE::FormID, bool> fireBaseCache;
-	std::vector<D3D11_BOX> copyBoxes;
 
-	FrameData frameData{};
-	uint32_t plumeCount = 0;
+	Block block;
 	float time = 0.0f;
 	float scanTimer = 0.0f;
-	uint32_t lastRenderedFrame = UINT32_MAX;
 
-	eastl::unique_ptr<Texture2D> sceneCopy;
-	eastl::unique_ptr<ConstantBuffer> frameConstants;
-
-	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	winrt::com_ptr<ID3D11BlendState> blendState;
-	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
-	winrt::com_ptr<ID3D11DepthStencilState> depthStencilState;
-	winrt::com_ptr<ID3D11VertexShader> vertexShader;
-	winrt::com_ptr<ID3D11PixelShader> pixelShader;
-	bool shaderCompileFailed = false;
+	RenderGraph::Frame::DeclaredTexture2D sceneCopy;
+	RenderGraph::Frame::DeclaredProgram<RasterProgram> program;
+	RenderGraph::Frame::DeclaredClient client;
 };

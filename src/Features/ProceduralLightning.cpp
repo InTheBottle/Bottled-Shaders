@@ -1,15 +1,23 @@
+// volk must precede every Vulkan header in this translation unit.
+#include <rhi_interop_vulkan.h>
+
 #include "ProceduralLightning.h"
 
 #include "Deferred.h"
 #include "Features/Skylighting.h"
-#include "Features/TerrainBlending.h"
+#include "Features/Skylighting/ORGSkylighting.h"
+#include "Features/WorldOverlays.h"
 #include "Globals.h"
-#include "ShaderCache.h"
-#include "State.h"
-#include "Utils/D3D.h"
+#include "RenderGraph/Fatal.h"
+#include "RenderGraph/RunGate.h"
+#include "RenderGraph/ShaderBindings.h"
+#include "RenderGraph/SharedConstants.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
 #include "Utils/DebugSection.h"
-#include "Utils/Game.h"
 #include "Utils/UI.h"
+
+#include <Render/LatchBlock.h>
 
 #define I18N_KEY_PREFIX "feature.procedural_lightning."
 
@@ -97,143 +105,127 @@ namespace
 		return t * t * (3.0f - 2.0f * t);
 	}
 
-	struct BSShaderAccumulator_RenderEffects
+	constexpr const char* kClientId = "cs.lightning";
+
+	// The latch: the bolts' constants, the flash's, then the segments
+	constexpr std::uint32_t kFlashOffset = 256;
+	constexpr std::uint32_t kSegmentsOffset = 512;
+
+	// LIGHTNING_BOLT_RESOURCES order. A latch takes an index and an offset.
+	struct BoltBlock
 	{
-		static void thunk(RE::BSShaderAccumulator* a_accumulator, uint32_t a_renderFlags)
-		{
-			globals::features::proceduralLightning.Render(a_accumulator);
-			func(a_accumulator, a_renderFlags);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
+		SharedConstants::Handles shared;
+		ShaderBindings::Handle sceneDepth, frame;
+		std::array<std::uint32_t, 2> segments;
 	};
-}
 
-void ProceduralLightning::SetupResources()
-{
-	auto device = globals::d3d::device;
-
-	segmentBuffer = eastl::make_unique<Buffer>(StructuredBufferDesc<Segment>(kMaxSegments, false, true), nullptr, "ProceduralLightning::Segments");
+	// LIGHTNING_FLASH_RESOURCES order
+	struct FlashBlock
 	{
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.FirstElement = 0;
-		srvDesc.Buffer.NumElements = static_cast<UINT>(kMaxSegments);
-		segmentBuffer->CreateSRV(srvDesc);
-	}
+		SharedConstants::Handles shared;
+		ShaderBindings::Handle sceneDepth, albedo, normalRoughness, probes, coverage, zenith, linearSampler, frame;
+	};
 
-	frameConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FrameData>(), "ProceduralLightning::FrameData");
-	flashConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FlashData>(), "ProceduralLightning::FlashData");
-
+	enum GateEntry : std::uint32_t
 	{
-		D3D11_BLEND_DESC blendDesc{};
-		blendDesc.IndependentBlendEnable = TRUE;
+		kFlashEntry,
+		kBoltEntry,
+		kGateEntries
+	};
 
-		auto& color = blendDesc.RenderTarget[0];
-		color.BlendEnable = TRUE;
-		color.SrcBlend = D3D11_BLEND_ONE;
-		color.DestBlend = D3D11_BLEND_ONE;
-		color.BlendOp = D3D11_BLEND_OP_ADD;
-		color.SrcBlendAlpha = D3D11_BLEND_ZERO;
-		color.DestBlendAlpha = D3D11_BLEND_ONE;
-		color.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-		color.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-
-		auto& mask = blendDesc.RenderTarget[1];
-		mask.BlendEnable = TRUE;
-		mask.SrcBlend = D3D11_BLEND_ONE;
-		mask.DestBlend = D3D11_BLEND_ONE;
-		mask.BlendOp = D3D11_BLEND_OP_MAX;
-		mask.SrcBlendAlpha = D3D11_BLEND_ONE;
-		mask.DestBlendAlpha = D3D11_BLEND_ONE;
-		mask.BlendOpAlpha = D3D11_BLEND_OP_MAX;
-		mask.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_GREEN;
-
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, blendState.put()));
-		Util::SetResourceName(blendState.get(), "ProceduralLightning::BlendState");
-	}
-
+	struct ClientKey
 	{
-		D3D11_RASTERIZER_DESC rasterizerDesc{};
-		rasterizerDesc.FillMode = D3D11_FILL_SOLID;
-		rasterizerDesc.CullMode = D3D11_CULL_NONE;
-		rasterizerDesc.DepthClipEnable = TRUE;
-		DX::ThrowIfFailed(device->CreateRasterizerState(&rasterizerDesc, rasterizerState.put()));
-		Util::SetResourceName(rasterizerState.get(), "ProceduralLightning::RasterizerState");
-	}
+		std::shared_ptr<const RasterProgram> bolt, flash;
 
-	{
-		D3D11_DEPTH_STENCIL_DESC depthDesc{};
-		depthDesc.DepthEnable = FALSE;
-		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-		depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
-		DX::ThrowIfFailed(device->CreateDepthStencilState(&depthDesc, depthStencilState.put()));
-		Util::SetResourceName(depthStencilState.get(), "ProceduralLightning::DepthStencilState");
-	}
-
-	GetBoltVS();
-	GetBoltPS();
-}
-
-void ProceduralLightning::ClearShaderCache()
-{
-	boltVS = nullptr;
-	boltPS = nullptr;
-	flashVS = nullptr;
-	flashPS = nullptr;
-	shaderCompileFailed = false;
-	flashCompileFailed = false;
-
-	GetBoltVS();
-	GetBoltPS();
-}
-
-ID3D11VertexShader* ProceduralLightning::GetBoltVS()
-{
-	if (!boltVS && !shaderCompileFailed) {
-		boltVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralLightning\\BoltVS.hlsl", {}, "vs_5_0")));
-		shaderCompileFailed = !boltVS;
-	}
-	return boltVS.get();
-}
-
-ID3D11PixelShader* ProceduralLightning::GetBoltPS()
-{
-	if (!boltPS && !shaderCompileFailed) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::terrainBlending.loaded)
-			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-		boltPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralLightning\\BoltPS.hlsl", defines, "ps_5_0")));
-		shaderCompileFailed = !boltPS;
-	}
-	return boltPS.get();
-}
-
-ID3D11VertexShader* ProceduralLightning::GetFlashVS()
-{
-	if (!flashVS && !flashCompileFailed) {
-		flashVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralLightning\\FlashVS.hlsl", {}, "vs_5_0")));
-		flashCompileFailed = !flashVS;
-	}
-	return flashVS.get();
-}
-
-ID3D11PixelShader* ProceduralLightning::GetFlashPS()
-{
-	if (!flashPS && !flashCompileFailed) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::terrainBlending.loaded)
-			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-		flashPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralLightning\\FlashPS.hlsl", defines, "ps_5_0")));
-		flashCompileFailed = !flashPS;
-	}
-	return flashPS.get();
+		bool operator==(const ClientKey&) const = default;
+	};
 }
 
 void ProceduralLightning::PostPostLoad()
 {
-	stl::detour_thunk<BSShaderAccumulator_RenderEffects>(REL::RelocationID(99940, 106585));
-	logger::info("[ProceduralLightning] Installed hooks");
+	Snapshot::RegisterCapture(&ProceduralLightning::Capture);
+}
+
+void ProceduralLightning::SetupResources()
+{
+	using namespace RenderGraph::Frame;
+	boltProgram = WorldOverlays::DeclareRaster("ProceduralLightning::Bolt", [] {
+		const rhi::BlendAttachment mask{ .enable = true,
+			.srcColor = rhi::BlendFactor::One,
+			.dstColor = rhi::BlendFactor::One,
+			.colorOp = rhi::BlendOp::Max,
+			.srcAlpha = rhi::BlendFactor::One,
+			.dstAlpha = rhi::BlendFactor::One,
+			.alphaOp = rhi::BlendOp::Max,
+			.writeMask = rhi::ColorWriteEnable::G };
+		return RasterProgram::Desc{ .pixelSource = "ProceduralLightning/BoltPS.hlsl",
+			.vertexSource = "ProceduralLightning/BoltVS.hlsl",
+			.languageVersion = L"2018",
+			.constantWords = ShaderBindings::Words<BoltBlock>(),
+			.targets = { { .format = WorldOverlays::MainFormat(), .blend = WorldOverlays::AdditiveBlend() },
+				{ .format = WorldOverlays::TemporalMaskFormat(), .blend = mask } } };
+	});
+	if (globals::features::skylighting.loaded) {
+		flashProgram = WorldOverlays::DeclareRaster("ProceduralLightning::Flash", [] {
+			return RasterProgram::Desc{ .pixelSource = "ProceduralLightning/FlashPS.hlsl",
+				.languageVersion = L"2018",
+				.constantWords = ShaderBindings::Words<FlashBlock>(),
+				.targets = { { .format = WorldOverlays::MainFormat(), .blend = WorldOverlays::AdditiveBlend() } } };
+		});
+	}
+
+	const auto sampler = std::make_shared<org::OwnedDescriptorBinding>(ShaderBindings::Sampler(ShaderBindings::SamplerPreset::LinearClamp));
+	const auto latch = RenderGraph::MakeLatch("cs.lightning.latch", static_cast<std::uint32_t>(kSegmentsOffset + kMaxSegments * sizeof(Segment)));
+	const auto gate = RenderGraph::RunGate::Create("cs.lightning.gate", kGateEntries);
+	client = DeclareClient<ClientKey>(
+		kClientId, DependsOn(Vars::RenderSize()),
+		[this](const Inputs& a_in) -> std::optional<ClientKey> { return ClientKey{ boltProgram.For(a_in), flashProgram ? flashProgram.For(a_in) : nullptr }; },
+		[sampler, latch, gate](const ClientKey& a_key, FrameAnchors::ClientDesc& a_client) {
+			using namespace RenderGraph::AnchorPasses;
+			const auto main = WorldOverlays::MainColour();
+			Builder builder(FrameAnchors::Anchor::EngineDraws, kClientId, WorldOverlays::kLightning, latch, gate);
+			if (a_key.flash) {
+				builder.Add(Draw{ .name = "flash",
+					.program = a_key.flash,
+					.bindings = { Bind::Shared(), Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Depth(RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY))),
+						Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Colour(ALBEDO))), Bind::Srv(FrameAnchors::EngineTexture(FrameAnchors::Colour(NORMALROUGHNESS))),
+						Bind::Published(ORGSkylighting::kProbeArrayId), Bind::Published(ORGSkylighting::kCoverageId), Bind::Published(ORGSkylighting::kZenithId),
+						Bind::Handle(sampler->Index()), Bind::Constants(kFlashOffset) },
+					.target = main,
+					.gate = kFlashEntry });
+			}
+			builder.Add(Draw{ .name = "bolts",
+				.program = a_key.bolt,
+				.bindings = { Bind::Shared(), Bind::Srv(WorldOverlays::MainDepth()), Bind::Constants(0), Bind::Latch(kSegmentsOffset) },
+				.target = main,
+				.extraTargets = { WorldOverlays::TemporalMask() },
+				.gate = kBoltEntry });
+			a_client.id = kClientId;
+			a_client.sharedConstants = true;
+			a_client.passes = builder.TakeOrFatal("Procedural Lightning");
+			a_client.gates = { gate };
+			a_client.active = [] { return WorldOverlays::Running() && Snapshot::CurrentBlock<Block>(); };
+			a_client.commit = [latch, gate, flash = a_key.flash != nullptr](const FrameAnchors::Point&) {
+				const auto* block = Snapshot::CurrentBlock<Block>();
+				if (!block || !block->segments)
+					return;
+				const auto run = RenderGraph::RunGate::Current();
+				const auto size = Revision::Adopted().Get(Vars::RenderSize());
+				auto frame = block->frame;
+				frame.RenderSize = float2{ static_cast<float>(size.width), static_cast<float>(size.height) };
+				frame.MaxSigma = std::max(kMaxSigmaAt1080p * frame.RenderSize.y / kReferenceHeight, kMinSigma);
+				latch->WriteValue(run, 0, frame);
+				if (!block->segments->empty())
+					latch->Write(run, kSegmentsOffset, std::as_bytes(std::span(*block->segments)));
+				gate->OpenDraw(kBoltEntry, 6, frame.SegmentCount + kMaxStrikes);
+				if (flash && block->flash.Count > 0) {
+					latch->WriteValue(run, kFlashOffset, block->flash);
+					gate->OpenDraw(kFlashEntry);
+				}
+				globals::features::proceduralLightning.renderedFrames.fetch_add(1, std::memory_order_relaxed);
+			};
+			return true;
+		});
 }
 
 float ProceduralLightning::Uniform(float a_min, float a_max)
@@ -243,7 +235,7 @@ float ProceduralLightning::Uniform(float a_min, float a_max)
 
 float ProceduralLightning::GetViewYaw()
 {
-	if (auto camera = RE::Main::WorldRootCamera()) {
+	if (auto camera = CS_ENGINE_READ(Camera, CapturePoint, RE::Main::WorldRootCamera())) {
 		const auto& worldToCam = camera->GetRuntimeData().worldToCam;
 		return std::atan2(worldToCam[3][1], worldToCam[3][0]);
 	}
@@ -255,7 +247,7 @@ float ProceduralLightning::GetStrikeFloor(float a_cameraZ) const
 	constexpr float kFallbackDrop = 40000.0f;
 	constexpr float kMaxDrop = 200000.0f;
 
-	auto player = globals::game::player;
+	auto player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player);
 	auto world = player ? player->GetWorldspace() : nullptr;
 	if (world) {
 		const float waterHeight = world->GetDefaultWaterHeight();
@@ -284,7 +276,7 @@ bool ProceduralLightning::SpawnStrike(const RE::Sky* a_sky, bool a_preview)
 	if (slot == strikes.end() || segments.size() + kMinSegmentBudget > kMaxSegments)
 		return false;
 
-	const RE::NiPoint3 camera = Util::GetEyePosition();
+	const RE::NiPoint3& camera = eye;
 	const float yaw = Uniform(0.0f, 1.0f) < settings.ViewBias ? GetViewYaw() + Uniform(-kViewSpread, kViewSpread) : Uniform(0.0f, Lightning::kTau);
 	const float distance = Uniform(settings.MinDistance, settings.MaxDistance);
 	const float floorZ = GetStrikeFloor(camera.z);
@@ -415,217 +407,60 @@ void ProceduralLightning::ClearStrikes()
 	segmentsDirty = false;
 }
 
-void ProceduralLightning::ClearTemporalMask()
+void ProceduralLightning::Capture(Snapshot::Builder& a_builder)
 {
-	temporalMaskDirty = false;
-	auto renderer = globals::game::renderer;
-	if (!renderer)
+	auto& self = globals::features::proceduralLightning;
+	if (!self.loaded)
 		return;
-	auto& mask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kTEMPORAL_AA_MASK];
-	if (mask.RTV) {
-		const FLOAT clearColor[4] = {};
-		globals::d3d::context->ClearRenderTargetView(REX::W32::AsReal(mask.RTV), clearColor);
-	}
-}
+	const std::scoped_lock lock(self.settingsLock);
+	self.eye = a_builder.GameCamera().position;
 
-void ProceduralLightning::Render(RE::BSShaderAccumulator* a_accumulator)
-{
-	if (!loaded || !a_accumulator)
-		return;
-
-	auto state = globals::state;
-	if (!state || !state->inWorld)
-		return;
-	if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
-		return;
-
-	auto smState = globals::game::smState;
-	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || a_accumulator->GetRuntimeData().activeShadowSceneNode != smState->shadowSceneNode[0])
-		return;
-
-	if (lastRenderedFrame == state->frameCount)
-		return;
-	lastRenderedFrame = state->frameCount;
-
-	auto sky = globals::game::sky;
+	auto sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
 	const bool exterior = sky && sky->mode.get() == RE::Sky::Mode::kFull;
-	if (!settings.Enabled || !exterior)
-		ClearStrikes();
-
-	if (settings.Enabled && exterior) {
-		PollEngineFlash(sky);
-		if (testStrikeQueued)
-			SpawnBolts(sky, true);
+	const bool enabled = self.settings.Enabled && exterior && !a_builder.Built().menus.loading;
+	if (enabled) {
+		self.PollEngineFlash(sky);
+		if (self.testStrikeQueued)
+			self.SpawnBolts(sky, true);
+	} else {
+		self.ClearStrikes();
 	}
-	testStrikeQueued = false;
+	self.testStrikeQueued = false;
 
-	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
-	const bool previewing = std::any_of(strikes.begin(), strikes.end(), [](const Strike& a_strike) { return a_strike.Active && a_strike.Preview; });
-	UpdateStrikes(paused ? (previewing ? kPausedPreviewStep : 0.0f) : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime));
-
-	const bool active = std::any_of(strikes.begin(), strikes.end(), [](const Strike& a_strike) { return a_strike.Active; });
-	if (active)
-		Draw();
-	else if (temporalMaskDirty)
-		ClearTemporalMask();
+	const bool previewing = std::ranges::any_of(self.strikes, [](const Strike& a_strike) { return a_strike.Active && a_strike.Preview; });
+	const float seconds = std::clamp(CS_ENGINE_READ(Timer, CapturePoint, RE::GetSecondsSinceLastFrame()), 0.0f, kMaxDeltaTime);
+	self.UpdateStrikes(a_builder.Built().menus.paused ? (previewing ? kPausedPreviewStep : 0.0f) : seconds);
+	if (std::ranges::any_of(self.strikes, &Strike::Active))
+		a_builder.Set(self.BuildBlock());
 }
 
-void ProceduralLightning::Draw()
+ProceduralLightning::Block ProceduralLightning::BuildBlock()
 {
-	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	if (!context || !renderer || !segmentBuffer || !frameConstants)
-		return;
+	if (std::exchange(segmentsDirty, false) || !publishedSegments)
+		publishedSegments = std::make_shared<const std::vector<Segment>>(segments);
 
-	auto vertexShader = GetBoltVS();
-	auto pixelShader = GetBoltPS();
-	if (!vertexShader || !pixelShader)
-		return;
+	Block block{ .segments = publishedSegments };
+	std::ranges::copy(frameStrikes, block.frame.Strikes.begin());
+	block.frame.FogParams = WorldOverlays::CaptureFog();
+	block.frame.Intensity = settings.Intensity;
+	block.frame.FogAbsorption = settings.FogAbsorption;
+	block.frame.MinSigma = kMinSigma;
+	block.frame.SegmentCount = static_cast<uint32_t>(segments.size());
+	block.frame.WidthToGlow = kWidthToGlow;
 
-	auto& runtimeData = renderer->GetRuntimeData();
-	auto mainTarget = runtimeData.renderTargets[globals::deferred->forwardRenderTargets[0]];
-	auto temporalMask = runtimeData.renderTargets[RE::RENDER_TARGETS::kTEMPORAL_AA_MASK];
-	auto sceneDepth = Util::GetCurrentSceneDepthSRV(false);
-	if (!mainTarget.RTV || !mainTarget.texture || !sceneDepth)
-		return;
-
-	D3D11_TEXTURE2D_DESC textureDesc{};
-	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
-
-	bool useTemporalMask = temporalMask.RTV && temporalMask.texture;
-	if (useTemporalMask) {
-		D3D11_TEXTURE2D_DESC maskDesc{};
-		REX::W32::AsReal(temporalMask.texture)->GetDesc(&maskDesc);
-		useTemporalMask = maskDesc.Width == textureDesc.Width && maskDesc.Height == textureDesc.Height;
-	}
-
-	auto profiler = globals::profiler;
-	profiler->BeginPass("ProceduralLightning");
-
-	if (temporalMaskDirty) {
-		const FLOAT clearColor[4] = {};
-		context->ClearRenderTargetView(REX::W32::AsReal(temporalMask.RTV), clearColor);
-	}
-
-	if (segmentsDirty) {
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		DX::ThrowIfFailed(context->Map(segmentBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-		if (!segments.empty())
-			memcpy_s(mapped.pData, sizeof(Segment) * kMaxSegments, segments.data(), sizeof(Segment) * segments.size());
-		context->Unmap(segmentBuffer->resource.get(), 0);
-		segmentsDirty = false;
-	}
-
-	const float2 resolution = Util::RenderSize();
-
-	FrameData frameData{};
-	std::copy(frameStrikes.begin(), frameStrikes.end(), frameData.Strikes);
-	if (auto smState = globals::game::smState) {
-		if (auto sceneNode = smState->shadowSceneNode[0]) {
-			if (auto& fog = sceneNode->GetRuntimeData().fogProperty) {
-				const float range = fog->farDistance - fog->nearDistance;
-				if (range > 1.0f && std::isfinite(range))
-					frameData.FogParams = float4{ fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
-			}
-		}
-	}
-	frameData.RenderSize = resolution;
-	frameData.Intensity = settings.Intensity;
-	frameData.FogAbsorption = settings.FogAbsorption;
-	frameData.MinSigma = kMinSigma;
-	frameData.MaxSigma = std::max(kMaxSigmaAt1080p * resolution.y / kReferenceHeight, kMinSigma);
-	frameData.SegmentCount = static_cast<uint32_t>(segments.size());
-	frameData.WidthToGlow = kWidthToGlow;
-	frameConstants->Update(frameData);
-
-	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
-	context->RSSetViewports(1, &viewport);
-
-	DrawFlash(context, sceneDepth, resolution);
-
-	ID3D11RenderTargetView* renderTargets[2] = { REX::W32::AsReal(mainTarget.RTV), useTemporalMask ? REX::W32::AsReal(temporalMask.RTV) : nullptr };
-	context->OMSetRenderTargets(useTemporalMask ? 2 : 1, renderTargets, nullptr);
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
-	context->OMSetDepthStencilState(depthStencilState.get(), 0);
-	context->RSSetState(rasterizerState.get());
-	context->IASetInputLayout(nullptr);
-	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-
-	ID3D11Buffer* frameBuffer = frameConstants->CB();
-	ID3D11Buffer* perFrame = *globals::game::perFrame.get();
-	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-
-	ID3D11ShaderResourceView* segmentSRV = segmentBuffer->srv.get();
-	context->VSSetConstantBuffers(0, 1, &frameBuffer);
-	context->VSSetConstantBuffers(12, 1, &perFrame);
-	context->VSSetShaderResources(0, 1, &segmentSRV);
-	context->VSSetShader(vertexShader, nullptr, 0);
-
-	context->PSSetConstantBuffers(0, 1, &frameBuffer);
-	context->PSSetConstantBuffers(5, 2, sharedBuffers);
-	context->PSSetConstantBuffers(12, 1, &perFrame);
-	context->PSSetShaderResources(0, 1, &sceneDepth);
-	context->PSSetShader(pixelShader, nullptr, 0);
-
-	context->DrawInstanced(4, static_cast<UINT>(segments.size()) + kMaxStrikes, 0, 0);
-
-	profiler->EndPass();
-
-	temporalMaskDirty = temporalMaskDirty || useTemporalMask;
-	debug.renderedFrames++;
-}
-
-void ProceduralLightning::DrawFlash(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, const float2& a_resolution)
-{
-	auto& skylighting = globals::features::skylighting;
-	if (settings.GroundLight <= 0.0f || !flashConstants || !skylighting.loaded)
-		return;
-
-	FlashData flashData{};
+	if (settings.GroundLight <= 0.0f)
+		return block;
 	for (uint32_t i = 0; i < kMaxStrikes; ++i) {
 		if (!strikes[i].Active || flashAmount[i] <= 0.0f)
 			continue;
 		const float scale = flashAmount[i] * settings.GroundLight * kGroundFlashScale;
 		const auto& color = strikes[i].Color;
-		flashData.Source[flashData.Count] = strikes[i].Glow;
-		flashData.Color[flashData.Count] = float4{ std::pow(color.x, 2.2f) * scale, std::pow(color.y, 2.2f) * scale, std::pow(color.z, 2.2f) * scale, 0.0f };
-		flashData.Count++;
+		auto& flash = block.flash;
+		flash.Source[flash.Count] = strikes[i].Glow;
+		flash.Color[flash.Count] = float4{ std::pow(color.x, 2.2f) * scale, std::pow(color.y, 2.2f) * scale, std::pow(color.z, 2.2f) * scale, 0.0f };
+		flash.Count++;
 	}
-	if (flashData.Count == 0)
-		return;
-
-	auto renderer = globals::game::renderer;
-	auto& targets = renderer->GetRuntimeData().renderTargets;
-	ID3D11ShaderResourceView* albedo = REX::W32::AsReal(targets[ALBEDO].SRV);
-	ID3D11ShaderResourceView* normals = REX::W32::AsReal(targets[NORMALROUGHNESS].SRV);
-	auto vertexShader = GetFlashVS();
-	auto pixelShader = GetFlashPS();
-	if (!albedo || !normals || !vertexShader || !pixelShader)
-		return;
-
-	flashData.RenderSize = a_resolution;
-	flashConstants->Update(flashData);
-
-	ID3D11RenderTargetView* mainTarget = REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]].RTV);
-	a_context->OMSetRenderTargets(1, &mainTarget, nullptr);
-	a_context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
-	a_context->OMSetDepthStencilState(depthStencilState.get(), 0);
-	a_context->RSSetState(rasterizerState.get());
-	a_context->IASetInputLayout(nullptr);
-	a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-	ID3D11Buffer* flashBuffer = flashConstants->CB();
-	ID3D11Buffer* perFrame = *globals::game::perFrame.get();
-	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	ID3D11ShaderResourceView* resources[4] = { a_depth, albedo, normals, nullptr };
-
-	a_context->VSSetShader(vertexShader, nullptr, 0);
-	a_context->PSSetConstantBuffers(0, 1, &flashBuffer);
-	a_context->PSSetConstantBuffers(5, 2, sharedBuffers);
-	a_context->PSSetConstantBuffers(12, 1, &perFrame);
-	a_context->PSSetShaderResources(0, 4, resources);
-	a_context->PSSetShader(pixelShader, nullptr, 0);
-	a_context->Draw(3, 0);
+	return block;
 }
 
 int ProceduralLightning::GetActiveShapePreset() const
@@ -650,6 +485,7 @@ void ProceduralLightning::ApplyShapePreset(int a_preset)
 
 void ProceduralLightning::DrawSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("enabled_tooltip"), "Bolts appear with the game's lightning flashes, so only in thunderstorm weathers and outdoors."));
@@ -729,6 +565,7 @@ void ProceduralLightning::DrawDebugSection()
 	Util::DebugSection section;
 	if (!section)
 		return;
+	const std::scoped_lock lock(settingsLock);
 
 	if (Util::Button(T(TKEY("test_strike"), "Trigger Test Strike")))
 		testStrikeQueued = true;
@@ -737,11 +574,12 @@ void ProceduralLightning::DrawDebugSection()
 
 	ImGui::Text("%s: %llu", T(TKEY("total_strikes"), "Bolts drawn"), debug.strikes);
 	ImGui::Text("%s: %u", T(TKEY("last_segments"), "Last bolt segments"), debug.lastSegments);
-	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
+	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), renderedFrames.load(std::memory_order_relaxed));
 }
 
 void ProceduralLightning::LoadSettings(json& o_json)
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = o_json;
 	const Settings defaults{};
 	auto sanitize = [](float& a_value, float a_default, float a_min, float a_max) {
@@ -776,6 +614,7 @@ void ProceduralLightning::SaveSettings(json& o_json)
 
 void ProceduralLightning::RestoreDefaultSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = {};
 }
 

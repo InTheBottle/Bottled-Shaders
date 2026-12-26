@@ -1205,12 +1205,6 @@
             {
                 "profile": "ps_5_0",
                 "defines": []
-            },
-            {
-                "profile": "ps_5_0",
-                "defines": [
-                    "TERRAIN_BLENDING"
-                ]
             }
         ],
         "Rainbows/RainbowsPS.hlsl": [
@@ -1221,7 +1215,6 @@
             {
                 "profile": "ps_5_0",
                 "defines": [
-                    "TERRAIN_BLENDING",
                     "PHYSICAL_SKY",
                     "EXP_HEIGHT_FOG"
                 ]
@@ -1270,18 +1263,6 @@
             },
             {
                 "defines": [
-                    "TERRAIN_BLENDING"
-                ]
-            },
-            {
-                "defines": [
-                    "PHYSICAL_SKY",
-                    "EXP_HEIGHT_FOG"
-                ]
-            },
-            {
-                "defines": [
-                    "TERRAIN_BLENDING",
                     "PHYSICAL_SKY",
                     "EXP_HEIGHT_FOG"
                 ]
@@ -1289,12 +1270,6 @@
             {
                 "defines": [
                     "AURORA_EVALUATE"
-                ]
-            },
-            {
-                "defines": [
-                    "AURORA_EVALUATE",
-                    "TERRAIN_BLENDING"
                 ]
             }
         ],

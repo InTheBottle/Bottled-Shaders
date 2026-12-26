@@ -5,6 +5,7 @@
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Effects11.h"
 #include "Globals.h"
+#include "ProceduralNightSky.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "RenderGraph/FrameClock.h"
@@ -254,7 +255,7 @@ void ProceduralAurora::ApplyPreset(int index)
 
 bool ProceduralAurora::IsActive() const
 {
-	return loaded && settings.Enabled && !globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora);
+	return loaded && settings.Enabled && !globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora) && !globals::features::proceduralNightSky.DrawsAurora();
 }
 
 float ProceduralAurora::GetCoronaAmount(float storm) const

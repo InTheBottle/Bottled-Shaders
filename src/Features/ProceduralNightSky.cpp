@@ -1,16 +1,20 @@
+// volk must precede every Vulkan header in this translation unit.
+#include <rhi_interop_vulkan.h>
+
 #include "ProceduralNightSky.h"
 
-#include "Deferred.h"
-#include "Features/ExponentialHeightFog.h"
 #include "Features/LinearLighting.h"
-#include "Features/PhysicalSky.h"
-#include "Features/TerrainBlending.h"
+#include "Features/WorldOverlays.h"
 #include "Globals.h"
-#include "ShaderCache.h"
-#include "State.h"
+#include "RenderGraph/Fatal.h"
+#include "RenderGraph/Frame/Variables.h"
+#include "RenderGraph/GraphResources.h"
+#include "RenderGraph/RunGate.h"
+#include "RenderGraph/ShaderBindings.h"
+#include "RenderGraph/SharedConstants.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
 #include "Utils/ColorSpace.h"
-#include "Utils/D3D.h"
-#include "Utils/Game.h"
 #include "Utils/Moon.h"
 #include "Utils/Sun.h"
 #include "Utils/UI.h"
@@ -39,6 +43,38 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 namespace
 {
 	constexpr std::string_view kAuroraModelPrefix = "Sky\\SkyrimAurora";
+
+	constexpr const char* kClientId = "cs.night-sky";
+
+	// AURORA_EVALUATE_RESOURCES order
+	struct EvaluateBlock
+	{
+		SharedConstants::Handles shared;
+		ShaderBindings::Handle sceneDepth;
+	};
+
+	// AURORA_COMPOSITE_RESOURCES order. The latch takes an index and an offset.
+	struct CompositeBlock
+	{
+		SharedConstants::Handles shared;
+		ShaderBindings::Handle sceneDepth, aurora, linearSampler;
+		std::array<std::uint32_t, 2> sky;
+	};
+
+	enum GateEntry : std::uint32_t
+	{
+		kEvaluateEntry,
+		kCompositeEntry,
+		kGateEntries
+	};
+
+	struct ClientKey
+	{
+		std::shared_ptr<const RasterProgram> evaluate, composite;
+		WorldOverlays::SkyReads reads;
+
+		bool operator==(const ClientKey&) const = default;
+	};
 
 	struct AuroraPalette
 	{
@@ -104,7 +140,7 @@ namespace
 
 	const AuroraPalette& GetNightlyPalette()
 	{
-		const auto* calendar = RE::Calendar::GetSingleton();
+		const auto* calendar = CS_ENGINE_READ(Calendar, CapturePoint, RE::Calendar::GetSingleton());
 		const float days = calendar ? calendar->GetDaysPassed() : 0.0f;
 		std::uint32_t hash = static_cast<std::uint32_t>(std::floor(days + 0.5f)) * 2654435761u;
 		hash ^= hash >> 16;
@@ -206,16 +242,6 @@ namespace
 			return ProceduralNightSky::StarsLayer::StarField;
 		return std::nullopt;
 	}
-
-	struct BSShaderAccumulator_RenderEffects
-	{
-		static void thunk(RE::BSShaderAccumulator* a_accumulator, uint32_t a_renderFlags)
-		{
-			globals::features::proceduralNightSky.Render(a_accumulator);
-			func(a_accumulator, a_renderFlags);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
 }
 
 float ProceduralNightSky::GetAuroraVisibility(const RE::Sky* a_sky)
@@ -255,19 +281,26 @@ float ProceduralNightSky::GetAuroraVisibility(const RE::Sky* a_sky)
 
 float ProceduralNightSky::GetMoonWashout(const RE::Sky* a_sky) const
 {
-	if (!a_sky || settings.galaxyMoonWashout <= 0.0f)
+	if (!a_sky || gameSettings.galaxyMoonWashout <= 0.0f)
 		return 1.0f;
 	const float moonlight = GetMoonBrightness(a_sky->masser) * kMasserWashoutWeight + GetMoonBrightness(a_sky->secunda) * kSecundaWashoutWeight;
-	return 1.0f - settings.galaxyMoonWashout * kMaxMoonWashout * std::min(moonlight, 1.0f);
+	return 1.0f - gameSettings.galaxyMoonWashout * kMaxMoonWashout * std::min(moonlight, 1.0f);
 }
 
 ProceduralNightSky::PerFrameData ProceduralNightSky::GetCommonBufferData() const
 {
-	PerFrameData data{};
-	if (!loaded || !settings.enabled)
-		return data;
+	const auto* block = loaded ? Snapshot::CurrentBlock<Block>() : nullptr;
+	PerFrameData data = block ? block->frame : PerFrameData{};
+	data.radianceLimit = Util::Sun::GetMainTargetRadianceLimit();
+	return data;
+}
 
-	const auto sky = globals::game::sky;
+ProceduralNightSky::PerFrameData ProceduralNightSky::BuildFrame(const RE::Sky* sky) const
+{
+	PerFrameData data{};
+	const auto& settings = gameSettings;
+	if (!settings.enabled)
+		return data;
 
 	data.enabled = true;
 	data.starIntensity = settings.starIntensity;
@@ -284,7 +317,6 @@ ProceduralNightSky::PerFrameData ProceduralNightSky::GetCommonBufferData() const
 	data.galaxyDust = settings.galaxyDust;
 	data.galaxyProcedural = settings.galaxySource == kGalaxyProcedural;
 	data.galaxyStyle = static_cast<uint>(settings.galaxyStyle);
-	data.radianceLimit = Util::Sun::GetMainTargetRadianceLimit();
 
 	if (shootingStar.age < shootingStar.life) {
 		const float headAngle = shootingStar.age * shootingStar.speed;
@@ -336,21 +368,21 @@ void ProceduralNightSky::SpawnShootingStar()
 
 float3 ProceduralNightSky::GetAuroraLightColor(bool a_linear) const
 {
-	const auto sky = globals::game::sky;
-	if (!loaded || !sky || !settings.enabled || settings.auroraIntensity <= 0.0f || settings.auroraDirectLight <= 0.0f)
+	const auto sky = CS_ENGINE_READ(Sky, Other, globals::game::sky);
+	if (!loaded || !sky || !gameSettings.enabled || gameSettings.auroraIntensity <= 0.0f || gameSettings.auroraDirectLight <= 0.0f)
 		return {};
 	const float visibility = GetAuroraVisibility(sky);
 	if (visibility <= 0.0f)
 		return {};
 	// Most of the light comes from the bright lower border
-	const AuroraPalette palette = GetAuroraPalette(sky, settings.auroraPalette);
+	const AuroraPalette palette = GetAuroraPalette(sky, gameSettings.auroraPalette);
 	float3 color = float3::Lerp(palette.low, palette.high, 0.25f);
 	if (a_linear)
 		Util::ColorSpace::SRGBToLinear(&color.x);
 	const float luminance = Luminance(color);
 	if (luminance <= 0.0f)
 		return {};
-	return color * (visibility * settings.auroraDirectLight * std::min(settings.auroraIntensity, 1.0f) / luminance);
+	return color * (visibility * gameSettings.auroraDirectLight * std::min(gameSettings.auroraIntensity, 1.0f) / luminance);
 }
 
 void ProceduralNightSky::ApplyAuroraSunlight(RE::Sky* a_sky, const RE::NiColor& a_undimmed) const
@@ -384,21 +416,9 @@ RE::NiColor ProceduralNightSky::GetAuroraWorkingLight(const RE::NiColor& a_caste
 	return { light.x * strength, light.y * strength, light.z * strength };
 }
 
-void ProceduralNightSky::UpdateAuroraClock()
+void ProceduralNightSky::UpdateShootingStar(float deltaTime)
 {
-	const auto ui = globals::game::ui;
-	if (ui && ui->GameIsPaused())
-		return;
-	auroraClock += static_cast<double>(std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, 0.1f)) * settings.auroraSpeed;
-}
-
-void ProceduralNightSky::UpdateShootingStar()
-{
-	const auto ui = globals::game::ui;
-	if (ui && ui->GameIsPaused())
-		return;
-
-	const float deltaTime = std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, 0.1f);
+	const auto& settings = gameSettings;
 	if (shootingStar.age < shootingStar.life) {
 		shootingStar.age += deltaTime;
 		return;
@@ -415,151 +435,81 @@ void ProceduralNightSky::UpdateShootingStar()
 	shootingStarTimer = -std::log(std::max(1.0f - NextShootingStarRandom(), 1e-4f)) * 60.0f / settings.shootingStarRate;
 }
 
-void ProceduralNightSky::SetupResources()
-{
-	auto device = globals::d3d::device;
-
-	{
-		D3D11_BLEND_DESC blendDesc{};
-		auto& target = blendDesc.RenderTarget[0];
-		target.BlendEnable = TRUE;
-		target.SrcBlend = D3D11_BLEND_ONE;
-		target.DestBlend = D3D11_BLEND_ONE;
-		target.BlendOp = D3D11_BLEND_OP_ADD;
-		target.SrcBlendAlpha = D3D11_BLEND_ZERO;
-		target.DestBlendAlpha = D3D11_BLEND_ONE;
-		target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, blendState.put()));
-		Util::SetResourceName(blendState.get(), "ProceduralNightSky::BlendState");
-	}
-
-	{
-		D3D11_RASTERIZER_DESC rasterizerDesc{};
-		rasterizerDesc.FillMode = D3D11_FILL_SOLID;
-		rasterizerDesc.CullMode = D3D11_CULL_NONE;
-		rasterizerDesc.DepthClipEnable = TRUE;
-		DX::ThrowIfFailed(device->CreateRasterizerState(&rasterizerDesc, rasterizerState.put()));
-		Util::SetResourceName(rasterizerState.get(), "ProceduralNightSky::RasterizerState");
-	}
-
-	{
-		D3D11_DEPTH_STENCIL_DESC depthDesc{};
-		depthDesc.DepthEnable = FALSE;
-		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-		depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
-		DX::ThrowIfFailed(device->CreateDepthStencilState(&depthDesc, depthStencilState.put()));
-		Util::SetResourceName(depthStencilState.get(), "ProceduralNightSky::DepthStencilState");
-	}
-
-	{
-		D3D11_SAMPLER_DESC samplerDesc{};
-		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.MaxAnisotropy = 1;
-		samplerDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-		Util::SetResourceName(linearSampler.get(), "ProceduralNightSky::LinearSampler");
-	}
-
-	GetAuroraVS();
-	GetAuroraPS();
-	GetAuroraEvaluatePS();
-}
-
-void ProceduralNightSky::ClearShaderCache()
-{
-	auroraVS = nullptr;
-	auroraPS = nullptr;
-	auroraEvaluatePS = nullptr;
-	shaderCompileFailed = false;
-
-	GetAuroraVS();
-	GetAuroraPS();
-	GetAuroraEvaluatePS();
-}
-
-ID3D11VertexShader* ProceduralNightSky::GetAuroraVS()
-{
-	if (!auroraVS && !shaderCompileFailed) {
-		auroraVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralNightSky\\AuroraVS.hlsl", {}, "vs_5_0")));
-		shaderCompileFailed = !auroraVS;
-	}
-	return auroraVS.get();
-}
-
-ID3D11PixelShader* ProceduralNightSky::GetAuroraPS()
-{
-	if (!auroraPS && !shaderCompileFailed) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::terrainBlending.loaded)
-			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-		if (globals::features::physicalSky.loaded)
-			defines.push_back({ "PHYSICAL_SKY", nullptr });
-		if (globals::features::exponentialHeightFog.loaded)
-			defines.push_back({ "EXP_HEIGHT_FOG", nullptr });
-		auroraPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralNightSky\\AuroraPS.hlsl", defines, "ps_5_0")));
-		shaderCompileFailed = !auroraPS;
-	}
-	return auroraPS.get();
-}
-
-ID3D11PixelShader* ProceduralNightSky::GetAuroraEvaluatePS()
-{
-	if (!auroraEvaluatePS && !shaderCompileFailed) {
-		std::vector<std::pair<const char*, const char*>> defines = { { "AURORA_EVALUATE", nullptr } };
-		if (globals::features::terrainBlending.loaded)
-			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-		auroraEvaluatePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralNightSky\\AuroraPS.hlsl", defines, "ps_5_0")));
-		shaderCompileFailed = !auroraEvaluatePS;
-	}
-	return auroraEvaluatePS.get();
-}
-
-Texture2D* ProceduralNightSky::GetAuroraTexture(uint32_t a_screenWidth, uint32_t a_screenHeight)
-{
-	const uint32_t width = std::max((a_screenWidth + 1) / 2, 1u);
-	const uint32_t height = std::max((a_screenHeight + 1) / 2, 1u);
-	if (auroraTexture && auroraTexture->desc.Width == width && auroraTexture->desc.Height == height)
-		return auroraTexture.get();
-
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = width;
-	desc.Height = height;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-	auroraTexture = eastl::make_unique<Texture2D>(desc, "ProceduralNightSky::Aurora");
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = 1;
-	auroraTexture->CreateSRV(srvDesc);
-
-	D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
-	rtvDesc.Format = desc.Format;
-	rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-	auroraTexture->CreateRTV(rtvDesc);
-	return auroraTexture.get();
-}
-
 void ProceduralNightSky::PostPostLoad()
 {
-	stl::detour_thunk<BSShaderAccumulator_RenderEffects>(REL::RelocationID(99940, 106585));
-	logger::info("[ProceduralNightSky] Installed hooks");
+	Snapshot::RegisterCapture(&ProceduralNightSky::Capture);
 }
 
-void ProceduralNightSky::UpdateStarsLayers()
+void ProceduralNightSky::SetupResources()
 {
+	using namespace RenderGraph::Frame;
+	auroraTexture = DeclareTexture2D("ProceduralNightSky::Aurora",
+		RenderSized({ .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = { .Count = 1 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET }, 2),
+		GraphResources::Options{ .lifetime = GraphResources::Lifetime::Transient });
+
+	evaluateProgram = WorldOverlays::DeclareRaster("ProceduralNightSky::Evaluate", [] {
+		return RasterProgram::Desc{ .pixelSource = "ProceduralNightSky/AuroraPS.hlsl",
+			.languageVersion = L"2018",
+			.constantWords = ShaderBindings::Words<EvaluateBlock>(),
+			.defines = { { L"AURORA_EVALUATE", L"" } },
+			.targets = { { .format = rhi::Format::R16G16B16A16_Float } } };
+	});
+	compositeProgram = WorldOverlays::DeclareRaster("ProceduralNightSky::Composite", [] {
+		return RasterProgram::Desc{ .pixelSource = "ProceduralNightSky/AuroraPS.hlsl",
+			.languageVersion = L"2018",
+			.constantWords = ShaderBindings::Words<CompositeBlock>(),
+			.defines = RenderGraph::AnchorPasses::Defines(WorldOverlays::SkyDefines()),
+			.targets = { { .format = WorldOverlays::MainFormat(), .blend = WorldOverlays::AdditiveBlend() } } };
+	});
+
+	WorldOverlays::SetupSky();
+	const auto sampler = std::make_shared<org::OwnedDescriptorBinding>(ShaderBindings::Sampler(ShaderBindings::SamplerPreset::LinearClamp));
+	const auto gate = RenderGraph::RunGate::Create("cs.night-sky.gate", kGateEntries);
+	client = DeclareClient<ClientKey>(
+		kClientId, WorldOverlays::SkyDependencies(),
+		[this](const Inputs& a_in) -> std::optional<ClientKey> { return ClientKey{ evaluateProgram.For(a_in), compositeProgram.For(a_in), WorldOverlays::SkyAt(a_in) }; },
+		[this, sampler, gate](const ClientKey& a_key, FrameAnchors::ClientDesc& a_client) {
+			using namespace RenderGraph::AnchorPasses;
+			const auto depth = WorldOverlays::MainDepth();
+			Builder builder(FrameAnchors::Anchor::EngineDraws, kClientId, WorldOverlays::kNightSky, {}, gate);
+			builder.Add(Draw{ .name = "aurora.evaluate",
+				.program = a_key.evaluate,
+				.bindings = { Bind::Shared(), Bind::Srv(depth) },
+				.target = TextureOf(*auroraTexture),
+				.load = rhi::LoadOp::Clear,
+				.gate = kEvaluateEntry });
+			builder.Add(Draw{ .name = "aurora.composite",
+				.program = a_key.composite,
+				.bindings = { Bind::Shared(), Bind::Srv(depth), Bind::Srv(*auroraTexture), Bind::Handle(sampler->Index()), Bind::Table() },
+				.target = WorldOverlays::MainColour(),
+				.gate = kCompositeEntry,
+				.table = WorldOverlays::SkyTable(a_key.reads) });
+			a_client.id = kClientId;
+			a_client.sharedConstants = true;
+			a_client.passes = builder.TakeOrFatal("Procedural Night Sky");
+			a_client.gates = { gate };
+			a_client.registerResources = [aurora = auroraTexture](org::RenderGraph& a_graph) { aurora->Register(a_graph); };
+			a_client.active = [] {
+				const auto* block = WorldOverlays::Running() ? Snapshot::CurrentBlock<Block>() : nullptr;
+				return block && block->drawAurora;
+			};
+			a_client.commit = [gate](const FrameAnchors::Point&) {
+				gate->OpenDraw(kEvaluateEntry);
+				gate->OpenDraw(kCompositeEntry);
+			};
+			return true;
+		});
+}
+
+void ProceduralNightSky::Prepass()
+{
+	WorldOverlays::ObserveSky();
+}
+
+void ProceduralNightSky::UpdateStarsLayers(const RE::Sky* sky)
+{
+	const auto& settings = gameSettings;
 	starsShapes.clear();
-	const auto sky = globals::game::sky;
 	auto* node = sky && sky->stars ? sky->stars->stars.get() : nullptr;
 	if (node) {
 		RE::BSGeometry* largest = nullptr;
@@ -572,11 +522,11 @@ void ProceduralNightSky::UpdateStarsLayers()
 			hasStarField = hasStarField || layer == StarsLayer::StarField;
 			if (layer != StarsLayer::Constellations && (!largest || geometry->worldBound.radius > largest->worldBound.radius))
 				largest = geometry;
-			starsShapes.push_back({ geometry, layer.value_or(StarsLayer::Galaxy) });
+			starsShapes.push_back({ Snapshot::EngineRef(geometry), layer.value_or(StarsLayer::Galaxy) });
 		}
 		if (!hasStarField) {
 			for (auto& shape : starsShapes) {
-				if (shape.geometry == largest)
+				if (shape.geometry.Names(largest))
 					shape.layer = StarsLayer::StarField;
 			}
 		}
@@ -589,139 +539,67 @@ void ProceduralNightSky::UpdateStarsLayers()
 	auto wantsHidden = [&](const StarsShape& a_shape) {
 		return a_shape.layer == StarsLayer::Constellations ? hideConstellations : a_shape.layer == StarsLayer::Galaxy && hideGalaxy;
 	};
-	for (auto* geometry : culledStarsShapes) {
-		const auto shape = std::ranges::find(starsShapes, geometry, &StarsShape::geometry);
-		if (shape != starsShapes.end() && !wantsHidden(*shape))
-			geometry->SetAppCulled(false);
+	if (!node)
+		return;
+	for (auto& child : node->GetChildren()) {
+		auto* geometry = child ? child->AsGeometry() : nullptr;
+		const auto shape = std::ranges::find_if(starsShapes, [&](const StarsShape& a_shape) { return a_shape.geometry.Names(geometry); });
+		if (shape != starsShapes.end() && (starsCulled || wantsHidden(*shape)))
+			geometry->SetAppCulled(wantsHidden(*shape));
 	}
-	culledStarsShapes.clear();
-	for (const auto& shape : starsShapes) {
-		if (wantsHidden(shape)) {
-			shape.geometry->SetAppCulled(true);
-			culledStarsShapes.push_back(shape.geometry);
-		}
-	}
+	starsCulled = std::ranges::any_of(starsShapes, wantsHidden);
 }
 
-std::optional<ProceduralNightSky::StarsLayer> ProceduralNightSky::GetStarsLayer(const RE::BSGeometry* a_geometry) const
+std::optional<ProceduralNightSky::StarsLayer> ProceduralNightSky::GetStarsLayer(const void* a_geometry) const
 {
-	for (const auto& shape : starsShapes) {
-		if (shape.geometry == a_geometry)
+	const auto* block = loaded ? Snapshot::CurrentBlock<Block>() : nullptr;
+	if (!block)
+		return std::nullopt;
+	for (const auto& shape : block->stars) {
+		if (shape.geometry.Names(a_geometry))
 			return shape.layer;
 	}
 	return std::nullopt;
 }
 
-void ProceduralNightSky::Reset()
+bool ProceduralNightSky::DrawsAurora() const
 {
-	UpdateAuroraClock();
-	UpdateShootingStar();
-	UpdateStarsLayers();
-
-	const auto sky = globals::game::sky;
-	const auto aurora = sky ? sky->auroraRoot.get() : nullptr;
-	if (!aurora)
-		return;
-
-	const bool replaced = auroraVS && auroraPS;
-	const bool weatherHasAurora = HasAurora(sky->currentWeather) || HasAurora(sky->lastWeather);
-	aurora->SetAppCulled(replaced && settings.enabled && settings.auroraIntensity > 0.0f && weatherHasAurora);
+	return loaded && gameSettings.enabled && gameSettings.auroraIntensity > 0.0f;
 }
 
-bool ProceduralNightSky::HasAuroraLight() const
+void ProceduralNightSky::OnSkyUpdate(RE::Sky* a_sky)
 {
-	const auto sky = globals::game::sky;
-	return loaded && sky && settings.enabled && settings.auroraIntensity > 0.0f && settings.auroraLighting > 0.0f && GetAuroraVisibility(sky) > 0.0f;
+	if (!loaded || !a_sky)
+		return;
+	{
+		const std::scoped_lock lock(settingsLock);
+		gameSettings = settings;
+	}
+	UpdateStarsLayers(a_sky);
+	const bool weatherHasAurora = HasAurora(a_sky->currentWeather) || HasAurora(a_sky->lastWeather);
+	if (const auto aurora = a_sky->auroraRoot.get())
+		aurora->SetAppCulled(DrawsAurora() && weatherHasAurora);
 }
 
-void ProceduralNightSky::Render(RE::BSShaderAccumulator* a_accumulator)
+void ProceduralNightSky::Capture(Snapshot::Builder& a_builder)
 {
-	if (!loaded || !a_accumulator || !settings.enabled || settings.auroraIntensity <= 0.0f)
+	auto& self = globals::features::proceduralNightSky;
+	if (!self.loaded)
 		return;
-
-	auto state = globals::state;
-	if (!state || !state->inWorld)
-		return;
-	if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
-		return;
-
-	auto smState = globals::game::smState;
-	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || a_accumulator->GetRuntimeData().activeShadowSceneNode != smState->shadowSceneNode[0])
-		return;
-
-	if (lastRenderedFrame == state->frameCount)
-		return;
-	lastRenderedFrame = state->frameCount;
-
-	auto sky = globals::game::sky;
-	if (sky && sky->mode.get() == RE::Sky::Mode::kFull && GetAuroraVisibility(sky) > 0.0f)
-		DrawAurora();
-}
-
-void ProceduralNightSky::DrawAurora()
-{
-	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	if (!context || !renderer)
-		return;
-
-	auto vertexShader = GetAuroraVS();
-	auto pixelShader = GetAuroraPS();
-	auto evaluateShader = GetAuroraEvaluatePS();
-	auto graphicsState = globals::game::graphicsState;
-	if (!vertexShader || !pixelShader || !evaluateShader || !graphicsState)
-		return;
-
-	auto mainTarget = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
-	auto sceneDepth = Util::GetCurrentSceneDepthSRV(false);
-	if (!mainTarget.RTV || !mainTarget.texture || !sceneDepth)
-		return;
-
-	D3D11_TEXTURE2D_DESC textureDesc{};
-	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
-
-	auto aurora = GetAuroraTexture(graphicsState->screenWidth, graphicsState->screenHeight);
-
-	auto profiler = globals::profiler;
-	profiler->BeginPass("ProceduralNightSky::Aurora");
-
-	context->OMSetDepthStencilState(depthStencilState.get(), 0);
-	context->RSSetState(rasterizerState.get());
-	context->IASetInputLayout(nullptr);
-	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-	ID3D11Buffer* perFrame = *globals::game::perFrame.get();
-	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	context->VSSetShader(vertexShader, nullptr, 0);
-	context->PSSetConstantBuffers(5, 2, sharedBuffers);
-	context->PSSetConstantBuffers(12, 1, &perFrame);
-	ID3D11SamplerState* sampler = linearSampler.get();
-	context->PSSetSamplers(0, 1, &sampler);
-
-	const D3D11_VIEWPORT evaluateViewport{ 0.0f, 0.0f, static_cast<float>(aurora->desc.Width), static_cast<float>(aurora->desc.Height), 0.0f, 1.0f };
-	context->RSSetViewports(1, &evaluateViewport);
-	ID3D11RenderTargetView* auroraRTV = aurora->rtv.get();
-	context->OMSetRenderTargets(1, &auroraRTV, nullptr);
-	context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-	context->PSSetShaderResources(0, 1, &sceneDepth);
-	context->PSSetShader(evaluateShader, nullptr, 0);
-	context->Draw(3, 0);
-
-	const float2 resolution = Util::RenderSize();
-	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
-	context->RSSetViewports(1, &viewport);
-	context->OMSetRenderTargets(1, REX::W32::AsReal(&mainTarget.RTV), nullptr);
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
-	ID3D11ShaderResourceView* compositeViews[2] = { sceneDepth, aurora->srv.get() };
-	context->PSSetShaderResources(0, 2, compositeViews);
-	context->PSSetShader(pixelShader, nullptr, 0);
-	context->Draw(3, 0);
-
-	profiler->EndPass();
+	const auto sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
+	if (!a_builder.Built().menus.paused) {
+		const float seconds = std::clamp(CS_ENGINE_READ(Timer, CapturePoint, RE::GetSecondsSinceLastFrame()), 0.0f, 0.1f);
+		self.auroraClock += static_cast<double>(seconds) * self.gameSettings.auroraSpeed;
+		self.UpdateShootingStar(seconds);
+	}
+	Block block{ .frame = self.BuildFrame(sky), .stars = self.starsShapes };
+	block.drawAurora = block.frame.auroraIntensity > 0.0f && sky && sky->mode.get() == RE::Sky::Mode::kFull;
+	a_builder.Set(std::move(block));
 }
 
 void ProceduralNightSky::DrawSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.enabled);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("enabled_tooltip"), "Replaces the vanilla stars and aurora. Each only shows when the weather and time of day would show it."));
@@ -798,6 +676,7 @@ void ProceduralNightSky::DrawSettings()
 
 void ProceduralNightSky::LoadSettings(json& o_json)
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = o_json;
 	const Settings defaults{};
 	auto sanitize = [](float& a_value, float a_default, float a_min, float a_max) {
@@ -826,6 +705,7 @@ void ProceduralNightSky::SaveSettings(json& o_json)
 
 void ProceduralNightSky::RestoreDefaultSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = {};
 }
 

@@ -1,14 +1,11 @@
-#include "Common/ColorManagement.hlsli"
-#include "Common/FrameBuffer.hlsli"
-#include "Common/Random.hlsli"
-#include "Common/SharedData.hlsli"
+#define LIGHTNING_BOLT
 #include "ProceduralLightning/Common.hlsli"
 
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> SceneDepth : register(t0);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t0);
-#endif
+#include "Common/ColorManagement.hlsli"
+#include "Common/FrameBuffer.hlsli"
+#include "Common/PreExposure.hlsli"
+#include "Common/Random.hlsli"
+#include "Common/SharedData.hlsli"
 
 static const float MaxRadiance = 256.0;
 static const float WhiteCore = 0.8;

@@ -163,13 +163,6 @@ void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 
 	auto* skyProperty = static_cast<const RE::BSSkyShaderProperty*>(a_pass->shaderProperty);
 	UpdateSkyShaderPermutation(skyProperty->uiSkyObjectType.underlying(), a_pass->geometry);
-	if (skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_STARS && globals::features::proceduralNightSky.loaded) {
-		const auto layer = globals::features::proceduralNightSky.GetStarsLayer(a_pass->geometry);
-		if (layer == ProceduralNightSky::StarsLayer::StarField)
-			permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsStarField);
-		else if (layer == ProceduralNightSky::StarsLayer::Galaxy)
-			permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsGalaxyLayer);
-	}
 }
 
 void State::UpdateSkyShaderPermutation(std::uint32_t a_skyObjectType, const void* a_geometry)
@@ -179,12 +172,21 @@ void State::UpdateSkyShaderPermutation(std::uint32_t a_skyObjectType, const void
 	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsMoon);
 	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSecunda);
 	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::NoSkyScattering);
+	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsStarField);
+	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsGalaxyLayer);
 
 	const auto type = static_cast<SkyObject>(a_skyObjectType);
 	if (type == SkyObject::SO_CLOUDS) {
 		// Bottled Shaders keeps cloud layer 28 out of the scattering (the core capture keys its geometry).
 		if (Snapshot::Core().noScatteringCloud.Names(a_geometry))
 			permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::NoSkyScattering);
+	}
+	if (type == SkyObject::SO_STARS) {
+		const auto layer = globals::features::proceduralNightSky.GetStarsLayer(a_geometry);
+		if (layer == ProceduralNightSky::StarsLayer::StarField)
+			permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsStarField);
+		else if (layer == ProceduralNightSky::StarsLayer::Galaxy)
+			permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsGalaxyLayer);
 	}
 	if (type == SkyObject::SO_SUN || type == SkyObject::SO_SUN_GLARE) {
 		permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSun);

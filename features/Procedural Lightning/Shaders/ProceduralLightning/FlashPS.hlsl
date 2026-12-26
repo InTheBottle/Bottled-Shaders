@@ -1,3 +1,25 @@
+#include "ProceduralLightning/Common.hlsli"
+
+struct FlashFrame
+{
+	float4 Source[4];  // xyz world position, w radius of even light under the cloud
+	float4 Color[4];   // rgb linear, w unused
+	uint Count;
+	float3 pad;
+};
+
+#define LIGHTNING_FLASH_RESOURCES(X)                           \
+	X(SHARED, ConstantBuffer, Shared, 0)                       \
+	X(SRV, Texture2D<float>, SceneDepth, 0)                    \
+	X(SRV, Texture2D<unorm float3>, AlbedoTexture, 1)          \
+	X(SRV, Texture2D<unorm float3>, NormalRoughnessTexture, 2) \
+	X(EXTERN, Texture3D<sh2>, SkylightingProbeArray, 3)        \
+	X(EXTERN, Texture3D<uint>, SkylightingProbeCoverage, 4)    \
+	X(EXTERN, Texture2D<float>, SkylightingZenithDepth, 5)     \
+	X(SAMPLER, SamplerState, LinearSampler, 0)                 \
+	X(CBUFFER, FlashFrame, Flash, 0)
+ORG_PUSH_BLOCK(LIGHTNING_FLASH_RESOURCES(ORG_HANDLE))
+
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -5,27 +27,12 @@
 #include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
-#include "ProceduralLightning/Common.hlsli"
-
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> SceneDepth : register(t0);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t0);
-#endif
-Texture2D<unorm float3> AlbedoTexture : register(t1);
-Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
+LIGHTNING_FLASH_RESOURCES(ORG_RESOURCE)
 
 #define SKYLIGHTING_PROBE_REGISTER t3
+#define SKYLIGHTING_COVERAGE_REGISTER t4
+#define SKYLIGHTING_ZENITH_REGISTER t5
 #include "Skylighting/Skylighting.hlsli"
-
-cbuffer FlashFrame : register(b0)
-{
-	float4 FlashSource[ProceduralLightning::MaxStrikes];  // xyz world position, w radius of even light under the cloud
-	float4 FlashColor[ProceduralLightning::MaxStrikes];   // rgb linear, w unused
-	float2 FlashRenderSize;
-	uint FlashCount;
-	float FlashPad;
-};
 
 float4 main(float4 position : SV_POSITION) : SV_Target
 {
@@ -34,7 +41,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target
 	if (abs(depth - FrameBuffer::FarPlaneDepth()) < 1e-6)
 		discard;
 
-	float2 uv = position.xy / FlashRenderSize;
+	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(position.xy * SharedData::BufferDim.zw);
 	float4 positionWS = mul(FrameBuffer::CameraViewProjInverse, float4(2.0 * float2(uv.x, 1.0 - uv.y) - 1.0, depth, 1.0));
 	positionWS.xyz /= positionWS.w;
 
@@ -43,16 +50,16 @@ float4 main(float4 position : SV_POSITION) : SV_Target
 	float fadeOut = Skylighting::GetFadeOutFactor(positionWS.xyz);
 
 	float3 irradiance = 0.0;
-	[loop] for (uint i = 0; i < FlashCount; ++i)
+	[loop] for (uint i = 0; i < ORG_CB(Flash).Count; ++i)
 	{
-		float3 toSource = FlashSource[i].xyz - FrameBuffer::CameraPosAdjust.xyz - positionWS.xyz;
+		float3 toSource = ORG_CB(Flash).Source[i].xyz - FrameBuffer::CameraPosAdjust.xyz - positionWS.xyz;
 		float distance = length(toSource);
 		float3 lightDirection = toSource / max(distance, 1.0);
-		float spread = distance / FlashSource[i].w;
+		float spread = distance / ORG_CB(Flash).Source[i].w;
 		// The lit cloud base is a broad source: part comes from its direction, part from the whole open sky.
 		float facing = 0.6 * saturate(dot(normalWS, lightDirection)) + 0.4 * saturate(normalWS.z * 0.5 + 0.5);
 		float visibility = Skylighting::CosineLobeVisibility(skylightingSH, normalize(lightDirection + normalWS), fadeOut);
-		irradiance += FlashColor[i].rgb * facing * visibility / (1.0 + spread * spread);
+		irradiance += ORG_CB(Flash).Color[i].rgb * facing * visibility / (1.0 + spread * spread);
 	}
 
 	float3 albedo = ColorManagement::SceneToLinear(AlbedoTexture.Load(pixel) / Color::PBRLightingScale);

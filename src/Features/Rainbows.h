@@ -1,13 +1,17 @@
 #pragma once
 
-#include "Buffer.h"
+#include "RenderGraph/Frame/Declare.h"
+#include "RenderGraph/RasterProgram.h"
+#include "Snapshot/FrameSnapshot.h"
+
+#include <atomic>
+#include <mutex>
 
 struct Rainbows : Feature
 {
 	virtual inline std::string GetName() override { return "Rainbows"; }
 	virtual std::string GetDisplayName() override { return T("feature.rainbows.name", "Rainbows"); }
 	virtual inline std::string GetShortName() override { return "Rainbows"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSkyAndWeather; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
@@ -38,7 +42,6 @@ struct Rainbows : Feature
 	struct alignas(16) FrameData
 	{
 		float4 FogParams;
-		float2 RenderSize;
 		float Intensity;
 		float FogAbsorption;
 		float MoonIntensity;
@@ -47,14 +50,27 @@ struct Rainbows : Feature
 		float RainExtent;
 		float RainDensity;
 		float RainStart;
-		float pad[2];
+
+		bool operator==(const FrameData&) const = default;
 	};
-	static_assert(sizeof(FrameData) == 64);
+	static_assert(sizeof(FrameData) == 48);
+
+	using Lut = std::shared_ptr<const std::array<float4, kLutSize>>;
+
+	/** @brief A bow to draw. Set only while one shows. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::Rainbows;
+
+		FrameData frame{};
+		Lut lut;
+
+		bool operator==(const Block&) const = default;
+	};
 
 	Settings settings;
 
 	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
 	virtual void PostPostLoad() override;
 	virtual void Prepass() override;
 	virtual void DrawSettings() override;
@@ -64,7 +80,7 @@ struct Rainbows : Feature
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
-	void Render(RE::BSShaderAccumulator* a_accumulator);
+	static void Capture(Snapshot::Builder& a_builder);
 
 private:
 	struct LutKey
@@ -79,17 +95,12 @@ private:
 	{
 		float rain = 0.0f;
 		float sunshine = 0.0f;
-		uint64_t renderedFrames = 0;
 	};
 
 	void UpdateWeather(float a_deltaTime);
 	void EndShower();
 	void BuildLut();
-	void Draw();
-
-	ID3D11VertexShader* GetVS();
-	ID3D11PixelShader* GetPS();
-
+	std::mutex settingsLock;
 	// Shower state: the rain that can hold a bow, decaying in game time once it stops falling.
 	float showerRain = 0.0f;
 	float rainStart = 0.0f;
@@ -101,17 +112,10 @@ private:
 	std::mt19937 rng{ std::random_device{}() };
 
 	LutKey lutKey{};
-	uint32_t lastRenderedFrame = UINT32_MAX;
+	Lut lut;
 	DebugInfo debug;
+	std::atomic<uint64_t> renderedFrames = 0;
 
-	eastl::unique_ptr<Texture2D> lut;
-	eastl::unique_ptr<ConstantBuffer> frameConstants;
-
-	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	winrt::com_ptr<ID3D11BlendState> blendState;
-	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
-	winrt::com_ptr<ID3D11DepthStencilState> depthStencilState;
-	winrt::com_ptr<ID3D11VertexShader> vertexShader;
-	winrt::com_ptr<ID3D11PixelShader> pixelShader;
-	bool shaderCompileFailed = false;
+	RenderGraph::Frame::DeclaredProgram<RasterProgram> program;
+	RenderGraph::Frame::DeclaredClient client;
 };

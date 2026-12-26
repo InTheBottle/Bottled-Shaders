@@ -1,10 +1,10 @@
-#include "Common/FrameBuffer.hlsli"
 #include "HeatHaze/Common.hlsli"
 
 HeatHaze::Interpolants main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 {
-	float4 plume = HeatHaze::Plumes[instanceID];
-	float2 corner = float2(vertexID & 1u, vertexID >> 1u);
+	float4 plume = ORG_CB(Frame).Plumes[instanceID];
+	uint index = vertexID < 3u ? vertexID : 6u - vertexID;
+	float2 corner = float2(index & 1u, index >> 1u);
 
 	float3 base = plume.xyz - FrameBuffer::CameraPosAdjust.xyz;
 	float3 side = float3(base.y, -base.x, 0.0);
@@ -16,8 +16,8 @@ HeatHaze::Interpolants main(uint vertexID : SV_VertexID, uint instanceID : SV_In
 	HeatHaze::Interpolants output;
 	output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
 	output.PlumeCoord = float2(corner.x * 2.0 - 1.0, corner.y);
-	output.Fade = HeatHaze::PlumeParams[instanceID].x;
-	output.Seed = HeatHaze::PlumeParams[instanceID].y;
+	output.Fade = ORG_CB(Frame).PlumeParams[instanceID].x;
+	output.Seed = ORG_CB(Frame).PlumeParams[instanceID].y;
 	output.ViewDepth = output.Position.w;
 	return output;
 }

@@ -16,7 +16,6 @@ feature's row here, when its port lands.
 | Radiance Reflections | Compute after Radiance Cascades | Compute passes, after Radiance Cascades |
 | Neural Rendering | Compute, `SetupGeometry`, draws in `RenderPassImmediately` | Compute passes and a per-object record value |
 | Particle Simulation | Compute and draws inside `RenderEffects` | Compute passes and a draw family |
-| Heat Haze, Rainbows, Procedural Lightning, Procedural Night Sky | Draws inside `RenderEffects` | A pass each at the same point of the frame, with sky and weather values from a snapshot block |
 | Camera FX, Night Eye | Passes around `Main::PostProcessing` and the interface | Stages in Post Processing's chain |
 | Fur Shells | Repeated draws of a shape in `DrawIndexed` | A draw family |
 | Soft Body | Extra vertex data bound in `SetupGeometry` | A vertex stream in the scene renderer, in the depth, shadow and colour builds |
@@ -51,7 +50,7 @@ These parts of a running feature have no port yet.
 | Deferred | Debug View |
 | Lighting shader | The cheaper lite and reflections variants |
 
-Screen Space GI and Procedural Aurora run as Community Shaders has them. Screen Space GI stands in for Radiance Cascades.
+Screen Space GI runs as Community Shaders has it, in place of Radiance Cascades. Procedural Aurora steps aside while Procedural Night Sky draws its own aurora.
 
 ## Compiling a ported shader with DXC
 

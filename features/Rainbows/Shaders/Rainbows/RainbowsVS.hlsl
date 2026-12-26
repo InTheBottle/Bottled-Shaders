@@ -1,5 +1,6 @@
-#include "Common/FrameBuffer.hlsli"
 #include "Rainbows/Common.hlsli"
+
+#include "Common/FrameBuffer.hlsli"
 
 Rainbows::Interpolants main(uint vertexID : SV_VertexID)
 {

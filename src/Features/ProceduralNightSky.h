@@ -1,5 +1,11 @@
 #pragma once
 
+#include "RenderGraph/Frame/Declare.h"
+#include "RenderGraph/RasterProgram.h"
+#include "Snapshot/FrameSnapshot.h"
+
+#include <mutex>
+
 struct ProceduralNightSky : Feature
 {
 	struct Settings
@@ -55,16 +61,37 @@ struct ProceduralNightSky : Feature
 
 		uint galaxyStyle;
 		float3 galaxyPad;
+
+		bool operator==(const PerFrameData&) const = default;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrameData);
 	static_assert(sizeof(PerFrameData) == 112);
+
+	struct StarsShape
+	{
+		Snapshot::EngineRef geometry;
+		StarsLayer layer = StarsLayer::Galaxy;
+
+		bool operator==(const StarsShape&) const = default;
+	};
+
+	/** @brief The night sky of this update. Its radiance limit is the render side's. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::ProceduralNightSky;
+
+		PerFrameData frame{};
+		bool drawAurora = false;
+		std::vector<StarsShape> stars;
+
+		bool operator==(const Block&) const = default;
+	};
 
 	Settings settings;
 
 	virtual inline std::string GetName() override { return "Procedural Night Sky"; }
 	virtual std::string GetDisplayName() override { return T("feature.procedural_night_sky.name", "Procedural Night Sky"); }
 	virtual inline std::string GetShortName() override { return "ProceduralNightSky"; }
-	bool HasRenderGraphPort() const override { return false; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSkyAndWeather; }
 	virtual inline std::string_view GetShaderDefineName() override { return "PROCEDURAL_NIGHT_SKY"; }
 	virtual inline bool HasShaderDefine(RE::BSShader::Type shaderType) override { return shaderType == RE::BSShader::Type::Sky; }
@@ -82,24 +109,26 @@ struct ProceduralNightSky : Feature
 	}
 
 	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
 	virtual void PostPostLoad() override;
-	virtual void Reset() override;
+	virtual void Prepass() override;
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
+	/** @brief Render owner. */
 	PerFrameData GetCommonBufferData() const;
 
-	/** @brief Draws the aurora from the transparency pass, the slot the vanilla mesh uses, so clouds never cover it. */
-	void Render(RE::BSShaderAccumulator* a_accumulator);
+	static void Capture(Snapshot::Builder& a_builder);
 
-	/** @brief Returns true while the aurora should add to the sky IBL. */
-	bool HasAuroraLight() const;
+	/** @brief Game thread, after the sky's update. Takes the settings and hides what the procedural sky replaces. */
+	void OnSkyUpdate(RE::Sky* a_sky);
+
+	/** @brief Game thread. Whether the procedural aurora stands in for the game's. */
+	bool DrawsAurora() const;
 
 	/** @brief Which layer of the stars mesh a sky pass draws, or nothing when the geometry is not part of it. */
-	std::optional<StarsLayer> GetStarsLayer(const RE::BSGeometry* a_geometry) const;
+	std::optional<StarsLayer> GetStarsLayer(const void* a_geometry) const;
 
 	/**
 	 * @brief Adds the aurora's glow to the weather sunlight colour.
@@ -135,42 +164,25 @@ private:
 	/** @brief The aurora's light colour at luminance 1, scaled by visibility and the direct light setting; black when there is none. */
 	float3 GetAuroraLightColor(bool a_linear) const;
 
-	struct StarsShape
-	{
-		RE::BSGeometry* geometry = nullptr;
-		StarsLayer layer = StarsLayer::Galaxy;
-	};
-
-	void UpdateStarsLayers();
-	void UpdateAuroraClock();
-	void UpdateShootingStar();
+	PerFrameData BuildFrame(const RE::Sky* a_sky) const;
+	void UpdateStarsLayers(const RE::Sky* a_sky);
+	void UpdateShootingStar(float a_deltaTime);
 	void SpawnShootingStar();
 	float NextShootingStarRandom();
 
-	ID3D11VertexShader* GetAuroraVS();
-	ID3D11PixelShader* GetAuroraPS();
-	ID3D11PixelShader* GetAuroraEvaluatePS();
-	/** @brief Returns the half-resolution aurora target for a screen of the given size, recreating it when the size changes. */
-	Texture2D* GetAuroraTexture(uint32_t a_screenWidth, uint32_t a_screenHeight);
-	void DrawAurora();
-
-	bool shaderCompileFailed = false;
-	uint32_t lastRenderedFrame = UINT32_MAX;
+	std::mutex settingsLock;
+	Settings gameSettings;  ///< The game thread's copy
 	double auroraClock = 0.0;
 
 	std::vector<StarsShape> starsShapes;
-	std::vector<RE::BSGeometry*> culledStarsShapes;
+	bool starsCulled = false;
 
 	ShootingStar shootingStar;
 	float shootingStarTimer = 20.0f;
 	uint32_t shootingStarSeed = 0x6D2B79F5u;
 
-	winrt::com_ptr<ID3D11BlendState> blendState;
-	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
-	winrt::com_ptr<ID3D11DepthStencilState> depthStencilState;
-	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	winrt::com_ptr<ID3D11VertexShader> auroraVS;
-	winrt::com_ptr<ID3D11PixelShader> auroraPS;
-	winrt::com_ptr<ID3D11PixelShader> auroraEvaluatePS;
-	eastl::unique_ptr<Texture2D> auroraTexture;
+	RenderGraph::Frame::DeclaredTexture2D auroraTexture;
+	RenderGraph::Frame::DeclaredProgram<RasterProgram> evaluateProgram;
+	RenderGraph::Frame::DeclaredProgram<RasterProgram> compositeProgram;
+	RenderGraph::Frame::DeclaredClient client;
 };

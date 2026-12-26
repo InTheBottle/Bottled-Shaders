@@ -6,6 +6,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/DynamicCubemaps/ORGDynamicCubemaps.h"
 #include "Features/IBL.h"
+#include "Features/ProceduralNightSky.h"
 #include "Globals.h"
 #include "Utils/Switches.h"
 
@@ -81,6 +82,7 @@ namespace
 struct ORGIBL::Impl
 {
 	RenderGraph::Programs::Fixed<ComputeProgram> program;
+	RenderGraph::Programs::Fixed<ComputeProgram> skyProgram;  // with the procedural aurora's light
 	org::OwnedDescriptorBinding sampler;
 	std::unique_ptr<GraphResources::Texture2D> env;
 	std::unique_ptr<GraphResources::Texture2D> sky;
@@ -102,22 +104,22 @@ struct ORGIBL::Impl
 		// the last values stay otherwise.
 		using namespace RenderGraph::AnchorPasses;
 		Builder builder(FrameAnchors::Anchor::Prepass, kClientId, a_key.environment ? 0 : 1, {}, gate);
-		const auto add = [&](const char* a_name, std::uint32_t a_entry, const Source& a_source, const GraphResources::Texture2D& a_target) {
+		const auto add = [&](const char* a_name, std::uint32_t a_entry, const Source& a_source, const GraphResources::Texture2D& a_target, const RenderGraph::Programs::Fixed<ComputeProgram>& a_program) {
 			if (!a_source) {
 				builder.Add(ClearOf(a_name, a_target, {}, a_entry));
 				return;
 			}
 			// The shader samples mip 0 of the cube view.
 			builder.Add(Dispatch{ .name = a_name,
-				.program = program.Get(),
+				.program = a_program.Get(),
 				.bindings = { Bind::Shared(), a_source.resource ? Bind::Srv(a_source.resource) :
 				                                  Bind::Published(a_source.published, static_cast<std::uint32_t>(org::SRVViewType::TextureCube)),
 					Bind::Uav(a_target), Bind::Handle(sampler.Index()) },
 				.gate = a_entry });
 		};
 		if (a_key.environment)
-			add("env-sh", kEnvEntry, envSource, *env);
-		add("sky-sh", kSkyEntry, skySource, *sky);
+			add("env-sh", kEnvEntry, envSource, *env, program);
+		add("sky-sh", kSkyEntry, skySource, *sky, skyProgram);
 		a_client.passes = builder.TakeOrFatal(ORGIBL::kName);
 		a_client.sharedConstants = true;
 		a_client.gates = { gate };
@@ -146,7 +148,12 @@ void ORGIBL::Setup()
 	ComputeProgram::Desc desc{ .source = kShader, .constantWords = ShaderBindings::Words<DiffuseIBLBlock>() };
 	if (globals::features::dynamicCubemaps.loaded)
 		desc.defines.push_back({ L"DYNAMIC_CUBEMAPS", L"" });
-	state->program = RenderGraph::Programs::Queue("IBL", std::move(desc));
+	state->program = RenderGraph::Programs::Queue("IBL", desc);
+	state->skyProgram = state->program;
+	if (globals::features::proceduralNightSky.loaded) {
+		desc.defines.push_back({ L"AURORA_SKY_LIGHT", L"" });
+		state->skyProgram = RenderGraph::Programs::Queue("IBL", std::move(desc));
+	}
 	state->sampler = ShaderBindings::Sampler(ShaderBindings::SamplerPreset::LinearClamp);
 	// Read in the next frame.
 	const GraphResources::Options options{ .lifetime = GraphResources::Lifetime::History };

@@ -74,7 +74,7 @@ namespace ProceduralNightSky
 	float2 NextWrappedCell(float2 wrapped)
 	{
 		float2 next = wrapped + 1.0;
-		return next >= AuroraPeriod ? 0.0 : next;
+		return float2(next.x >= AuroraPeriod ? 0.0 : next.x, next.y >= AuroraPeriod ? 0.0 : next.y);
 	}
 
 	float GradientNoise(float2 p)

@@ -1,22 +1,34 @@
+#include "Common/OverlaySky.hlsli"
+
+#if defined(AURORA_EVALUATE)
+#	define AURORA_RESOURCES(X)              \
+		X(SHARED, ConstantBuffer, Shared, 0) \
+		X(SRV, Texture2D<float>, SceneDepth, 0)
+#else
+#	define AURORA_RESOURCES(X)                     \
+		X(SHARED, ConstantBuffer, Shared, 0)        \
+		X(SRV, Texture2D<float>, SceneDepth, 0)     \
+		X(SRV, Texture2D<float4>, AuroraTex, 1)     \
+		X(SAMPLER, SamplerState, LinearSampler, 0)  \
+		X(LATCH, OverlaySkyTable, OverlaySky, 1)
+#endif
+ORG_PUSH_BLOCK(AURORA_RESOURCES(ORG_HANDLE))
+#if !defined(AURORA_EVALUATE)
+OVERLAY_SKY_RESOURCES
+#elif defined(CS_ORG_BINDLESS)
+ORG_RESOURCE(UNREAD, Texture2D<float4>, DepthTexture, 17)
+#endif
+
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 #include "ProceduralNightSky/ProceduralNightSky.hlsli"
-
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> SceneDepth : register(t0);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t0);
-#endif
+AURORA_RESOURCES(OVERLAY_OWN_RESOURCE)
 
 bool IsSkyDepth(float depth)
 {
-#if defined(REVERSE_Z)
-	return FrameBuffer::IsReverseProjection() ? depth <= 0.000003 : depth >= 0.999997;
-#else
 	return depth >= 0.999997;
-#endif
 }
 
 float3 GetViewDirection(float2 uv)
@@ -53,10 +65,6 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 }
 
 #else
-
-Texture2D<float4> AuroraTex : register(t1);
-
-SamplerState LinearSampler : register(s0);
 
 #	if defined(EXP_HEIGHT_FOG)
 #		define SampColorSampler LinearSampler

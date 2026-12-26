@@ -12,6 +12,7 @@
 #include "Features/DrawcallLimitFix/Features/Water/Draw/WaterDraw.h"
 #include "Features/DrawcallLimitFix/Features/Water/Water.h"
 #include "Features/ViewAtmosphere.h"
+#include "Features/WorldOverlays.h"
 #include "EnginePorts/ImageSpace/ImageSpace.h"
 #include "RenderGraph/Native/EngineAccess.h"
 #include "RenderGraph/Native/RenderScene.h"
@@ -80,6 +81,7 @@ namespace RenderGraph::Engine::Native
 			// Deferred's hook on the SetCameraData after the water (PostWater_SetCamera): View Atmosphere's composite.
 			if (globals::deferred->postWaterHookInstalled)
 				globals::features::viewAtmosphere.CompositeAfterWater();
+			WorldOverlays::Run();
 			// The engine's state flush clears kMAIN_ONLY_ALPHA and the TAA mask here when ImageSpaceManager +0x168's effect
 			// (ApplyReflections) is active. CS keeps that effect off on the game side (Snapshot/SideEffects), so native never clears.
 			if (!underwater) {

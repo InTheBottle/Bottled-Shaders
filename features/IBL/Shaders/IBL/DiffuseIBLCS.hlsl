@@ -53,7 +53,7 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 			float3 rayDir = SphericalHarmonics::GetUniformSphereCellSample(uint2(az, ze), uint2(sx, sy), AXIS_SAMPLE_COUNT, AXIS_SUBSAMPLE_COUNT);
 			float3 color = EnvTexture.SampleLevel(LinearSampler, -rayDir, 0).xyz;
 #if defined(AURORA_SKY_LIGHT)
-			if (rayDir.z < 0.0)
+			[branch] if (rayDir.z < 0.0 && SharedData::proceduralNightSkySettings.auroraIntensity * SharedData::proceduralNightSkySettings.auroraLighting > 0.0)
 				color += ProceduralNightSky::EvaluateAurora(-rayDir) * SharedData::proceduralNightSkySettings.auroraLighting;
 #endif
 			sh2 sh = SphericalHarmonics::Evaluate(rayDir);

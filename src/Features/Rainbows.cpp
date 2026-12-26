@@ -1,17 +1,21 @@
+// volk must precede every Vulkan header in this translation unit.
+#include <rhi_interop_vulkan.h>
+
 #include "Rainbows.h"
 
-#include "Deferred.h"
-#include "Features/ExponentialHeightFog.h"
-#include "Features/PhysicalSky.h"
 #include "Features/Rainbows/RainbowOptics.h"
-#include "Features/TerrainBlending.h"
+#include "Features/WorldOverlays.h"
 #include "Globals.h"
-#include "ShaderCache.h"
-#include "State.h"
-#include "Utils/D3D.h"
+#include "RenderGraph/Fatal.h"
+#include "RenderGraph/RunGate.h"
+#include "RenderGraph/ShaderBindings.h"
+#include "RenderGraph/SharedConstants.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Publication.h"
 #include "Utils/DebugSection.h"
-#include "Utils/Game.h"
 #include "Utils/UI.h"
+
+#include <Render/LatchBlock.h>
 
 #define I18N_KEY_PREFIX "feature.rainbows."
 
@@ -48,14 +52,23 @@ namespace
 	constexpr float kFadeSeconds = 2.0f;
 	constexpr float kMaxGameHourJump = 1.0f;
 
-	struct BSShaderAccumulator_RenderEffects
+	constexpr const char* kClientId = "cs.rainbows";
+	constexpr std::uint32_t kLutBytes = Rainbows::kLutSize * sizeof(float4);
+
+	// RAINBOWS_RESOURCES order. A latch takes an index and an offset.
+	struct PushBlock
 	{
-		static void thunk(RE::BSShaderAccumulator* a_accumulator, uint32_t a_renderFlags)
-		{
-			globals::features::rainbows.Render(a_accumulator);
-			func(a_accumulator, a_renderFlags);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
+		SharedConstants::Handles shared;
+		ShaderBindings::Handle sceneDepth, linearSampler;
+		std::array<std::uint32_t, 2> sky, frame;
+	};
+
+	struct ClientKey
+	{
+		std::shared_ptr<const RasterProgram> program;
+		WorldOverlays::SkyReads reads;
+
+		bool operator==(const ClientKey&) const = default;
 	};
 
 	float Linearstep(float a_edge0, float a_edge1, float a_x)
@@ -113,113 +126,61 @@ namespace
 	}
 }
 
-void Rainbows::SetupResources()
-{
-	auto device = globals::d3d::device;
-
-	frameConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FrameData>(), "Rainbows::FrameData");
-
-	{
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = kLutSize;
-		desc.Height = 1;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-		desc.SampleDesc = { 1, 0 };
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = desc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-
-		lut = eastl::make_unique<Texture2D>(desc, "Rainbows::BowLUT");
-		lut->CreateSRV(srvDesc);
-	}
-
-	{
-		D3D11_SAMPLER_DESC samplerDesc{};
-		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-		Util::SetResourceName(linearSampler.get(), "Rainbows::LinearSampler");
-	}
-
-	{
-		D3D11_BLEND_DESC blendDesc{};
-		auto& target = blendDesc.RenderTarget[0];
-		target.BlendEnable = TRUE;
-		target.SrcBlend = D3D11_BLEND_ONE;
-		target.DestBlend = D3D11_BLEND_ONE;
-		target.BlendOp = D3D11_BLEND_OP_ADD;
-		target.SrcBlendAlpha = D3D11_BLEND_ZERO;
-		target.DestBlendAlpha = D3D11_BLEND_ONE;
-		target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, blendState.put()));
-		Util::SetResourceName(blendState.get(), "Rainbows::BlendState");
-	}
-
-	{
-		D3D11_RASTERIZER_DESC rasterizerDesc{};
-		rasterizerDesc.FillMode = D3D11_FILL_SOLID;
-		rasterizerDesc.CullMode = D3D11_CULL_NONE;
-		rasterizerDesc.DepthClipEnable = FALSE;
-		DX::ThrowIfFailed(device->CreateRasterizerState(&rasterizerDesc, rasterizerState.put()));
-		Util::SetResourceName(rasterizerState.get(), "Rainbows::RasterizerState");
-	}
-
-	{
-		D3D11_DEPTH_STENCIL_DESC depthDesc{};
-		depthDesc.DepthEnable = FALSE;
-		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-		depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
-		DX::ThrowIfFailed(device->CreateDepthStencilState(&depthDesc, depthStencilState.put()));
-		Util::SetResourceName(depthStencilState.get(), "Rainbows::DepthStencilState");
-	}
-}
-
-void Rainbows::ClearShaderCache()
-{
-	vertexShader = nullptr;
-	pixelShader = nullptr;
-	shaderCompileFailed = false;
-}
-
-ID3D11VertexShader* Rainbows::GetVS()
-{
-	if (!vertexShader && !shaderCompileFailed) {
-		vertexShader.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\Rainbows\\RainbowsVS.hlsl", {}, "vs_5_0")));
-		shaderCompileFailed = !vertexShader;
-	}
-	return vertexShader.get();
-}
-
-ID3D11PixelShader* Rainbows::GetPS()
-{
-	if (!pixelShader && !shaderCompileFailed) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::terrainBlending.loaded)
-			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-		if (globals::features::physicalSky.loaded)
-			defines.push_back({ "PHYSICAL_SKY", nullptr });
-		if (globals::features::exponentialHeightFog.loaded)
-			defines.push_back({ "EXP_HEIGHT_FOG", nullptr });
-		pixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Rainbows\\RainbowsPS.hlsl", defines, "ps_5_0")));
-		shaderCompileFailed = !pixelShader;
-	}
-	return pixelShader.get();
-}
-
 void Rainbows::PostPostLoad()
 {
-	stl::detour_thunk<BSShaderAccumulator_RenderEffects>(REL::RelocationID(99940, 106585));
-	logger::info("[Rainbows] Installed hooks");
+	Snapshot::RegisterCapture(&Rainbows::Capture);
+}
+
+void Rainbows::SetupResources()
+{
+	using namespace RenderGraph::Frame;
+	program = WorldOverlays::DeclareRaster("Rainbows", [] {
+		return RasterProgram::Desc{ .pixelSource = "Rainbows/RainbowsPS.hlsl",
+			.vertexSource = "Rainbows/RainbowsVS.hlsl",
+			.languageVersion = L"2018",
+			.constantWords = ShaderBindings::Words<PushBlock>(),
+			.defines = RenderGraph::AnchorPasses::Defines(WorldOverlays::SkyDefines()),
+			.targets = { { .format = WorldOverlays::MainFormat(), .blend = WorldOverlays::AdditiveBlend() } } };
+	});
+
+	WorldOverlays::SetupSky();
+	const auto sampler = std::make_shared<org::OwnedDescriptorBinding>(ShaderBindings::Sampler(ShaderBindings::SamplerPreset::LinearClamp));
+	const auto latch = RenderGraph::MakeLatch("cs.rainbows.latch", sizeof(FrameData) + kLutBytes);
+	const auto gate = RenderGraph::RunGate::Create("cs.rainbows.gate", 1);
+	client = DeclareClient<ClientKey>(
+		kClientId, WorldOverlays::SkyDependencies(),
+		[this](const Inputs& a_in) -> std::optional<ClientKey> { return ClientKey{ program.For(a_in), WorldOverlays::SkyAt(a_in) }; },
+		[sampler, latch, gate](const ClientKey& a_key, FrameAnchors::ClientDesc& a_client) {
+			using namespace RenderGraph::AnchorPasses;
+			Builder builder(FrameAnchors::Anchor::EngineDraws, kClientId, WorldOverlays::kRainbows, latch, gate);
+			builder.Add(Draw{ .name = "draw",
+				.program = a_key.program,
+				.bindings = { Bind::Shared(), Bind::Srv(WorldOverlays::MainDepth()), Bind::Handle(sampler->Index()), Bind::Table(), Bind::Latch(0) },
+				.target = WorldOverlays::MainColour(),
+				.gate = 0,
+				.table = WorldOverlays::SkyTable(a_key.reads) });
+			a_client.id = kClientId;
+			a_client.sharedConstants = true;
+			a_client.passes = builder.TakeOrFatal("Rainbows");
+			a_client.gates = { gate };
+			a_client.active = [] { return WorldOverlays::Running() && Snapshot::CurrentBlock<Block>(); };
+			a_client.commit = [latch, gate](const FrameAnchors::Point&) {
+				const auto* block = Snapshot::CurrentBlock<Block>();
+				if (!block || !block->lut)
+					return;
+				const auto run = RenderGraph::RunGate::Current();
+				latch->WriteValue(run, 0, block->frame);
+				latch->Write(run, sizeof(FrameData), std::as_bytes(std::span(*block->lut)));
+				gate->OpenDraw(0);
+				globals::features::rainbows.renderedFrames.fetch_add(1, std::memory_order_relaxed);
+			};
+			return true;
+		});
+}
+
+void Rainbows::Prepass()
+{
+	WorldOverlays::ObserveSky();
 }
 
 void Rainbows::EndShower()
@@ -231,8 +192,8 @@ void Rainbows::EndShower()
 
 void Rainbows::UpdateWeather(float a_deltaTime)
 {
-	auto* sky = globals::game::sky;
-	auto* calendar = RE::Calendar::GetSingleton();
+	auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
+	auto* calendar = CS_ENGINE_READ(Calendar, CapturePoint, RE::Calendar::GetSingleton());
 	const bool exterior = sky && sky->mode.get() == RE::Sky::Mode::kFull && !sky->flags.any(RE::Sky::Flags::kHideSky);
 
 	float rain = 0.0f;
@@ -286,140 +247,61 @@ void Rainbows::UpdateWeather(float a_deltaTime)
 		visibility = 0.0f;
 }
 
-void Rainbows::Prepass()
+void Rainbows::Capture(Snapshot::Builder& a_builder)
 {
-	if (!settings.Enabled || globals::state->isLoadingMenuOpen) {
-		visibility = 0.0f;
-		lastGameHours = -1.0f;
-		EndShower();
+	auto& self = globals::features::rainbows;
+	if (!self.loaded)
+		return;
+	const std::scoped_lock lock(self.settingsLock);
+	const auto& settings = self.settings;
+	const auto& menus = a_builder.Built().menus;
+	if (!settings.Enabled || menus.loading) {
+		self.visibility = 0.0f;
+		self.lastGameHours = -1.0f;
+		self.EndShower();
 		return;
 	}
 	// Built here rather than on the first frame that draws a bow, where the 5-20 ms would show as a hitch.
-	BuildLut();
-	UpdateWeather(std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, 0.1f));
+	self.BuildLut();
+	self.UpdateWeather(std::clamp(CS_ENGINE_READ(Timer, CapturePoint, RE::GetSecondsSinceLastFrame()), 0.0f, 0.1f));
+
+	if (settings.Strength <= 0.0f || self.visibility <= 0.0f || menus.map)
+		return;
+	if (auto water = CS_ENGINE_READ(Water, CapturePoint, RE::TESWaterSystem::GetSingleton()); water && water->playerUnderwater)
+		return;
+
+	Block block{ .lut = self.lut };
+	block.frame.FogParams = WorldOverlays::CaptureFog();
+	block.frame.Intensity = settings.Strength * kPeakAlbedo * self.visibility;
+	block.frame.FogAbsorption = settings.FogAbsorption;
+	block.frame.MoonIntensity = settings.Moonbows ? 1.0f : 0.0f;
+	block.frame.AngleToLut = 180.0f / (kLutMaxDegrees * std::numbers::pi_v<float>);
+	block.frame.RainHeight = kRainHeight;
+	block.frame.RainExtent = kRainExtent;
+	block.frame.RainDensity = kRainDensity;
+	block.frame.RainStart = self.rainStart;
+	a_builder.Set(std::move(block));
 }
 
 void Rainbows::BuildLut()
 {
 	const LutKey key{ settings.DropSize, settings.SecondaryBow, settings.InnerGlow };
-	if (key == lutKey || !lut)
+	if (key == lutKey)
 		return;
 
 	std::vector<RainbowOptics::RGB> profile;
 	RainbowOptics::BuildProfile(settings.DropSize, settings.SecondaryBow, settings.InnerGlow, kLutSize, kLutMaxDegrees, profile);
 	const float scale = 1.0f / ReferencePeak();
-	std::vector<float4> texels(profile.size());
-	for (size_t i = 0; i < profile.size(); ++i)
-		texels[i] = float4{ profile[i].r * scale, profile[i].g * scale, profile[i].b * scale, 0.0f };
-
-	globals::d3d::context->UpdateSubresource(lut->resource.get(), 0, nullptr, texels.data(), static_cast<UINT>(texels.size() * sizeof(float4)), 0);
+	auto texels = std::make_shared<std::array<float4, kLutSize>>();
+	for (size_t i = 0; i < std::min<size_t>(profile.size(), kLutSize); ++i)
+		(*texels)[i] = float4{ profile[i].r * scale, profile[i].g * scale, profile[i].b * scale, 0.0f };
+	lut = std::move(texels);
 	lutKey = key;
-}
-
-void Rainbows::Render(RE::BSShaderAccumulator* a_accumulator)
-{
-	if (!loaded || !a_accumulator || !settings.Enabled || settings.Strength <= 0.0f || visibility <= 0.0f)
-		return;
-
-	auto state = globals::state;
-	if (!state || !state->inWorld || state->isMapMenuOpen)
-		return;
-	if (auto water = RE::TESWaterSystem::GetSingleton(); water && water->playerUnderwater)
-		return;
-	if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
-		return;
-
-	auto smState = globals::game::smState;
-	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || a_accumulator->GetRuntimeData().activeShadowSceneNode != smState->shadowSceneNode[0])
-		return;
-
-	if (lastRenderedFrame == state->frameCount)
-		return;
-	lastRenderedFrame = state->frameCount;
-
-	Draw();
-}
-
-void Rainbows::Draw()
-{
-	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	if (!context || !renderer || !frameConstants || !lut || lutKey.dropSize < 0.0f)
-		return;
-
-	auto vs = GetVS();
-	auto ps = GetPS();
-	if (!vs || !ps)
-		return;
-
-	auto mainTarget = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
-	auto sceneDepth = Util::GetCurrentSceneDepthSRV(false);
-	if (!mainTarget.RTV || !mainTarget.texture || !sceneDepth)
-		return;
-
-	D3D11_TEXTURE2D_DESC textureDesc{};
-	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
-	const float2 resolution = Util::RenderSize();
-
-	FrameData frameData{};
-	if (auto smState = globals::game::smState) {
-		if (auto sceneNode = smState->shadowSceneNode[0]) {
-			if (auto& fog = sceneNode->GetRuntimeData().fogProperty) {
-				const float range = fog->farDistance - fog->nearDistance;
-				if (range > 1.0f && std::isfinite(range))
-					frameData.FogParams = float4{ fog->nearDistance / range, 1.0f / range, std::max(fog->power, 0.0f), std::clamp(fog->clamp, 0.0f, 1.0f) };
-			}
-		}
-	}
-	frameData.RenderSize = resolution;
-	frameData.Intensity = settings.Strength * kPeakAlbedo * visibility;
-	frameData.FogAbsorption = settings.FogAbsorption;
-	frameData.MoonIntensity = settings.Moonbows ? 1.0f : 0.0f;
-	frameData.AngleToLut = 180.0f / (kLutMaxDegrees * std::numbers::pi_v<float>);
-	frameData.RainHeight = kRainHeight;
-	frameData.RainExtent = kRainExtent;
-	frameData.RainDensity = kRainDensity;
-	frameData.RainStart = rainStart;
-	frameConstants->Update(frameData);
-
-	auto profiler = globals::profiler;
-	profiler->BeginPass("Rainbows");
-
-	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
-	context->RSSetViewports(1, &viewport);
-
-	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
-	context->OMSetRenderTargets(1, &renderTarget, nullptr);
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
-	context->OMSetDepthStencilState(depthStencilState.get(), 0);
-	context->RSSetState(rasterizerState.get());
-	context->IASetInputLayout(nullptr);
-	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-	ID3D11Buffer* frameBuffer = frameConstants->CB();
-	ID3D11Buffer* perFrame = *globals::game::perFrame.get();
-	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	ID3D11ShaderResourceView* resources[2] = { sceneDepth, lut->srv.get() };
-	ID3D11SamplerState* sampler = linearSampler.get();
-
-	context->VSSetShader(vs, nullptr, 0);
-	context->VSSetConstantBuffers(12, 1, &perFrame);
-	context->PSSetConstantBuffers(0, 1, &frameBuffer);
-	context->PSSetConstantBuffers(5, 2, sharedBuffers);
-	context->PSSetConstantBuffers(12, 1, &perFrame);
-	context->PSSetShaderResources(0, 2, resources);
-	context->PSSetSamplers(0, 1, &sampler);
-	context->PSSetShader(ps, nullptr, 0);
-
-	context->Draw(3, 0);
-
-	profiler->EndPass();
-
-	debug.renderedFrames++;
 }
 
 void Rainbows::DrawSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	Util::HoverTip(T(TKEY("enabled_tooltip"), "Rainbows form when sunlight falls on rain: as a shower passes, opposite the sun, and only outdoors."));
 
@@ -459,6 +341,7 @@ void Rainbows::DrawDebugSection()
 	Util::DebugSection section;
 	if (!section)
 		return;
+	const std::scoped_lock lock(settingsLock);
 
 	ImGui::Checkbox(T(TKEY("preview"), "Preview"), &preview);
 	Util::HoverTip(T(TKEY("preview_tooltip"), "Shows the bow now, in any weather, while checked. Outdoors only, and only where the sun or moon is low enough for it to be in view."));
@@ -471,11 +354,12 @@ void Rainbows::DrawDebugSection()
 	ImGui::Text("%s: %.2f", T(TKEY("debug_sunshine"), "Sunshine"), debug.sunshine);
 	ImGui::Text("%s: %s", T(TKEY("debug_has_bow"), "Shower has a bow"), showerActive ? (showerHasBow ? T(TKEY("yes"), "Yes") : T(TKEY("no"), "No")) : "-");
 	ImGui::Text("%s: %.3f", T(TKEY("debug_visibility"), "Visibility"), visibility);
-	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
+	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), renderedFrames.load(std::memory_order_relaxed));
 }
 
 void Rainbows::LoadSettings(json& o_json)
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = o_json;
 	const Settings defaults{};
 	auto sanitize = [](float& a_value, float a_default, float a_min, float a_max) {
@@ -497,6 +381,7 @@ void Rainbows::SaveSettings(json& o_json)
 
 void Rainbows::RestoreDefaultSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = {};
 }
 

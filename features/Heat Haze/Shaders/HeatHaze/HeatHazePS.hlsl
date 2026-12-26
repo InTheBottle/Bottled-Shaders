@@ -1,15 +1,4 @@
-#include "Common/FrameBuffer.hlsli"
-#include "Common/SharedData.hlsli"
 #include "HeatHaze/Common.hlsli"
-
-Texture2D<float4> SceneColor : register(t0);
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> SceneDepth : register(t1);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t1);
-#endif
-
-SamplerState LinearSampler : register(s0);
 
 static const float ForegroundMargin = 8.0;
 static const float MaxOffset = 0.006;
@@ -53,12 +42,12 @@ float4 main(HeatHaze::Interpolants input) : SV_Target
 	if (sceneViewDepth < input.ViewDepth - ForegroundMargin)
 		discard;
 
-	float2 noiseCoord = float2(across * 1.4, height * 4.5 - HeatHaze::Time * 1.1) + input.Seed * 37.0;
-	float2 offset = Shimmer(noiseCoord) * mask * HeatHaze::Strength * DistortionScale / max(input.ViewDepth, 24.0);
+	float2 noiseCoord = float2(across * 1.4, height * 4.5 - ORG_CB(Frame).Time * 1.1) + input.Seed * 37.0;
+	float2 offset = Shimmer(noiseCoord) * mask * ORG_CB(Frame).Strength * DistortionScale / max(input.ViewDepth, 24.0);
 	offset = clamp(offset, -MaxOffset, MaxOffset);
 
 	float2 screenUV = input.Position.xy * SharedData::BufferDim.zw;
-	float2 sampleUV = min(saturate(screenUV + offset), HeatHaze::UVMax);
+	float2 sampleUV = min(saturate(screenUV + offset), FrameBuffer::DynamicResolutionParams1.xy - SharedData::BufferDim.zw);
 
 	float sampleViewDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(sampleUV * SharedData::BufferDim.xy, 0)));
 	if (sampleViewDepth < input.ViewDepth - ForegroundMargin)

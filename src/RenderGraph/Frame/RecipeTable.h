@@ -213,6 +213,7 @@ namespace RenderGraph::Frame::Recipes::Table
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.skeleton.frame@image-space", "cs.engine.imagespace.world.water" } },
 				// The post-water composite of the medium into kMAIN, after the water is blended in (ViewAtmosphere's post-water hook).
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.view-atmosphere.composite" } },
+				{ .anchor = Anchor::EngineDraws, .clients = { "cs.night-sky", "cs.rainbows", "cs.lightning", "cs.heat-haze" } },
 				// The holes and membranes of block-out hosts, after the water and right before DCLF's forward epoch draws the hosts
 				// (MenuScenesMembranes.cpp, RenderWorldBlockOut).
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.menu-scenes.world-block-out" } },
@@ -241,6 +242,7 @@ namespace RenderGraph::Frame::Recipes::Table
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.water.surface" } },
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.skeleton.frame@image-space", "cs.engine.imagespace.world.water" } },
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.view-atmosphere.composite" } },
+				{ .anchor = Anchor::EngineDraws, .clients = { "cs.night-sky", "cs.rainbows", "cs.lightning", "cs.heat-haze" } },
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.menu-scenes.world-block-out" } },
 				{ .point = true },
 			} },
@@ -261,6 +263,7 @@ namespace RenderGraph::Frame::Recipes::Table
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.water.surface" } },
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.skeleton.frame@image-space", "cs.engine.imagespace.world.water" } },
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.view-atmosphere.composite" } },
+				{ .anchor = Anchor::EngineDraws, .clients = { "cs.night-sky", "cs.rainbows", "cs.lightning", "cs.heat-haze" } },
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.menu-scenes.world-block-out" } },
 				{ .point = true },
 			} },
@@ -286,6 +289,7 @@ namespace RenderGraph::Frame::Recipes::Table
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.skeleton.frame@image-space", "cs.engine.imagespace.world.water" } },
 				// The post-water composite of the medium into kMAIN, after the water is blended in (ViewAtmosphere's post-water hook).
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.view-atmosphere.composite" } },
+				{ .anchor = Anchor::EngineDraws, .clients = { "cs.night-sky", "cs.rainbows", "cs.lightning", "cs.heat-haze" } },
 				// The sun glare, the post-resolve's last batch.
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.sky.glare" }, .instanceCount = 2 },
 				{ .anchor = Anchor::EngineQueries, .clients = { "cs.sky.sun" }, .instanceCount = 2 },
@@ -307,6 +311,7 @@ namespace RenderGraph::Frame::Recipes::Table
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.water.surface" } },
 				{ .anchor = Anchor::ImageSpace, .clients = { "cs.engine.skeleton.frame@image-space", "cs.engine.imagespace.world.water" } },
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.view-atmosphere.composite" } },
+				{ .anchor = Anchor::EngineDraws, .clients = { "cs.night-sky", "cs.rainbows", "cs.lightning", "cs.heat-haze" } },
 				// The sun glare, the post-resolve's last batch.
 				{ .anchor = Anchor::EngineDraws, .clients = { "cs.sky.glare" }, .instanceCount = 2 },
 				{ .anchor = Anchor::EngineQueries, .clients = { "cs.sky.sun" }, .instanceCount = 2 },
