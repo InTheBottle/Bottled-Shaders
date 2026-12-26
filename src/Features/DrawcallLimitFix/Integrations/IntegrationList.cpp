@@ -20,6 +20,7 @@
 #include "Features/DrawcallLimitFix/Integrations/ScreenSpaceShadows/ScreenSpaceShadows.h"
 #include "Features/DrawcallLimitFix/Integrations/Skylighting/Skylighting.h"
 #include "Features/DrawcallLimitFix/Integrations/SnowCover/SnowCover.h"
+#include "Features/DrawcallLimitFix/Integrations/SnowDeformation/SnowDeformation.h"
 #include "Features/DrawcallLimitFix/Integrations/SubsurfaceScattering/SubsurfaceScattering.h"
 #include "Features/DrawcallLimitFix/Integrations/TerrainBlending/TerrainBlending.h"
 #include "Features/DrawcallLimitFix/Integrations/TerrainHelper/TerrainHelper.h"
@@ -67,6 +68,7 @@ namespace DCLF::Integrations
 			WetnessEffects::Integration(),
 			SnowCover::Integration(),
 			NightEye::Integration(),
+			SnowDeformation::Integration(),
 		};
 		return kIntegrations;
 	}

@@ -93,6 +93,10 @@ public:
 	 */
 	SkylightingCB GetCommonBufferData(bool a_inWorld);
 
+	// What GetCommonBufferData last gave in the world and the eye it is relative to, for passes that read the probes before the world pass fills it. Render owner.
+	std::optional<SkylightingCB> worldSettings;
+	RE::NiPoint3 worldEye;
+
 	/** @brief The probe update runs this frame: the next one counts the grid's movement (ValidMargin) from here. Render owner. */
 	void NoteProbesUpdated()
 	{

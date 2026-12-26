@@ -182,6 +182,19 @@ struct DrawcallLimitFix : Feature
 
 	/** @brief Any thread, lock-free. A material was written in place by code that bypasses the hooked writers, such as CS's PBR materials. */
 	static void NoteMaterialWritten(const RE::BSShaderMaterial* a_material);
+	/** @brief A triangle list with 16-bit indices, in the vertex layout of the geometry it stands in for. */
+	struct GeometryMesh
+	{
+		winrt::com_ptr<ID3D11Buffer> vertices;
+		winrt::com_ptr<ID3D11Buffer> indices;
+		std::uint64_t vertexDesc = 0;
+		std::uint32_t vertexCount = 0;
+		std::uint32_t triangleCount = 0;
+	};
+	/** @brief Main thread. Draws a geometry with a_mesh in place of its own, or with its own again for null. The caller holds the geometry while it has one. */
+	static void SetGeometryMesh(const RE::BSGeometry& a_geometry, const GeometryMesh* a_mesh);
+	/** @brief Render thread. Heap indices of Snow Deformation's trail map, far trail map and blanket. False when one is not published. */
+	static bool SnowDeformationMaps(std::array<std::uint32_t, 3>& a_out);
 	/** @brief Calls NoteMaterialWritten when the scope ends, for in-place rewrites with early returns. */
 	struct MaterialWriteScope
 	{

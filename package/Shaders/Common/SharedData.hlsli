@@ -929,7 +929,12 @@ namespace SharedData
 
 	struct SnowBlanketSettings
 	{
-		float4 Fade;  // Blanket centre in world units, then the player fade's scale and offset; zero while off
+		float4 Fade;    // Blanket centre in world units, then the player fade's scale and offset; zero while off
+		float4 Fine;    // Fine trail map's window: its origin in world units in xy, 1 in w while valid
+		float4 Coarse;  // As Fine, for the coarse trail map
+		int4 Texels;    // Texel the origin is stored at: fine in xy, coarse in zw
+		uint4 Maps;     // Heap indices of the fine map, the coarse map and the blanket, then SnowDeformation's flags
+		float4 Eye;     // Camera in world units, then 1 / blanket height; zero in w while the blanket is off
 	};
 
 	struct ProceduralAuroraSettings

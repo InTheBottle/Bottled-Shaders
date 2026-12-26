@@ -46,7 +46,7 @@ namespace Skylighting
 		SharedData::SkylightingSettings Settings;
 	}
 #	define SKYLIGHTING_SETTINGS Skylighting::Settings
-#else
+#elif !defined(SKYLIGHTING_SETTINGS)
 #	define SKYLIGHTING_SETTINGS SharedData::skylightingSettings
 #endif
 

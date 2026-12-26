@@ -29,6 +29,7 @@
 #include "SceneRenderer/EngineAccess/HookSites.h"
 #include "SceneRenderer/EngineAccess/RenderThreadBudget.h"
 #include "SceneRenderer/EngineAccess/ShellState.h"
+#include "SceneRenderer/Extensions/MeshOverrides.h"
 #include "SceneRenderer/Extensions/Registry.h"
 #include "SceneRenderer/Extensions/ShadowViews.h"
 #include "SceneRenderer/Extensions/Views.h"
@@ -49,6 +50,7 @@
 #include "Features/DrawcallLimitFix/Features/Shadows/Native/NativeCasters.h"
 #include "Features/DrawcallLimitFix/Features/Water/Port/WaterPort.h"
 #include "Features/DrawcallLimitFix/Integrations/IntegrationList.h"
+#include "Features/DrawcallLimitFix/Integrations/SnowDeformation/SnowDeformation.h"
 #include "Features/DrawcallLimitFix/Schedule/Schedule.h"
 #include "Features/Skylighting.h"
 #include "HangWatchdog.h"
@@ -958,6 +960,18 @@ void DrawcallLimitFix::NoteMaterialWritten(const RE::BSShaderMaterial* a_materia
 		return;
 	// CS's PBR materials reach Core through the material-write sink, like the features' write hooks.
 	SceneRenderer::Api::NoteMaterialWritten(a_material);
+}
+
+void DrawcallLimitFix::SetGeometryMesh(const RE::BSGeometry& a_geometry, const GeometryMesh* a_mesh)
+{
+	SceneRenderer::Extensions::SetMeshOverride(a_geometry, a_mesh ? std::make_shared<SceneRenderer::Extensions::MeshOverride>(a_mesh->vertices, a_mesh->indices, a_mesh->vertexDesc, a_mesh->vertexCount, a_mesh->triangleCount) : nullptr);
+	if (SceneRenderer::SceneCapture::InWorld(&a_geometry))
+		SceneRenderer::Scene::PushGeometryUpdate(&a_geometry, SceneRenderer::SceneCapture::GeometryRecord::kRenderer);
+}
+
+bool DrawcallLimitFix::SnowDeformationMaps(std::array<std::uint32_t, 3>& a_out)
+{
+	return DCLF::Integrations::SnowDeformation::MapIndices(a_out);
 }
 
 namespace

@@ -283,6 +283,7 @@ namespace SceneRenderer::Direct
 			if (a_shadow.pool && a_shadow.pool->indices)
 				(void)a_builder.IndexBuffer(*a_shadow.pool->indices);
 			(void)Extensions::DeclareGraphTextures(a_builder, Extensions::SunCasterClipIds());
+			(void)Extensions::DeclareGraphTextures(a_builder, Extensions::ShadowTextureIds());
 		}
 
 		// shadow: every shadow view and occlusion map, into the imported maps.

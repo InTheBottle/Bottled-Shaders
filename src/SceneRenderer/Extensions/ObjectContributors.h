@@ -431,6 +431,10 @@ namespace SceneRenderer::Extensions
 	void SetSunCasterClipIds(std::span<const std::string_view> a_ids);
 	/** @brief Any thread, after install. */
 	std::span<const std::string_view> SunCasterClipIds();
+	/** @brief Any thread, at install. The published ids of textures shadow vertex stages read by heap index, declared as reads as SunCasterClipIds are. */
+	void SetShadowTextureIds(std::span<const std::string_view> a_ids);
+	/** @brief Any thread, after install. */
+	std::span<const std::string_view> ShadowTextureIds();
 	/** @brief Any thread, after InstallFeatures. The feature bits a sun view can drop its casters by. */
 	inline std::uint32_t SunCasterExclusionBits() { return RegisteredLightingJoinRules().sunCasterExclusions; }
 	/** @brief The record flags paired with a_objectFlags' Lighting object flags. */

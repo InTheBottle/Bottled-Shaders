@@ -1,4 +1,26 @@
+#define ORG_SHARED_CONSTANTS
+#include "Common/OrgResources.hlsli"
+
+#define SNOW_UPDATE_RESOURCES(X)                        \
+	X(SHARED, ConstantBuffer, Shared, 0)                \
+	X(SRV, Texture2D<float>, SnowMapTexture, 1)         \
+	X(EXTERN, Texture2D<float>, PlacedWater, 0)         \
+	X(EXTERN, Texture3D<sh2>, SkylightingProbeArray, 2) \
+	X(SRV, Texture2D<float>, BlanketRaise, 4)           \
+	X(SRV, Texture2D<float>, FieldBefore, 5)            \
+	X(SRV, Texture2D<float>, CoarseField, 6)            \
+	X(SRV, Texture2D<float4>, LandGrid, 7)              \
+	X(UAV, RWTexture2D<float>, Field, 0)                \
+	X(SAMPLER, SamplerState, LinearSampler, 0)          \
+	X(SAMPLER, SamplerState, FieldSampler, 1)           \
+	X(CBUFFER, SnowUpdate, Params, 0)                   \
+	X(CBUFFER, SnowWorld, World, 1)                     \
+	X(CBUFFER, SnowTiles, Tiles, 2)
+ORG_PUSH_BLOCK(SNOW_UPDATE_RESOURCES(ORG_HANDLE))
+
 #include "SnowDeformation/UpdateParams.hlsli"
+SNOW_UPDATE_RESOURCES(ORG_RESOURCE)
+
 #include "SnowDeformation/Coverage.hlsli"
 #include "SnowDeformation/Surface.hlsli"
 
@@ -13,15 +35,6 @@ static const float SurfaceRimNoise[4] = { 1.0, 0.3, 0.6, 0.4 };
 static const float SurfaceReposeSlope[4] = { 1.19175, 2.0, 0.67, 1.0 };
 static const float SurfaceReposeRate[4] = { 1.0, 0.3, 1.5, 1.0 };
 
-StructuredBuffer<int4> TileList : register(t3);
-Texture2D<float> BlanketRaise : register(t4);
-Texture2D<float> FieldBefore : register(t5);
-Texture2D<float> CoarseField : register(t6);
-Texture2D<float4> LandGrid : register(t7);
-SamplerState FieldSampler : register(s1);
-
-RWTexture2D<float> Field : register(u0);
-
 float BeforeAt(int2 texel)
 {
 	return FieldBefore.Load(int3(texel & (FIELD_TEXELS - 1), 0));
@@ -35,9 +48,9 @@ float RaiseAt(float2 worldPosition, float2 windowPosition)
 float RoadAt(float2 worldPosition)
 {
 	float road = 0.0;
-	[branch] if (BlanketShape.y > 0.5)
+	[branch] if (ORG_CB(Params).BlanketShape.y > 0.5)
 	{
-		const uint2 inside = uint2((int2)floor(worldPosition * (1.0 / BLANKET_CELL)) - BlanketCell.xy);
+		const uint2 inside = uint2((int2)floor(worldPosition * (1.0 / BLANKET_CELL)) - ORG_CB(Params).BlanketCell.xy);
 		[branch] if (all(inside < BLANKET_TEXELS - 1))
 			road = LandGrid.SampleLevel(FieldSampler, worldPosition * (1.0 / (BLANKET_CELL * BLANKET_TEXELS)) + 0.5 / BLANKET_TEXELS, 0).w;
 	}
@@ -103,7 +116,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 }
 
 [numthreads(8, 8, 1)] void main(uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex) {
-	const int4 entry = TileList[groupID.y];
+	const int4 entry = ORG_CB(Tiles).Entries[groupID.y];
 	const uint2 slot = uint2(entry.x & 0xFF, (entry.x >> 8) & 0xFF);
 	const uint flags = ((uint)entry.x >> 16) & 0xFF;
 	const bool clear = (flags & FLAG_CLEAR) != 0;
@@ -114,19 +127,19 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 
 	const int2 tileCell = entry.yz * TILE_TEXELS;
 	const int2 cell = tileCell + int2(inTile);
-	const float cellSize = Control.z;
-	const float2 windowPosition = float2(cell - OriginCell.xy) * cellSize;
+	const float cellSize = ORG_CB(Params).Control.z;
+	const float2 windowPosition = float2(cell - ORG_CB(Params).OriginCell.xy) * cellSize;
 	const float2 worldPosition = float2(cell) * cellSize;
 
 	if (groupIndex < STAMP_WORDS)
 		gsHits[groupIndex] = 0;
 	GroupMemoryBarrierWithGroupSync();
 
-	const float2 groupLow = float2(tileCell + int2(block * 8) - OriginCell.xy - 1) * cellSize;
+	const float2 groupLow = float2(tileCell + int2(block * 8) - ORG_CB(Params).OriginCell.xy - 1) * cellSize;
 	const float2 groupHigh = groupLow + 10.0 * cellSize;
-	const uint count = clear ? 0 : min((uint)Control.y, (uint)MAX_STAMPS);
+	const uint count = clear ? 0 : min((uint)ORG_CB(Params).Control.y, (uint)MAX_STAMPS);
 	for (uint candidate = groupIndex; candidate < count; candidate += 64) {
-		const float4 bounds = StampBounds[candidate];
+		const float4 bounds = ORG_CB(Params).StampBounds[candidate];
 		if (all(groupHigh >= bounds.xy) && all(groupLow <= bounds.zw))
 			InterlockedOr(gsHits[candidate >> 5], 1u << (candidate & 31));
 	}
@@ -140,11 +153,11 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		{
 			const float before = BeforeAt(int2(texel));
 			surfaceKind = SurfaceOf(before);
-			height = before * SurfaceKeep[surfaceKind];
+			height = before * ORG_CB(Params).SurfaceKeep[surfaceKind];
 		}
-		else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5)
+		else if ((flags & FLAG_SEED) != 0 && ORG_CB(Params).Options.z > 0.5)
 		{
-			const float2 coarseTexel = ((windowPosition + Coarse.xy) * Coarse.z + float2(OriginCell.zw) + 0.5) * (1.0 / FIELD_TEXELS);
+			const float2 coarseTexel = ((windowPosition + ORG_CB(Params).Coarse.xy) * ORG_CB(Params).Coarse.z + float2(ORG_CB(Params).OriginCell.zw) + 0.5) * (1.0 / FIELD_TEXELS);
 			height = CoarseField.SampleLevel(FieldSampler, coarseTexel, 0);
 			surfaceKind = SurfaceOf(CoarseField.Load(int3((int2)floor(coarseTexel * FIELD_TEXELS) & (FIELD_TEXELS - 1), 0)));
 		}
@@ -172,19 +185,19 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const uint i = word * 32 + firstbitlow(hits);
 		hits &= hits - 1;
 
-		const float4 bounds = StampBounds[i];
+		const float4 bounds = ORG_CB(Params).StampBounds[i];
 		if (any(windowPosition < bounds.xy) || any(windowPosition > bounds.zw))
 			continue;
 
-		const float4 stamp = Stamps[i];
-		const float4 shape = StampShape[i];
-		const float4 motion = StampMotion[i];
-		const float4 surface = StampSurface[i];
+		const float4 stamp = ORG_CB(Params).Stamps[i];
+		const float4 shape = ORG_CB(Params).StampShape[i];
+		const float4 motion = ORG_CB(Params).StampMotion[i];
+		const float4 surface = ORG_CB(Params).StampSurface[i];
 
 		const uint ground = surface.z > 1.5 ? (uint)(surface.z - 0.5) : SURFACE_SNOW;
 		const float halfLength = max(stamp.z, 1e-3);
 		const float distance = StampDistance(SweptDelta(windowPosition, stamp.xy, motion.xy), stamp, shape);
-		const float press = 1.0 - smoothstep(halfLength * (ground != SURFACE_SNOW ? SurfaceShoulder[ground] : Control.w), halfLength, distance);
+		const float press = 1.0 - smoothstep(halfLength * (ground != SURFACE_SNOW ? SurfaceShoulder[ground] : ORG_CB(Params).Control.w), halfLength, distance);
 
 		[branch] if (surface.z > 0.5 && surface.z < 1.5)
 		{
@@ -197,7 +210,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		}
 
 		float rim = 0.0;
-		const float rimSpan = halfLength * Shape.x;
+		const float rimSpan = halfLength * ORG_CB(Params).Shape.x;
 		[branch] if (shape.w > 0.0 && rimSpan > 0.0)
 		{
 			const float u = (distance - halfLength) / (distance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
@@ -210,8 +223,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 
 		if (!noiseReady) {
 			noiseReady = true;
-			churn = Shape.z > 0.0 ? ChurnNoise(worldPosition) : 0.0;
-			rimNoise = Shape.y > 0.0 ? FractalNoise(worldPosition, 9.0) : 0.0;
+			churn = ORG_CB(Params).Shape.z > 0.0 ? ChurnNoise(worldPosition) : 0.0;
+			rimNoise = ORG_CB(Params).Shape.y > 0.0 ? FractalNoise(worldPosition, 9.0) : 0.0;
 		}
 		if (snowCover < 0.0)
 			snowCover = SnowCoverAt(worldPosition, windowPosition, surface.x, surface.y);
@@ -230,8 +243,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		}
 		if (keep < 0.0)
 			keep = 1.0 - RoadAt(worldPosition);
-		const float rimShape = rim * max(1.0 + Shape.y * SurfaceRimNoise[stampKind] * rimNoise, 0.0);
-		const float pressShape = stamp.w * press * max(1.0 + Shape.z * SurfaceChurn[stampKind] * churn, 0.0);
+		const float rimShape = rim * max(1.0 + ORG_CB(Params).Shape.y * SurfaceRimNoise[stampKind] * rimNoise, 0.0);
+		const float pressShape = stamp.w * press * max(1.0 + ORG_CB(Params).Shape.z * SurfaceChurn[stampKind] * churn, 0.0);
 		const float profile = ((rimShape - pressShape) * snow - carve * press) * keep;
 		if (abs(profile) > abs(target)) {
 			target = profile;
@@ -247,15 +260,15 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		surfaceKind = targetKind;
 	}
 
-	[branch] if (melt > 0.0 && Coarse.w > 0.0)
+	[branch] if (melt > 0.0 && ORG_CB(Params).Coarse.w > 0.0)
 	{
-		const float remains = pow(max(1.0 - melt, 0.0), Coarse.w);
+		const float remains = pow(max(1.0 - melt, 0.0), ORG_CB(Params).Coarse.w);
 		height = meltFloor + (height - meltFloor) * remains;
 	}
 
-	[branch] if (!clear && !fresh && target == 0.0 && Options.w > 0.0)
+	[branch] if (!clear && !fresh && target == 0.0 && ORG_CB(Params).Options.w > 0.0)
 	{
-		const float maxStep = cellSize * (surfaceKind == SURFACE_SNOW ? Shape.w : SurfaceReposeSlope[surfaceKind]);
+		const float maxStep = cellSize * (surfaceKind == SURFACE_SNOW ? ORG_CB(Params).Shape.w : SurfaceReposeSlope[surfaceKind]);
 		const float n0 = BeforeAt(int2(texel) + int2(-1, 0));
 		const float n1 = BeforeAt(int2(texel) + int2(1, 0));
 		const float n2 = BeforeAt(int2(texel) + int2(0, -1));
@@ -264,7 +277,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		pull += sign(n1 - height) * max(abs(n1 - height) - maxStep, 0.0);
 		pull += sign(n2 - height) * max(abs(n2 - height) - maxStep, 0.0);
 		pull += sign(n3 - height) * max(abs(n3 - height) - maxStep, 0.0);
-		height += pull * 0.25 * saturate(Options.w * SurfaceReposeRate[surfaceKind]);
+		height += pull * 0.25 * saturate(ORG_CB(Params).Options.w * SurfaceReposeRate[surfaceKind]);
 	}
 
 	Field[texel] = clear ? 0.0 : WithSurface(height, surfaceKind);

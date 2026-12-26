@@ -32,6 +32,7 @@
 #include "Features/ExtendedMaterials.h"
 #include "Features/FurShells.h"
 #include "Features/InteriorSun.h"
+#include "Features/SnowDeformation.h"
 #include "Features/LightLimitFix.h"
 #include "Features/RenderDoc.h"
 #include "Features/SoftBody.h"
@@ -841,6 +842,9 @@ namespace SIE
 			// The sun's mask and its casters read the window entry maps.
 			if (globals::features::interiorSun.loaded && InteriorSunWindows::Wanted()) {
 				defines[lastIndex++] = { "INTERIOR_SUN_WINDOWS", nullptr };
+			}
+			if (globals::features::snowDeformation.loaded) {
+				defines[lastIndex++] = { "SNOW_DEFORMATION", nullptr };
 			}
 
 			defines[lastIndex++] = { nullptr, nullptr };

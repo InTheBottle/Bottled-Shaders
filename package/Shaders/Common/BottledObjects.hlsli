@@ -17,6 +17,9 @@ namespace BottledObject
 	static const uint NightEyeEnemy = 1u << 17;
 	static const uint NightEyeAlly = 1u << 18;
 	static const uint NightEyeMaskShift = 19;
+	static const uint SnowLand = 1u << 24;
+	static const uint SnowLandDecal = 1u << 25;
+	static const uint SnowBloodPool = 1u << 26;
 
 	uint Bits()
 	{

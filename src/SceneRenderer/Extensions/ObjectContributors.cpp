@@ -84,6 +84,7 @@ namespace SceneRenderer::Extensions
 		bool sunWindowMapsPending = false;  // render thread
 		std::vector<std::pair<std::uint32_t, CasterClipTexture>> frameCasterClipTextures;  // render thread, by slot
 		std::vector<std::string_view> sunCasterClipIds;  // written at install
+		std::vector<std::string_view> shadowTextureIds;  // written at install
 		CasterCulling (*casterCullingRule)() = nullptr;  // written at install
 	}
 
@@ -111,6 +112,8 @@ namespace SceneRenderer::Extensions
 	}
 	void SetSunCasterClipIds(std::span<const std::string_view> a_ids) { sunCasterClipIds.assign(a_ids.begin(), a_ids.end()); }
 	std::span<const std::string_view> SunCasterClipIds() { return sunCasterClipIds; }
+	void SetShadowTextureIds(std::span<const std::string_view> a_ids) { shadowTextureIds.assign(a_ids.begin(), a_ids.end()); }
+	std::span<const std::string_view> ShadowTextureIds() { return shadowTextureIds; }
 
 	std::uint32_t FeatureObjectBitsOf(const Api::LightingJoinView& a_view, bool a_port)
 	{

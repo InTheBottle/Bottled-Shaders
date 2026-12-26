@@ -151,7 +151,8 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 	const bool left = probesStale || std::abs(moved.x) >= dims[0] || std::abs(moved.y) >= dims[1] || std::abs(moved.z) >= dims[2];
 	const std::array<int, 3> margin = left ? dims : std::array<int, 3>{ static_cast<int>(moved.x), static_cast<int>(moved.y), static_cast<int>(moved.z) };
 
-	return {
+	worldEye = eyePosNI;
+	worldSettings = SkylightingCB{
 		.OcclusionViewProj = OcclusionTransform,
 		.ZenithViewProj = ZenithTransform,
 		.OcclusionSHBasis4Pi = occlusionFresh ? OcclusionSHBasis4Pi : float4{},
@@ -168,6 +169,7 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		.MinSpecularVisibility = settings.MinSpecularVisibility,
 		.AccumulateOcclusion = !zenithFrame
 	};
+	return *worldSettings;
 }
 
 void Skylighting::Prepass()

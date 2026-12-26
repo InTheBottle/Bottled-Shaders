@@ -212,6 +212,7 @@ namespace Snapshot
 		ExponentialHeightFog,    // Features/ExponentialHeightFog.h, ExponentialHeightFog::Block
 		WaterEffects,            // Features/WaterEffects.h, WaterEffects::Block
 		SnowCover,               // Features/SnowCover.h, SnowCover::Block
+		SnowDeformation,         // Features/SnowDeformation.h, SnowDeformation::Block
 		CapsuleShadows,          // Features/CapsuleShadows.h, CapsuleShadows::Block
 		HeatHaze,                // Features/HeatHaze.h, HeatHaze::Block
 		Rainbows,                // Features/Rainbows.h, Rainbows::Block

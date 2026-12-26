@@ -119,6 +119,11 @@ uint LightingOrgTexture(uint a_register)
 #	include "Common/NeuralRenderingCategories.hlsli"
 #endif
 #include "Common/Permutation.hlsli"
+#if defined(SNOW_DEFORMATION) && defined(DCLF_BINDLESS) && !defined(EM_VT_BAKE) && !defined(WORLD_MAP) && !defined(LOD) && !defined(LODLANDSCAPE) && !defined(LODLANDNOISE)
+#	define SNOW_DEFORMATION_LAND
+#	include "Common/BottledObjects.hlsli"
+#	include "SnowDeformation/SnowDeformation.hlsli"
+#endif
 
 // The pixel stage's pass descriptor. Under DCLF a pass carries the shadow bits the object can take (StaticShadowBits), and
 // the draw decides them as GetRenderPasses' light selection would this frame (BuildDrawsCS): ShadowDir unless its bound
@@ -607,6 +612,19 @@ VS_OUTPUT main(VS_INPUT input
 #		endif
 #	endif  // defined(LODLANDNOISE) || defined(LODLANDSCAPE)                                                                   \
 
+#	if defined(SNOW_DEFORMATION_LAND) && !defined(SKINNED)
+#		if defined(LANDSCAPE)
+	[branch] if (SnowDeformation::IsActive())
+#		else
+	[branch] if ((DCLFObjectFeatureBits(DCLFObjectIndex) & BottledObject::SnowLandDecal) != 0 && SnowDeformation::IsActive())
+#		endif
+	{
+		const DCLFPlacement snowPlacement = DCLFPlacements[DCLFObjectIndex];
+		precise float3 snowOffset = SnowDeformation::GetObjectOffset(inputPosition.xyz, snowPlacement.World[0], snowPlacement.World[1], snowPlacement.World[2]);
+		inputPosition.xyz += snowOffset;
+	}
+#	endif
+
 	precise float4 previousInputPosition = inputPosition;
 
 #	if defined(FUR_SHELLS)
@@ -667,6 +685,15 @@ VS_OUTPUT main(VS_INPUT input
 	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
 	previousWorldPosition.xyz += softBody.PreviousOffset;
 	worldPosition.xyz += softBody.Offset;
+#		endif
+
+#		if defined(SNOW_DEFORMATION_LAND)
+	[branch] if ((DCLFObjectFeatureBits(DCLFObjectIndex) & BottledObject::SnowBloodPool) != 0 && SnowDeformation::IsActive())
+	{
+		const float snowDisplacement = SnowDeformation::GetDisplacementOnLand(worldPosition.xyz + BonesPivot.xyz);
+		worldPosition.z += snowDisplacement;
+		previousWorldPosition.z += snowDisplacement;
+	}
 #		endif
 
 #		if defined(FUR_SHELLS)
@@ -2173,9 +2200,13 @@ bool UseSkylightingShadowVisibility()
 #	if defined(EM_TERRAIN_VT_OBJECTS)
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #		if defined(SNOW_COVER)
-Texture2D<float> TexSnowBlanket : register(t108);
+#			if defined(SNOW_DEFORMATION_LAND)
+#				define TexSnowBlanket SNOW_BLANKET  // Snow Deformation's own declaration of the register
+#			else
+Texture2D<float> TexSnowBlanket : register(SNOW_BLANKET_REGISTER);
+#			endif
 
-/** Height Snow Deformation lifts the loaded land by at a world position (BlanketAt in SnowDeformation/Common.hlsli). */
+/** Height Snow Deformation lifts the loaded land by at a world position (SnowDeformation::Blanket). */
 float SnowBlanketRaise(float2 worldXY)
 {
 	const float4 blanketFade = SharedData::snowBlanketSettings.Fade;
@@ -2605,6 +2636,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
 
+#	if defined(SNOW_DEFORMATION_LAND) && defined(LANDSCAPE)
+	[branch] if (SnowDeformation::IsActive())
+	{
+		const SnowDeformation::Shading snowShading = SnowDeformation::GetShading(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.TBN0, input.TBN1, input.TBN2);
+		input.LandBlendWeights2.z = snowShading.Pressed;
+		input.WorldPosition.w = 1.0 + snowShading.Buried;
+	}
+	else
+	{
+		input.LandBlendWeights2.z = 0.0;
+	}
+#	endif
+
 #	if defined(EMAT) && defined(LANDSCAPE) && defined(DCLF_BINDLESS) && !defined(DCLF_PULLED)
 	DCLFTerrainHelperFlags = DeviceLoad(uint, DeviceRefAdd(DCLFMaterialRowRef(DCLFMaterialRowAddress), kDCLFMaterialFeatureFlags), 4);  // the push data's is the layout's device address
 #	endif
@@ -2844,7 +2888,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 	float snowBuried = 0.0;
 #	if defined(LANDSCAPE) && defined(SNOW_COVER)
-	// snow deformation bury amount rides in WorldPosition.w (SnowDeformationDS.hlsl)
+	// Snow Deformation's bury amount (SnowDeformation::GetShading)
 	snowBuried = saturate(input.WorldPosition.w - 1.0);
 #	endif
 
@@ -3859,7 +3903,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					// The page albedo carries the land's vertex tint in place of the object's.
 					input.Color.rgb = lerp(input.Color.rgb, 1.0, baseBlend);
 #			if defined(SNOW_COVER)
-					snowBuried = blend * saturate(snowRaise * 0.5);  // SnowBuryDepth (SnowDeformationDS.hlsl)
+					snowBuried = blend * saturate(snowRaise * 0.5);  // SnowDeformation::SnowBuryDepth
 #			endif
 					// The page normal is tangent space on the land's basis (tangent +x, bitangent +y), rebuilt around the ground normal.
 					const float3 groundTangent = normalize(float3(1.0, 0.0, 0.0) - groundNormal * groundNormal.x);

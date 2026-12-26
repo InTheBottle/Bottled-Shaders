@@ -4366,8 +4366,8 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 			nullptr,
 			eventBuffer->srv.get(),
 			nullptr,
-			surface.blanket,
-			surface.field
+			nullptr,
+			nullptr
 		};
 		context->CSSetShaderResources(0, kCSResourceSlots, resources);
 		context->CSSetShader(spawnCS.get(), nullptr, 0);

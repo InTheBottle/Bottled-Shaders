@@ -2,14 +2,25 @@
 
 #include "Buffer.h"
 #include "Feature.h"
-#include "Utils/AsyncShaderSet.h"
+#include "Features/SnowDeformation/LandMesh.h"
+#include "Snapshot/FrameSnapshot.h"
+#include "Snapshot/Ticks.h"
+
+#include <atomic>
+#include <bitset>
+#include <memory>
+#include <mutex>
 
 struct SnowDeformation : Feature
 {
+	SnowDeformation();
+	~SnowDeformation();
+
 	virtual inline std::string GetName() override { return "Snow Deformation"; }
 	virtual std::string GetDisplayName() override { return T("feature.snow_deformation.name", "Snow Deformation"); }
 	virtual inline std::string GetShortName() override { return "SnowDeformation"; }
-	bool HasRenderGraphPort() const override { return false; }
+	virtual std::string_view GetShaderDefineName() override { return "SNOW_DEFORMATION"; }
+	virtual bool HasShaderDefine(RE::BSShader::Type a_type) override { return a_type == RE::BSShader::Type::Lighting; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSky; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
@@ -34,6 +45,12 @@ struct SnowDeformation : Feature
 	static constexpr float kBlanketCell = 64.0f;
 	static constexpr float kMaxBlanketHeight = 64.0f;
 
+	// The published ids of the maps.
+	static constexpr std::string_view kFieldId = "SnowDeformation::Field";
+	static constexpr std::string_view kFieldCoarseId = "SnowDeformation::FieldCoarse";
+	static constexpr std::string_view kBlanketId = "SnowDeformation::Blanket";
+	static constexpr std::string_view kBlanketLandId = "SnowDeformation::BlanketLand";
+
 	static_assert((kBlanketTexels & (kBlanketTexels - 1)) == 0);
 
 	static_assert((kTexels & (kTexels - 1)) == 0);
@@ -54,18 +71,32 @@ struct SnowDeformation : Feature
 		float Depth = 6.0f;
 		float Lifetime = 240.0f;
 		float TrianglePixels = 24.0f;
+		bool operator==(const Settings&) const = default;
 	};
+
+	/** @brief What the render side reads of a game update. */
+	struct Block
+	{
+		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::SnowDeformation;
+
+		bool active = false;
+		bool snowCover = false;  // Winter Cover's snow takes prints here
+		RE::FormID worldspace = 0;
+		RE::NiPoint3 position;
+		float snowfall = 0.0f;
+		float rainfall = 0.0f;
+		Settings settings;
+		bool operator==(const Block&) const = default;
+	};
+	/** @brief Game thread. Sets the block and queues the gather of what presses into the snow. */
+	static void Capture(Snapshot::Builder& a_builder);
 
 	Settings settings;
 
 	virtual void SetupResources() override;
-	virtual void ClearShaderCache() override;
 	virtual void PostPostLoad() override;
 	virtual void DataLoaded() override;
-	virtual void EarlyPrepass() override;
-	virtual void Prepass() override;
 	virtual void GameLoaded() override;
-	virtual void Reset() override;
 	virtual void DrawSettings() override;
 	virtual bool HasDebugSection() const override { return true; }
 	virtual void DrawDebugSection() override;
@@ -73,10 +104,7 @@ struct SnowDeformation : Feature
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
-	/** @brief Binds the hull and domain stages and patch topology for a routed landscape draw, after the engine has flushed its state. */
-	void ApplyDrawState();
-
-	/** @brief Updates the footprint field once per frame; called before the shadow maps so every pass of the frame sees the same field. */
+	/** @brief Updates the footprint field once per frame; called before the shadow maps. The render graph's early prepass runs it. */
 	void UpdateFieldOnce();
 
 	struct ImpactEvent
@@ -97,6 +125,8 @@ struct SnowDeformation : Feature
 
 	/** @brief Remembers a geometry decal attached to landscape so its draws follow the displaced surface. */
 	void RegisterDecal(RE::BSTempEffectGeometryDecal* a_decal);
+	/** @brief Any thread. Whether a geometry is a decal on the land. */
+	bool IsLandDecal(const void* a_geometry) const;
 
 	struct WadeEmitter
 	{
@@ -114,17 +144,24 @@ struct SnowDeformation : Feature
 		bool trail = false;
 	};
 
+	// Mirrors SnowBlanketSettings in SharedData.hlsli
 	struct alignas(16) CommonBufferData
 	{
-		float4 BlanketFade;  // Mirrors SnowBlanketSettings in SharedData.hlsli
+		float4 Fade;
+		float4 Fine;
+		float4 Coarse;
+		int32_t Texels[4];
+		uint32_t Maps[4];
+		float4 Eye;
 	};
 	STATIC_ASSERT_ALIGNAS_16(CommonBufferData);
 	CommonBufferData GetCommonBufferData() const;
 
+	/** @brief Where the maps lie in the world. The maps are read by their published ids. */
 	struct SurfaceView
 	{
-		ID3D11ShaderResourceView* blanket = nullptr;
-		ID3D11ShaderResourceView* field = nullptr;
+		bool blanket = false;
+		bool field = false;
 		int32_t blanketMinX = 0;
 		int32_t blanketMinY = 0;
 		int32_t fieldTileX = 0;
@@ -166,68 +203,10 @@ struct SnowDeformation : Feature
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
-		struct BSLightingShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct BSLightingShader_RestoreGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct BSUtilityShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct BSUtilityShader_RestoreGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct Main_RenderDepth
-		{
-			static void thunk(bool a1, bool a2);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct Main_Update
-		{
-			static void thunk();
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
 		static void Install();
 	};
 
 private:
-	enum class DrawKind
-	{
-		Lighting,
-		Depth,
-		Shadow,
-		Decal
-	};
-
-	struct DecalShaders
-	{
-		winrt::com_ptr<ID3D11HullShader> hs;
-		winrt::com_ptr<ID3D11DomainShader> ds;
-		bool failed = false;
-	};
-
-	enum class Layout : uint8_t
-	{
-		Unknown,
-		Valid,
-		Invalid
-	};
-
 	struct Stamp
 	{
 		double x = 0.0;
@@ -244,6 +223,7 @@ private:
 		float landZ = 0.0f;
 		float normalZ = 1.0f;
 		float clearance = 0.0f;
+		float coverage = 0.0f;  // the most Winter Cover snow the ground under it can have
 		RE::FormID owner = 0;
 		uint8_t kind = 0;
 		uint8_t ground = 0;
@@ -269,12 +249,6 @@ private:
 		bool applied = false;
 	};
 
-	struct ProbeFrame
-	{
-		std::vector<RE::FormID> owners;
-		bool pending = false;
-	};
-
 	struct Contact
 	{
 		const void* key = nullptr;
@@ -285,13 +259,13 @@ private:
 
 	struct CachedShape
 	{
-		RE::NiPointer<RE::bhkNiCollisionObject> object;
-		RE::NiPointer<RE::NiAVObject> owner;
+		RE::NiPointer<RE::bhkNiCollisionObject> object;  // holder: SnowDeformation.ActorShapes
+		RE::NiPointer<RE::NiAVObject> owner;  // holder: SnowDeformation.ActorShapes
 	};
 
 	struct ActorShapes
 	{
-		RE::NiPointer<RE::NiAVObject> root;
+		RE::NiPointer<RE::NiAVObject> root;  // holder: SnowDeformation.ActorShapes
 		std::vector<CachedShape> shapes;
 		uint64_t audit = 0;
 		uint64_t seen = 0;
@@ -319,8 +293,6 @@ private:
 		bool hasCap = false;
 	};
 
-	static constexpr uint32_t kProbeLatency = 3;
-
 	struct Slot
 	{
 		int32_t tileX = 0;
@@ -331,11 +303,7 @@ private:
 
 	struct Level
 	{
-		Texture2D* texture = nullptr;
-		Texture2D* activityTexture = nullptr;
 		std::array<Slot, kSlots * kSlots> slots{};
-		std::array<float, kSlots * kSlots> activity{};
-		std::array<uint16_t, (kWindowSpan + 1) * (kWindowSpan + 1)> activitySum{};
 		float cellSize = 1.0f;
 		float tileSize = 1.0f;
 		float fadeStart = 0.0f;
@@ -344,11 +312,16 @@ private:
 		int32_t windowTileY = 0;
 		int32_t prevTileX = 0;
 		int32_t prevTileY = 0;
-		float maxBound = 0.0f;
 		bool windowValid = false;
 		bool prevValid = false;
 		bool anyActive = false;
-		bool activityDirty = true;
+		bool clearPending = false;
+	};
+
+	/** @brief The land cells the trail maps change, by LandLevels::IndexOf. */
+	struct LandActivity
+	{
+		std::bitset<SnowDeformationLand::LandLevels::kSize * SnowDeformationLand::LandLevels::kSize> cells;
 	};
 
 	struct TrackedShape
@@ -360,42 +333,25 @@ private:
 		float width = 0.0f;
 	};
 
-	struct CameraKey
-	{
-		std::array<float, 16> viewProj{};
-		float4 posAdjust{};
-		uint64_t serial = 0;
-		bool clamped = false;
-		bool shadow = false;
-		bool valid = false;
-	};
-
 	struct DebugInfo
 	{
 		uint32_t stamps = 0;
 		uint32_t activeTiles = 0;
 		uint32_t dispatchedTiles = 0;
-		uint32_t depthDraws = 0;
-		uint32_t lightingDraws = 0;
-		uint32_t shadowDraws = 0;
-		uint32_t decalDraws = 0;
-		uint32_t skippedDraws = 0;
-		uint32_t layoutRejects = 0;
 		uint32_t groundStamps = 0;
 		bool snowCover = false;
 	};
 
-	bool EnsureShaders();
 	bool IsActiveContext() const;
 	bool IsSnowCoverActive() const;
-	float SnowCoverUpperBound(const Stamp& a_stamp, float a_reach) const;
-	void UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
-	bool InBlanketRange(const RE::NiBound& a_bound) const;
+	float SnowCoverUpperBound(float a_x, float a_y, float a_landZ, float a_normalZ, float a_reach) const;
+	void UpdateBlanket(const Block& a_block);
 	void ClearLevel(Level& a_level);
 	void ClearField();
-	void EnsureFieldTextures();
-	void ReleaseFieldTextures();
 	void UpdateField();
+	void CommitField();
+	void PublishLandActivity();
+	void UpdateLandMesh();
 	void GatherStamps();
 	void MeasureBlanket();
 	void AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& a_anchor, std::vector<Stamp>& a_stamps);
@@ -409,13 +365,12 @@ private:
 	void ApplySink(RE::TESObjectREFR* a_ref, ActorSink& a_state, float a_sink);
 	void RestoreActorSinks();
 	bool IsSinkBlocked(RE::Actor* a_actor) const;
-	void DispatchProbes(uint32_t a_stampCount);
 	void ReadProbes();
 	void PublishMeasurements(const std::vector<std::pair<RE::FormID, float>>& a_measurements);
 	void UpdateSnowHeights(const std::vector<RE::ActorPtr>& a_actors, float a_deltaTime);
 	uint8_t GroundKind(RE::TESLandTexture* a_texture);
 	void ApplyGround(Stamp& a_stamp, RE::TESLandTexture* a_texture);
-	void UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_position, float a_decay, const float4& a_surfaceKeep, float a_deltaTime, float a_snowfall, bool a_sinking, bool a_gateSnowCover, bool a_skylightingReady);
+	void UpdateLevel(uint32_t a_index, const Block& a_block, float a_decay, const float4& a_surfaceKeep, float a_deltaTime, bool a_probing);
 	void LoadRoadTextures();
 	bool IsRoad(const RE::TESLandTexture* a_texture) const;
 	using VertexShare = float (SnowDeformation::*)(const RE::TESObjectLAND::LoadedLandData&, uint32_t, uint32_t) const;
@@ -424,42 +379,14 @@ private:
 	float LandShare(RE::TES* a_tes, const RE::NiPoint3& a_point, VertexShare a_share) const;
 	float RoadShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const;
 	float SnowShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const;
-	void RebuildActivity(Level& a_level);
-	bool OverlapsLevel(const Level& a_level, const RE::NiBound& a_bound) const;
-	bool OverlapsActivity(const RE::NiBound& a_bound) const;
-	bool IsLandscapePass(RE::BSRenderPass* a_pass) const;
-	Layout ValidateBoundVertexShader(DrawKind a_kind);
-	bool PrepareCamera(DrawKind a_kind, bool a_clamped);
-	void BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_kind);
-	bool BeginDecalDraw(RE::BSRenderPass* a_pass);
-	const DecalShaders* DecalShadersFor(ID3D11VertexShader* a_bound);
-	bool IsDrawVertexShaderValid() const;
-	bool IsLightingBlocked(const RE::BSGeometry* a_geometry) const;
-	void BlockLighting(const RE::BSGeometry* a_geometry);
-	void EndLandscapeDraw();
-
+	// Render thread.
+	struct Pass;
+	std::unique_ptr<Pass> pass;
 	std::array<Level, kLevels> levels{};
-	Texture2D* beforeTexture = nullptr;
-	uint32_t inactiveFrames = 0;
-	static constexpr uint32_t kReleaseInactiveFrames = 600;
-	eastl::unique_ptr<ConstantBuffer> updateConstants;
-	eastl::unique_ptr<ConstantBuffer> drawConstants;
-	eastl::unique_ptr<StructuredBuffer> tileList;
-	winrt::com_ptr<ID3D11SamplerState> fieldSampler;
-	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	winrt::com_ptr<ID3D11ComputeShader> updateCS;
-	winrt::com_ptr<ID3D11ComputeShader> copyCS;
-	winrt::com_ptr<ID3D11ComputeShader> probeCS;
-	winrt::com_ptr<ID3D11ComputeShader> blanketCS;
-	Texture2D* blanketLandTexture = nullptr;
-	Texture2D* blanketTexture = nullptr;
 	std::vector<std::array<float, 4>> blanketLand;
 	std::vector<std::array<int32_t, 2>> blanketOwner;
 	std::vector<uint64_t> blanketRetry;
 	std::vector<uint64_t> blanketCapFrame;
-	std::vector<BlanketRequest> blanketRequests;
-	std::vector<BlanketRequest> blanketScratch;
-	std::vector<BlanketResult> blanketResults;
 	uint32_t blanketCapCursor = 0;
 	RE::FormID blanketWorldspace = 0;
 	int32_t blanketMinX = 0;
@@ -470,99 +397,85 @@ private:
 	float blanketHeight = 0.0f;
 	bool blanketActive = false;
 	uint32_t blanketReady = 0;
-	std::unordered_set<const RE::TESLandTexture*> roadTextures;
-	bool grassControlFound = false;
-	eastl::unique_ptr<Buffer> probeBuffer;
-	std::array<winrt::com_ptr<ID3D11Buffer>, kProbeLatency> probeStaging;
-	std::array<ProbeFrame, kProbeLatency> probeFrames;
-	std::vector<RE::FormID> probeOwners;
-	uint32_t probeWrite = 0;
-	winrt::com_ptr<ID3D11HullShader> lightingHS;
-	winrt::com_ptr<ID3D11DomainShader> lightingDS;
-	winrt::com_ptr<ID3D11HullShader> depthHS;
-	winrt::com_ptr<ID3D11DomainShader> depthDS;
-	winrt::com_ptr<ID3D11Buffer> sharedSnapshot;
-	winrt::com_ptr<ID3D11Buffer> featureSnapshot;
-	Util::AsyncShaderSet asyncShaders;
-	bool shadersQueued = false;
-	bool shaderCompileFailed = false;
-	bool updateSkylighting = false;
-	bool snapshotValid = false;
-	RE::NiPoint3 snapshotEye;
-
 	bool windowValid = false;
 	RE::FormID windowWorldspace = 0;
-	uint64_t fieldSerial = 0;
+	bool displaceShadows = true;
+	bool landActivityDirty = false;
 	uint32_t frameStampCount = 0;
+	std::vector<Stamp> frameStamps;
 	std::vector<float> stampSnow;
 	std::vector<float> stampReach;
+	std::vector<RE::FormID> probeOwners;
 	std::vector<WadeEmitter> wadeEmitters;
 	uint32_t wadeFrame = UINT32_MAX;
-	RE::NiPoint3 mainPosAdjust;
-	float mainPixelScale = 0.0f;
+	uint32_t updatedFrame = UINT32_MAX;
+	uint64_t frameIndex = 0;
+	Snapshot::UpdateTick steppedSnapshot;
+	DebugInfo debug;
+	DebugInfo debugShown;
 
+	// The gather on the game thread and the update on the render thread both change these, under stampLock.
 	std::mutex stampLock;
 	std::vector<Stamp> pendingStamps;
+	std::vector<BlanketRequest> blanketRequests;
+	std::vector<BlanketResult> blanketResults;
+	std::unordered_map<RE::FormID, float> measuredSinks;
+	std::unordered_map<RE::FormID, float> measuredRaise;
+	std::shared_ptr<const LandActivity> landActivity;
+	bool landBlanket = false;
+	std::atomic<float> blanketMaxLand{ 0.0f };
+	std::atomic<bool> blanketSnowPossible{ false };
+
+	// Game thread.
+	Settings gameSettings;
+	float gatherRainfall = 0.0f;
+	bool gatherSnowCover = false;
+	bool gathered = false;
+	uint64_t gatherFrame = 0;
 	std::vector<Stamp> gatherStamps;
-	std::vector<Stamp> frameStamps;
+	std::vector<BlanketRequest> blanketScratch;
 	std::unordered_map<const void*, TrackedShape> shapeMotion;
 	std::unordered_map<RE::FormID, bool> bootedRaces;
-	std::unordered_map<RE::FormID, float> measuredSinks;
 	std::unordered_map<RE::FormID, float> gatherMeasured;
-	std::unordered_map<RE::FormID, float> measuredRaise;
 	std::unordered_map<RE::FormID, float> gatherRaise;
 	std::unordered_map<RE::FormID, SnowHeight> snowHeights;
 	std::unordered_map<const RE::TESLandTexture*, uint8_t> groundKinds;
-	float gatherRainfall = 0.0f;
-	uint32_t snowHeightActors = 0;
-	float playerSnowHeight = 0.0f;
 	std::unordered_map<RE::FormID, ActorSink> actorSinks;
+	std::unordered_map<RE::FormID, ActorShapes> actorShapes;  // holder: SnowDeformation.ActorShapes
 	std::vector<Contact> contactScratch;
 	std::vector<RE::ObjectRefHandle> objectRefs;
 	uint64_t objectScanFrame = 0;
+	std::unordered_set<RE::FormID> dirtyScratch;
+	uint64_t sinkFrame = 0;
+	SnowDeformationLand::LandMesh landMesh;
+	SnowDeformationLand::LandLevels landLevels;
+	RE::NiPoint3 landEye;
+	float landPixelScale = 0.0f;
+	float landElapsed = 0.0f;
+
+	// Any thread.
+	std::mutex settingsLock;
+	std::unordered_set<const RE::TESLandTexture*> roadTextures;  // written at load
+	bool grassControlFound = false;
 	std::array<ImpactEvent, 64> impactQueue{};
 	size_t impactHead = 0;
 	size_t impactCount = 0;
 	std::mutex impactLock;
+	std::unordered_set<RE::FormID> dirtyActors;
+	std::mutex dirtyLock;
+	std::unordered_map<const RE::BSGeometry*, RE::NiPointer<RE::BSGeometry>> decalGeometries;  // holder: SnowDeformation.Decals
+	mutable std::mutex decalLock;
 	SpellCastSink spellCastSink;
 	EquipSink equipSink;
-	std::unordered_map<RE::FormID, ActorShapes> actorShapes;
-	std::unordered_set<RE::FormID> dirtyActors;
-	std::unordered_set<RE::FormID> dirtyScratch;
-	std::mutex dirtyLock;
-	uint64_t sinkFrame = 0;
-	uint32_t sunkActors = 0;
-	float deepestSink = 0.0f;
-	uint64_t gatherFrame = 0;
 	std::atomic<bool> gatherEnabled = false;
 	std::atomic<bool> loadClearField = false;
 	std::atomic<bool> loadClearMotion = false;
-	bool gatherOnUpdate = false;
 
-	bool inZPrepass = false;
-	CameraKey mainCamera;
-	CameraKey boundCamera;
-	std::unordered_set<const RE::BSGeometry*> prepassRouted;
-	std::unordered_set<const RE::BSGeometry*> prepassRejected;
-	std::unordered_map<const RE::BSGeometry*, uint64_t> lightingRejected;
-	std::unordered_map<uint64_t, Layout> lightingLayouts;
-	std::unordered_map<uint64_t, Layout> depthLayouts;
-	std::unordered_map<uint64_t, DecalShaders> decalShaders;
-	std::unordered_map<const RE::BSGeometry*, RE::NiPointer<RE::BSGeometry>> decalGeometries;
-	std::mutex decalLock;
-	bool lightingLayoutSeen = false;
-	bool fieldUpdated = false;
-	uint64_t frameIndex = 0;
-	std::array<ID3D11VertexShader*, 3> allowedShaders{};
-	uint32_t allowedShaderCount = 0;
-
-	bool drawActive = false;
-	bool stagesBound = false;
-	DrawKind activeKind = DrawKind::Lighting;
-	const RE::BSGeometry* activeGeometry = nullptr;
-	ID3D11HullShader* activeHS = nullptr;
-	ID3D11DomainShader* activeDS = nullptr;
-
-	DebugInfo debug;
-	DebugInfo debugShown;
+	// The debug section's.
+	std::atomic<uint32_t> snowHeightActors{ 0 };
+	std::atomic<float> playerSnowHeight{ 0.0f };
+	std::atomic<uint32_t> sunkActors{ 0 };
+	std::atomic<float> deepestSink{ 0.0f };
+	std::atomic<uint32_t> landPieces{ 0 };
+	std::atomic<uint64_t> landTriangles{ 0 };
 };

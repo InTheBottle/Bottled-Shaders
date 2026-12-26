@@ -11,7 +11,6 @@ feature's row here, when its port lands.
 
 | Feature | What it relied on | The port is |
 |---|---|---|
-| Snow Deformation | `SetupGeometry` on Lighting and Utility, a depth pass after `Main::RenderDepth` | Compute passes for the trail map, a frame texture, and the same displacement in the depth and colour builds |
 | Radiance Cascades | Compute in `Prepass`, a voxel grid drawn with D3D11 | Compute passes; the voxel grid needs a view set ([view-sets.md](./view-sets.md)) or the ray scene ([ray-scene.md](./ray-scene.md)) |
 | Radiance Reflections | Compute after Radiance Cascades | Compute passes, after Radiance Cascades |
 | Neural Rendering | Compute, `SetupGeometry`, draws in `RenderPassImmediately` | Compute passes and a per-object record value |
@@ -43,6 +42,7 @@ These parts of a running feature have no port yet.
 | Effects 11 | Passes that run before the upscaler; `enbeffectprepass.fx`, `enbsunsprite.fx` and `enbunderwater.fx`; encrypted KIEFX presets such as Silent Horizons; ambient occlusion and indirect light amounts driven by the preset |
 | Upscaling | DLSS sharpening, motion vector dilation and reactive masks; the runtime FSR 4 choice; the Reflex FPS cap at any value; frame generation options for menus, low refresh rates and VRR; the Debug section |
 | Exponential Height Fog | Valley mist, weather colour on the world map, the fog history reset when the weather jumps |
+| Snow Deformation | Decals that are their own geometry (blood pools, footprint meshes) aren't subdivided with the land, so a coarse one can sink into or float over a trail |
 | Light Limit Fix | Fire Color saturation, tint and brightness on placed fires |
 | Interior Sun | Its own depth slices for interior volumetric light |
 | TruePBR | Foliage subsurface scattering latch |

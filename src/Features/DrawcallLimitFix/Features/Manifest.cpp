@@ -35,6 +35,7 @@
 #include "Features/DrawcallLimitFix/Integrations/ScreenSpaceShadows/ScreenSpaceShadows.h"
 #include "Features/DrawcallLimitFix/Integrations/Skylighting/Skylighting.h"
 #include "Features/DrawcallLimitFix/Integrations/SnowCover/SnowCover.h"
+#include "Features/DrawcallLimitFix/Integrations/SnowDeformation/SnowDeformation.h"
 #include "Features/DrawcallLimitFix/Integrations/SubsurfaceScattering/SubsurfaceScattering.h"
 #include "Features/DrawcallLimitFix/Integrations/TerrainBlending/TerrainBlending.h"
 #include "Features/DrawcallLimitFix/Integrations/TerrainHelper/TerrainHelper.h"
@@ -177,6 +178,10 @@ namespace DCLF::Features
 			Integrations::SnowCover::kBreakMapRegister,
 			Integrations::SnowCover::kDetailRegister,
 			Integrations::NightEye::kMaskAtlasRegister,
+			Integrations::SnowDeformation::kFieldRegister,
+			Integrations::SnowDeformation::kFieldCoarseRegister,
+			Integrations::SnowDeformation::kBlanketRegister,
+			Integrations::SnowDeformation::kBlanketLandRegister,
 		};
 
 		constexpr bool FrameTextureRegistersValid()
@@ -386,6 +391,9 @@ namespace DCLF::Features
 			Integrations::NightEye::kMaskObjectBit << 2,
 			Integrations::NightEye::kMaskObjectBit << 3,
 			Integrations::NightEye::kMaskObjectBit << 4,
+			Integrations::SnowDeformation::kLand,
+			Integrations::SnowDeformation::kLandDecal,
+			Integrations::SnowDeformation::kBloodPool,
 		};
 
 		// Every property bits registration's bits of the Lighting property record. None another's.

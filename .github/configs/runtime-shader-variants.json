@@ -1393,33 +1393,7 @@
                     "SKYLIGHTING"
                 ]
             }
-        ],
-        "SnowDeformation/SnowDeformationHS.hlsl": [
-            {
-                "entry": "main",
-                "defines": []
-            },
-            {
-                "entry": "main",
-                "defines": [
-                    "DEPTH_ONLY"
-                ]
-            }
-        ],
-        "SnowDeformation/SnowDeformationDS.hlsl": [
-            {
-                "entry": "main",
-                "defines": []
-            },
-            {
-                "entry": "main",
-                "defines": [
-                    "DEPTH_ONLY"
-                ]
-            }
         ]
     },
-    "skip": {
-        "SnowDeformation/SnowDeformationDecalDS.hlsl": "SD_LAYOUT, SD_FIELDS and SD_WORLD are generated from each decal vertex shader's output signature at runtime"
-    }
+    "skip": {}
 }

@@ -1,22 +1,21 @@
 #include "SnowDeformation.h"
 
-#include "Features/ExtendedMaterials.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
-#include "Features/TerrainBlending.h"
+#include "Features/SnowDeformation/Values.h"
 #include "Globals.h"
-#include "ShaderCache.h"
+#include "Snapshot/EngineReads.h"
+#include "Snapshot/Holders.h"
+#include "Snapshot/Publication.h"
 #include "State.h"
 #include "Utils/ActorUtils.h"
-#include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
+#include "Utils/GameThread.h"
 #include "Utils/UI.h"
-#include "Utils/VersionedRelocation.h"
 
 #include "RE/B/bhkPickData.h"
 
-#include <bit>
 #include <charconv>
 #include <fstream>
 
@@ -38,25 +37,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Lifetime,
 	TrianglePixels)
 
+using namespace SnowDeformationValues;
+
 namespace
 {
-	constexpr float kRimHeight = 0.2f;
-	constexpr float kRimWidth = 0.7f;
-	constexpr float kShoulder = 0.4f;
-	constexpr float kChurn = 0.8f;
-	constexpr float kRimNoise = 0.6f;
-	constexpr float kSnowfallRefill = 0.05f;
 	constexpr float kFootReach = 48.0f;
 	constexpr float kGroundClearance = 2.0f;
-	constexpr float kMaxTessellation = 64.0f;
-	constexpr float kDetailDistance = 512.0f;
-	constexpr float kMinSpacing = 2.0f;
-	constexpr float kAmplitudePixels = 4.0f;
-	constexpr float kMinNormalZ = 0.8f;
 	constexpr float kCapFloor = 8.0f;
 	constexpr float kCapClearance = 4.0f;
-	constexpr uint32_t kCapRaysPerFrame = 32;
-	constexpr uint64_t kCapRefreshFrames = 1024;
 	constexpr float kObjectReach = 576.0f;
 	constexpr uint64_t kObjectScanFrames = 12;
 	constexpr size_t kMaxObjectRefs = 256;
@@ -78,9 +66,6 @@ namespace
 	constexpr float kImpactRimScale = 0.1f;
 	constexpr float kImpactSnowMelt = 0.3f;
 	constexpr float kImpactMaxDepth = 64.0f;
-	constexpr uint8_t kKindPress = 0;
-	constexpr uint8_t kKindMelt = 1;
-	constexpr uint8_t kKindWade = 2;
 	constexpr float kWadeSpread = 1.6f;
 	constexpr float kWadeMinDepth = 0.5f;
 	constexpr float kWadeReachMargin = 8.0f;
@@ -96,266 +81,25 @@ namespace
 	constexpr uint8_t kElementFire = 1;
 	constexpr uint8_t kElementFrost = 2;
 	constexpr uint8_t kElementShock = 3;
-	constexpr float kActiveEpsilon = 0.02f;
-	constexpr float kMaxDeltaTime = 0.25f;
 	constexpr float kMaxActorMotion = 48.0f;
 	constexpr uint64_t kMotionForgetFrames = 120;
 	constexpr uint64_t kShapeAuditFrames = 60;
-	constexpr float kFadeStartTiles = 11.5f;
-	constexpr float kFadeEndTiles = 14.8f;
-	constexpr float kReposeRate = 0.1f;
-	constexpr float kReposeSlope = 1.19175f;
-	constexpr float kSnowfallReposeRate = 0.2f;
-	constexpr float kSnowfallReposeSlope = 0.57735f;
 	constexpr std::string_view kGrassControlPath = "Data/SKSE/Plugins/GrassControl.ini";
 	constexpr std::string_view kGrassControlTextureKey = "Ray-cast-texture-forms";
-	constexpr float kBoundDepth = 2.0f;
 	constexpr float kFootLength = 1.3f;
 	constexpr float kFootAspect = 0.5f;
 	constexpr float kSlopeProbe = 48.0f;
 	constexpr float kBelowGroundLimit = 32.0f;
-	constexpr float kProbeSpan = 0.5f;
 	constexpr float kSinkResponse = 0.12f;
 	constexpr float kSinkHold = 0.6f;
 	constexpr float kMinSink = 0.05f;
-	constexpr float kMaxSink = 64.0f;
-	constexpr float kBlanketFadeStart = 3072.0f;
-	constexpr float kBlanketFadeEnd = 3968.0f;
 	constexpr float kBlanketSpacing = 32.0f;
-	constexpr UINT kBlanketPixelSlot = 108;
-	constexpr uint32_t kBlanketLandBudget = 1024;
-	constexpr uint64_t kBlanketRetryFrames = 60;
-	constexpr int32_t kFlagFresh = 1;
-	constexpr int32_t kFlagClear = 2;
-	constexpr int32_t kFlagSeed = 4;
-	constexpr uint8_t kGroundNone = 0;
-	constexpr uint8_t kGroundMud = 1;
-	constexpr uint8_t kGroundSand = 2;
-	constexpr uint8_t kGroundAsh = 3;
-	constexpr uint8_t kGroundKinds = 4;
 	constexpr float kRainSoften = 0.5f;
-	constexpr float kRainRefill = 0.05f;
 	constexpr float kSnowHeightHold = 0.5f;
-
-	struct GroundResponse
-	{
-		float depth;
-		float radius;
-		float rim;
-		float lifetime;
-	};
-
-	constexpr GroundResponse kGroundResponse[kGroundKinds] = {
-		{ 1.0f, 1.0f, 1.0f, 1.0f },
-		{ 1.1f, 1.05f, 0.7f, 3.0f },
-		{ 0.9f, 1.15f, 1.1f, 0.35f },
-		{ 1.0f, 1.1f, 1.0f, 1.0f },
-	};
-
-	struct alignas(16) UpdateParams
-	{
-		float4 Control;
-		float4 Shape;
-		float4 Options;
-		float4 EyeOffset;
-		float4 Probe;
-		int32_t OriginCell[4];
-		int32_t BlanketCell[4];
-		float4 BlanketShape;
-		float4 BlanketFade;
-		float4 Coarse;
-		float4 SurfaceKeep;
-		float4 Stamps[SnowDeformation::kMaxStamps];
-		float4 StampShape[SnowDeformation::kMaxStamps];
-		float4 StampMotion[SnowDeformation::kMaxStamps];
-		float4 StampSurface[SnowDeformation::kMaxStamps];
-		float4 StampBounds[SnowDeformation::kMaxStamps];
-	};
-	STATIC_ASSERT_ALIGNAS_16(UpdateParams);
-
-	struct alignas(16) DrawParams
-	{
-		float4 InverseRow0;
-		float4 InverseRow1;
-		float4 InverseRow2;
-		float4 Translation;
-		float4 DepthColumn;
-		float4 WindowOffset;
-		float4 EyePosition;
-		float4 FieldParams;
-		float4 FadeParams;
-		float4 TessParams;
-		float4 RangeParams;
-		int32_t SlotParams[4];
-		float4 BlanketParams;
-		float4 WindowOffset1;
-		float4 FieldParams1;
-		float4 FadeParams1;
-		int32_t SlotParams1[4];
-		float4 BlanketWindow;
-		float4 DetailParams;
-		float4 BlanketFade;
-	};
-	STATIC_ASSERT_ALIGNAS_16(DrawParams);
-	static_assert(sizeof(DrawParams) == 20 * 16);
-
-	// blanket fade as scale and bias on the distance from its centre, zero without a blanket
-	float4 BlanketFadeConstants(bool a_valid, const RE::NiPoint3& a_centre, double a_originX, double a_originY)
-	{
-		if (!a_valid) {
-			return {};
-		}
-		constexpr float scale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
-		return { static_cast<float>(static_cast<double>(a_centre.x) - a_originX), static_cast<float>(static_cast<double>(a_centre.y) - a_originY), scale, 1.0f - kBlanketFadeStart * scale };
-	}
-
-	struct TileEntry
-	{
-		int32_t packed = 0;
-		int32_t tileX = 0;
-		int32_t tileY = 0;
-		int32_t pad = 0;
-	};
-	static_assert(sizeof(TileEntry) == 16);
-
-	struct ExpectedElement
-	{
-		const char* semantic;
-		uint32_t index;
-		uint32_t reg;
-		uint8_t mask;
-	};
-
-	constexpr ExpectedElement kLightingLayout[] = {
-		{ "SV_POSITION", 0, 0, 0xF },
-		{ "TEXCOORD", 0, 1, 0xF },
-		{ "TEXCOORD", 1, 2, 0x7 },
-		{ "TEXCOORD", 2, 3, 0x7 },
-		{ "TEXCOORD", 3, 4, 0x7 },
-		{ "TEXCOORD", 6, 5, 0xF },
-		{ "TEXCOORD", 7, 6, 0xF },
-		{ "POSITION", 1, 7, 0xF },
-		{ "POSITION", 2, 8, 0xF },
-		{ "COLOR", 0, 9, 0xF },
-		{ "COLOR", 1, 10, 0xF },
-		{ "TEXCOORD", 12, 11, 0x7 },
-	};
-
-	constexpr ExpectedElement kDepthLayout[] = {
-		{ "SV_POSITION", 0, 0, 0xF },
-	};
-
-	// interior sun's window clip, the hull shader only takes the position
-	constexpr ExpectedElement kShadowLayout[] = {
-		{ "SV_POSITION", 0, 0, 0xF },
-		{ "TEXCOORD", 7, 1, 0x3 },
-	};
-
-	template <class T>
-	bool ReadValue(const uint8_t* a_data, size_t a_size, size_t a_offset, T& a_value)
-	{
-		if (a_offset > a_size || a_size - a_offset < sizeof(T))
-			return false;
-		std::memcpy(&a_value, a_data + a_offset, sizeof(T));
-		return true;
-	}
-
-	struct ParsedElement
-	{
-		std::string name;
-		uint32_t index = 0;
-		uint32_t reg = 0;
-		uint32_t type = 0;
-		uint8_t mask = 0;
-	};
-
-	bool ParseLayout(const void* a_bytecode, size_t a_size, std::vector<ParsedElement>& a_elements)
-	{
-		const auto* bytes = static_cast<const uint8_t*>(a_bytecode);
-		uint32_t chunkCount = 0;
-		if (!bytes || a_size < 32 || std::memcmp(bytes, "DXBC", 4) != 0 || !ReadValue(bytes, a_size, 28, chunkCount))
-			return false;
-
-		for (uint32_t chunk = 0; chunk < chunkCount; ++chunk) {
-			uint32_t chunkOffset = 0;
-			uint32_t chunkSize = 0;
-			if (!ReadValue(bytes, a_size, 32 + static_cast<size_t>(chunk) * 4, chunkOffset) || !ReadValue(bytes, a_size, static_cast<size_t>(chunkOffset) + 4, chunkSize))
-				return false;
-			const auto* tag = bytes + chunkOffset;
-			const bool osgn = std::memcmp(tag, "OSGN", 4) == 0;
-			const bool osg5 = std::memcmp(tag, "OSG5", 4) == 0;
-			const bool osg1 = std::memcmp(tag, "OSG1", 4) == 0;
-			if (!osgn && !osg5 && !osg1)
-				continue;
-
-			const size_t dataOffset = static_cast<size_t>(chunkOffset) + 8;
-			if (dataOffset > a_size || a_size - dataOffset < chunkSize)
-				return false;
-			const auto* data = bytes + dataOffset;
-			uint32_t elementCount = 0;
-			if (!ReadValue(data, chunkSize, 0, elementCount) || elementCount > 32)
-				return false;
-
-			const size_t stride = osgn ? 24 : (osg5 ? 28 : 32);
-			const size_t fieldOffset = osgn ? 0 : 4;
-			a_elements.clear();
-			for (uint32_t i = 0; i < elementCount; ++i) {
-				const size_t element = 8 + static_cast<size_t>(i) * stride + fieldOffset;
-				uint32_t nameOffset = 0, semanticIndex = 0, componentType = 0, reg = 0, stream = 0;
-				uint8_t mask = 0;
-				if (!ReadValue(data, chunkSize, element, nameOffset) || !ReadValue(data, chunkSize, element + 4, semanticIndex) || !ReadValue(data, chunkSize, element + 12, componentType) || !ReadValue(data, chunkSize, element + 16, reg) || !ReadValue(data, chunkSize, element + 20, mask))
-					return false;
-				if (!osgn && !ReadValue(data, chunkSize, element - 4, stream))
-					return false;
-				if (nameOffset >= chunkSize || stream != 0)
-					return false;
-				const auto* name = reinterpret_cast<const char*>(data + nameOffset);
-				const size_t nameLength = strnlen(name, chunkSize - nameOffset);
-				if (nameLength == chunkSize - nameOffset)
-					return false;
-				a_elements.push_back({ std::string(name, nameLength), semanticIndex, reg, componentType, static_cast<uint8_t>(mask & 0xF) });
-			}
-			return true;
-		}
-		return false;
-	}
-
-	bool MatchesLayout(const void* a_bytecode, size_t a_size, std::span<const ExpectedElement> a_layout)
-	{
-		std::vector<ParsedElement> elements;
-		if (!ParseLayout(a_bytecode, a_size, elements) || elements.size() != a_layout.size())
-			return false;
-		for (size_t i = 0; i < elements.size(); ++i) {
-			const auto& parsed = elements[i];
-			const auto& expected = a_layout[i];
-			if (_stricmp(parsed.name.c_str(), expected.semantic) != 0 || parsed.index != expected.index || parsed.reg != expected.reg || parsed.mask != expected.mask || parsed.type != 3)
-				return false;
-		}
-		return true;
-	}
-
-	bool GenerateDecalLayout(const std::vector<ParsedElement>& a_elements, std::string& a_layout, std::string& a_fields, std::string& a_world)
-	{
-		bool position = false;
-		for (size_t i = 0; i < a_elements.size(); ++i) {
-			const auto& element = a_elements[i];
-			const int components = std::popcount(static_cast<unsigned>(element.mask));
-			if (components < 1)
-				return false;
-			const bool clip = _stricmp(element.name.c_str(), "SV_POSITION") == 0 && element.index == 0;
-			const char* type = element.type == 3 ? "float" : (element.type == 1 ? "uint" : "int");
-			const std::string field = clip ? std::string("Position") : std::format("f{}", i);
-			a_layout += std::format("{}{} {} : {}{};", type, components > 1 ? std::to_string(components) : std::string(), field, element.name, element.index);
-			if (clip) {
-				position = components == 4 && element.type == 3;
-				continue;
-			}
-			a_fields += std::format("{}({});", element.type == 3 ? "SD_INTERPOLATE" : "SD_COPY", field);
-			if (element.type == 3 && components >= 3 && _stricmp(element.name.c_str(), "POSITION") == 0 && (element.index == 1 || element.index == 2))
-				a_world += std::format("output.{}.z += displacement;", field);
-		}
-		return position;
-	}
+	constexpr float kLandMeshInterval = 0.25f;
+	constexpr float kMinLandSpacing = 4.0f;
+	constexpr float kNearLand = 192.0f;
+	constexpr int32_t kLandReach = 32;
 
 	bool IsLandscapeGeometry(RE::BSGeometry* a_geometry)
 	{
@@ -704,46 +448,6 @@ namespace
 		}
 	}
 
-	bool IsReflectionPass()
-	{
-		return (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) != 0;
-	}
-
-	bool IsCameraDepthTechnique(uint32_t a_technique)
-	{
-		using enum RE::BSUtilityShader::Flags;
-		constexpr uint32_t rejected = static_cast<uint32_t>(AlphaTest) | static_cast<uint32_t>(LodLandscape) | static_cast<uint32_t>(RenderNormal) | static_cast<uint32_t>(RenderNormalFalloff) | static_cast<uint32_t>(RenderNormalClamp) | static_cast<uint32_t>(RenderNormalClear) | static_cast<uint32_t>(RenderShadowmap) | static_cast<uint32_t>(RenderShadowmapClamped) | static_cast<uint32_t>(RenderShadowmapPb) | static_cast<uint32_t>(DepthWriteDecals) | static_cast<uint32_t>(DebugShadowSplit) | static_cast<uint32_t>(DebugColor) | static_cast<uint32_t>(RenderShadowmask) | static_cast<uint32_t>(RenderShadowmaskSpot) | static_cast<uint32_t>(RenderShadowmaskPb) | static_cast<uint32_t>(RenderShadowmaskDpb) | static_cast<uint32_t>(RenderBaseTexture) | static_cast<uint32_t>(TreeAnim) | static_cast<uint32_t>(LodObject) | static_cast<uint32_t>(LocalMapFogOfWar);
-		return (a_technique & static_cast<uint32_t>(RenderDepth)) != 0 && (a_technique & rejected) == 0;
-	}
-
-	bool IsShadowTechnique(uint32_t a_technique)
-	{
-		using enum RE::BSUtilityShader::Flags;
-		constexpr uint32_t rejected = static_cast<uint32_t>(AlphaTest) | static_cast<uint32_t>(LodLandscape) | static_cast<uint32_t>(RenderShadowmapPb) | static_cast<uint32_t>(DebugShadowSplit) | static_cast<uint32_t>(DebugColor) | static_cast<uint32_t>(RenderShadowmask) | static_cast<uint32_t>(RenderShadowmaskSpot) | static_cast<uint32_t>(RenderShadowmaskPb) | static_cast<uint32_t>(RenderShadowmaskDpb) | static_cast<uint32_t>(RenderBaseTexture) | static_cast<uint32_t>(TreeAnim) | static_cast<uint32_t>(LodObject) | static_cast<uint32_t>(LocalMapFogOfWar);
-		return (a_technique & static_cast<uint32_t>(RenderShadowmap)) != 0 && (a_technique & rejected) == 0;
-	}
-
-	bool InvertRows(const std::array<std::array<double, 4>, 3>& a_rows, std::array<std::array<double, 3>, 3>& a_inverse)
-	{
-		const auto& m = a_rows;
-		const double c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
-		const double c01 = m[1][2] * m[2][0] - m[1][0] * m[2][2];
-		const double c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
-		const double determinant = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
-		if (!std::isfinite(determinant) || std::abs(determinant) < 1e-30)
-			return false;
-		const double inverse = 1.0 / determinant;
-		a_inverse[0] = { c00 * inverse, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inverse, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inverse };
-		a_inverse[1] = { c01 * inverse, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inverse, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inverse };
-		a_inverse[2] = { c02 * inverse, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inverse, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inverse };
-		return true;
-	}
-
-	int32_t FloorDiv(double a_value, double a_size)
-	{
-		return static_cast<int32_t>(std::floor(a_value / a_size));
-	}
-
 	RE::NiAVObject* FindSinkNode(RE::NiAVObject* a_root)
 	{
 		auto rootNode = a_root ? a_root->AsNode() : nullptr;
@@ -759,272 +463,67 @@ namespace
 		auto holder = skeleton ? skeleton->parent : nullptr;
 		return holder && holder != rootNode && holder->parent == rootNode ? holder : nullptr;
 	}
-}
 
-void SnowDeformation::SetupResources()
-{
-	auto device = globals::d3d::device;
-
+	float WeatherAmount(RE::TESWeather::WeatherDataFlag a_flag)
 	{
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = kTexels;
-		desc.Height = kTexels;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = DXGI_FORMAT_R32_FLOAT;
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = desc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-
-		D3D11_TEXTURE2D_DESC activityDesc = desc;
-		activityDesc.Width = kSlots;
-		activityDesc.Height = kSlots;
-		activityDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-		for (uint32_t i = 0; i < kLevels; ++i) {
-			auto& level = levels[i];
-			level.cellSize = kCellSize * (i == 0 ? 1.0f : kCoarseScale);
-			level.tileSize = level.cellSize * static_cast<float>(kTileTexels);
-			level.fadeStart = kFadeStartTiles * level.tileSize;
-			level.fadeEnd = kFadeEndTiles * level.tileSize;
-			level.activityTexture = new Texture2D(activityDesc, i == 0 ? "SnowDeformation::Activity" : "SnowDeformation::ActivityCoarse");
-			level.activityTexture->CreateSRV(srvDesc);
-		}
+		const auto* sky = CS_ENGINE_READ(Sky, CapturePoint, globals::game::sky);
+		if (!sky || !sky->currentWeather)
+			return 0.0f;
+		const auto amount = [a_flag](const RE::TESWeather* a_weather) { return a_weather && a_weather->data.flags.any(a_flag) ? 1.0f : 0.0f; };
+		const float current = amount(sky->currentWeather);
+		return sky->lastWeather ? std::lerp(amount(sky->lastWeather), current, std::clamp(sky->currentWeatherPct, 0.0f, 1.0f)) : current;
 	}
-
-	tileList = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<TileEntry>(kMaxTileEntries), kMaxTileEntries, "SnowDeformation::TileList");
-	tileList->CreateSRV();
-
-	{
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = kBlanketTexels;
-		desc.Height = kBlanketTexels;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		blanketLandTexture = new Texture2D(desc, "SnowDeformation::BlanketLand");
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = desc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-		blanketLandTexture->CreateSRV(srvDesc);
-
-		desc.Format = DXGI_FORMAT_R32_FLOAT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		blanketTexture = new Texture2D(desc, "SnowDeformation::Blanket");
-		srvDesc.Format = desc.Format;
-		blanketTexture->CreateSRV(srvDesc);
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = desc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-		blanketTexture->CreateUAV(uavDesc);
-
-		const float zeros[4] = {};
-		globals::d3d::context->ClearUnorderedAccessViewFloat(blanketTexture->uav.get(), zeros);
-
-		constexpr size_t count = static_cast<size_t>(kBlanketTexels) * kBlanketTexels;
-		blanketLand.assign(count, { 0.0f, -1.0f, 1.0f, 0.0f });
-		blanketOwner.assign(count, { std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min() });
-		blanketRetry.assign(count, 0);
-		blanketCapFrame.assign(count, 0);
-	}
-
-	{
-		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = sizeof(float) * 2 * kMaxStamps;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-		probeBuffer = eastl::make_unique<Buffer>(desc, nullptr, "SnowDeformation::ProbeDepths");
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uavDesc.Buffer.NumElements = kMaxStamps;
-		probeBuffer->CreateUAV(uavDesc);
-
-		desc.Usage = D3D11_USAGE_STAGING;
-		desc.BindFlags = 0;
-		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		for (auto& staging : probeStaging) {
-			DX::ThrowIfFailed(device->CreateBuffer(&desc, nullptr, staging.put()));
-			Util::SetResourceName(staging.get(), "SnowDeformation::ProbeReadback");
-		}
-	}
-
-	updateConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<UpdateParams>(), "SnowDeformation::UpdateParams");
-	drawConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DrawParams>(), "SnowDeformation::DrawParams");
-
-	D3D11_SAMPLER_DESC samplerDesc{};
-	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-	samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
-	samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
-	samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-	samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, fieldSampler.put()));
-	Util::SetResourceName(fieldSampler.get(), "SnowDeformation::FieldSampler");
-
-	samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-	samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-	samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-	Util::SetResourceName(linearSampler.get(), "SnowDeformation::LinearSampler");
-
-	ClearField();
-}
-
-void SnowDeformation::ClearShaderCache()
-{
-	EndLandscapeDraw();
-	asyncShaders.Cancel();
-	shadersQueued = false;
-	updateCS = nullptr;
-	copyCS = nullptr;
-	probeCS = nullptr;
-	blanketCS = nullptr;
-	lightingHS = nullptr;
-	lightingDS = nullptr;
-	depthHS = nullptr;
-	depthDS = nullptr;
-	shaderCompileFailed = false;
-	lightingLayouts.clear();
-	depthLayouts.clear();
-	decalShaders.clear();
-	lightingRejected.clear();
-	lightingLayoutSeen = false;
-}
-
-bool SnowDeformation::EnsureShaders()
-{
-	if (shaderCompileFailed)
-		return false;
-	asyncShaders.Publish();
-	if (updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS)
-		return true;
-
-	if (!shadersQueued) {
-		shadersQueued = true;
-		const Util::AsyncShaderSet::Defines depthDefines{ { "DEPTH_ONLY", "" } };
-		Util::AsyncShaderSet::Defines updateDefines{ { "SNOW_COVER", "" } };
-		updateSkylighting = globals::features::skylighting.loaded;
-		if (updateSkylighting)
-			updateDefines.push_back({ "SKYLIGHTING", "" });
-
-		asyncShaders.Add(updateCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationUpdateCS.hlsl", updateDefines);
-		asyncShaders.Add(copyCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationCopyCS.hlsl");
-		asyncShaders.Add(lightingHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl");
-		asyncShaders.Add(lightingDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl");
-		asyncShaders.Add(depthHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", depthDefines);
-		asyncShaders.Add(depthDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", depthDefines);
-		asyncShaders.Add(probeCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl");
-		asyncShaders.Add(blanketCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines);
-	}
-	if (asyncShaders.Pending())
-		return false;
-
-	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS);
-	if (shaderCompileFailed)
-		logger::error("[SnowDeformation] Shader compilation failed, prints are disabled until the shader cache is cleared");
-	return !shaderCompileFailed;
-}
-
-void SnowDeformation::EnsureFieldTextures()
-{
-	if (beforeTexture)
-		return;
-
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = kTexels;
-	desc.Height = kTexels;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R32_FLOAT;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = 1;
-
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	uavDesc.Format = desc.Format;
-	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-
-	const float zeros[4] = {};
-	auto create = [&](const char* a_name) {
-		auto* texture = new Texture2D(desc, a_name);
-		texture->CreateSRV(srvDesc);
-		texture->CreateUAV(uavDesc);
-		globals::d3d::context->ClearUnorderedAccessViewFloat(texture->uav.get(), zeros);
-		return texture;
-	};
-	levels[0].texture = create("SnowDeformation::Field");
-	levels[1].texture = create("SnowDeformation::FieldCoarse");
-	beforeTexture = create("SnowDeformation::FieldBefore");
-}
-
-void SnowDeformation::ReleaseFieldTextures()
-{
-	for (auto& level : levels) {
-		delete level.texture;
-		level.texture = nullptr;
-	}
-	delete beforeTexture;
-	beforeTexture = nullptr;
 }
 
 bool SnowDeformation::IsActiveContext() const
 {
-	if (!loaded || !settings.Enabled || REL::Module::IsVR())
+	if (!loaded || !gameSettings.Enabled || REL::Module::IsVR())
 		return false;
-	auto player = globals::game::player;
+	const auto* player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player);
 	if (!player || !player->Is3DLoaded() || Util::IsInterior())
 		return false;
-	auto cell = player->GetParentCell();
+	const auto* cell = player->GetParentCell();
 	return cell && !cell->IsInteriorCell() && player->GetWorldspace();
 }
 
 bool SnowDeformation::IsSnowCoverActive() const
 {
 	const auto& snowCover = globals::features::snowCover;
-	return settings.UseSnowCover && snowCover.loaded && snowCover.IsSnowReady();
+	return gameSettings.UseSnowCover && snowCover.loaded && snowCover.IsSnowReady();
 }
 
-void SnowDeformation::ClearLevel(Level& a_level)
+void SnowDeformation::Capture(Snapshot::Builder& a_builder)
 {
-	if (a_level.texture) {
-		const float zeros[4] = {};
-		globals::d3d::context->ClearUnorderedAccessViewFloat(a_level.texture->uav.get(), zeros);
+	auto& self = globals::features::snowDeformation;
+	if (!self.loaded)
+		return;
+	{
+		const std::scoped_lock lock(self.settingsLock);
+		self.gameSettings = self.settings;
 	}
-	a_level.slots = {};
-	a_level.windowValid = false;
-	a_level.prevValid = false;
-	a_level.anyActive = false;
-	a_level.maxBound = 0.0f;
-	a_level.activityDirty = true;
-	++fieldSerial;
-}
-
-void SnowDeformation::ClearField()
-{
-	for (auto& level : levels)
-		ClearLevel(level);
-	windowValid = false;
-	snapshotValid = false;
-	lightingRejected.clear();
-	for (auto& frame : probeFrames)
-		frame.pending = false;
+	Block block{};
+	block.active = self.IsActiveContext();
+	if (block.active) {
+		const auto* player = CS_ENGINE_READ(Player, CapturePoint, globals::game::player);
+		block.worldspace = player->GetWorldspace()->GetFormID();
+		block.position = player->GetPosition();
+		block.settings = self.gameSettings;
+		block.snowfall = WeatherAmount(RE::TESWeather::WeatherDataFlag::kSnow);
+		block.rainfall = WeatherAmount(RE::TESWeather::WeatherDataFlag::kRainy);
+		block.snowCover = self.IsSnowCoverActive();
+		if (const auto& camera = a_builder.GameCamera(); camera.valid) {
+			self.landEye = camera.position;
+			self.landPixelScale = std::abs(camera.proj[5]) * 0.5f * Util::RenderSize().y;
+		}
+	}
+	self.gatherRainfall = block.rainfall;
+	self.gatherSnowCover = block.snowCover;
+	self.gatherEnabled.store(block.active, std::memory_order_relaxed);
+	if (block.active || self.gathered) {
+		self.gathered = block.active;
+		GameThread::Write(GameWrite::kSnowPrints, [] { globals::features::snowDeformation.GatherStamps(); });
+	}
+	a_builder.Set(std::move(block));
 }
 
 void SnowDeformation::TrackShapeMotion(const void* a_key, const RE::NiPoint3& a_position, bool a_contact, float& a_motionX, float& a_motionY)
@@ -1050,7 +549,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		return;
 
 	auto root = a_actor->Get3D(false);
-	auto tes = globals::game::tes;
+	auto tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
 	if (!root || !tes)
 		return;
 
@@ -1076,7 +575,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		oriented = cached->second;
 	}
 
-	const float depth = std::clamp(settings.Depth, 1.0f, 20.0f);
+	const float depth = std::clamp(gameSettings.Depth, 1.0f, 20.0f);
 	const float rim = depth * kRimHeight;
 
 	if (auto equipped = a_actor->GetEquippedObject(true); equipped && equipped->GetFormType() == RE::FormType::Light && !a_actor->IsDead()) {
@@ -1085,7 +584,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		torch.y = position.y;
 		torch.radius = kTorchRadius;
 		torch.depth = kHeatMelt * kTorchScale;
-		torch.rim = -std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight) * kHeatDepthScale;
+		torch.rim = -std::clamp(gameSettings.BlanketHeight, 0.0f, kMaxBlanketHeight) * kHeatDepthScale;
 		torch.vanillaSnow = IsVanillaSnow(tes->GetLandTexture(position)) ? 1.0f : 0.0f;
 		torch.landZ = landZ;
 		torch.normalZ = normalZ;
@@ -1126,7 +625,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		a_stamps.push_back(stamp);
 	};
 
-	const float wadeHeight = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
+	const float wadeHeight = std::clamp(gameSettings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	const float rootClearance = position.z - landZ;
 	const bool trail = wadeHeight > 0.0f && rootClearance >= -kBelowGroundLimit && rootClearance < wadeHeight - kWadeMinDepth && !a_actor->IsDead() && !a_actor->IsInRagdollState();
 	const void* trailKey = static_cast<const std::byte*>(static_cast<const void*>(a_actor)) + 1;
@@ -1360,6 +859,12 @@ void SnowDeformation::GatherStamps()
 		RestoreActorSinks();
 		if (!snowHeights.empty())
 			UpdateSnowHeights({}, 1.0e6f);
+		landMesh.Clear();
+		landLevels = {};
+		{
+			std::scoped_lock lock(decalLock);
+			decalGeometries.clear();
+		}
 		std::scoped_lock lock(stampLock);
 		pendingStamps.clear();
 		measuredSinks.clear();
@@ -1368,14 +873,6 @@ void SnowDeformation::GatherStamps()
 	}
 
 	++gatherFrame;
-	gatherRainfall = 0.0f;
-	if (auto sky = globals::game::sky; sky && sky->currentWeather) {
-		auto rainAmount = [](const RE::TESWeather* a_weather) {
-			return a_weather && a_weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy) ? 1.0f : 0.0f;
-		};
-		const float current = rainAmount(sky->currentWeather);
-		gatherRainfall = sky->lastWeather ? std::lerp(rainAmount(sky->lastWeather), current, std::clamp(sky->currentWeatherPct, 0.0f, 1.0f)) : current;
-	}
 	for (auto it = shapeMotion.begin(); it != shapeMotion.end();)
 		it = (it->second.frame + kMotionForgetFrames < gatherFrame) ? shapeMotion.erase(it) : std::next(it);
 	{
@@ -1386,7 +883,7 @@ void SnowDeformation::GatherStamps()
 
 	gatherStamps.clear();
 	std::vector<RE::ActorPtr> actors;
-	auto player = globals::game::player;
+	auto player = CS_ENGINE_READ(Player, Other, globals::game::player);
 	if (player && player->Is3DLoaded()) {
 		const RE::NiPoint3 anchor = player->GetPosition();
 		AppendImpactStamps(gatherStamps);
@@ -1397,8 +894,8 @@ void SnowDeformation::GatherStamps()
 			actors.push_back(mount);
 		const size_t fixedActors = actors.size();
 
-		if (settings.IncludeNPCs) {
-			if (auto lists = RE::ProcessLists::GetSingleton()) {
+		if (gameSettings.IncludeNPCs) {
+			if (auto lists = CS_ENGINE_READ(Data, Other, RE::ProcessLists::GetSingleton())) {
 				for (auto& handle : lists->highActorHandles) {
 					auto actor = handle.get();
 					if (actor && actor.get() != player && actor != mount && actor->Is3DLoaded())
@@ -1415,7 +912,7 @@ void SnowDeformation::GatherStamps()
 			if (gatherStamps.size() >= kMaxStamps)
 				break;
 		}
-		if (settings.IncludeObjects)
+		if (gameSettings.IncludeObjects)
 			AppendObjectStamps(gatherStamps);
 		AppendHeatStamps(gatherStamps);
 	}
@@ -1425,8 +922,20 @@ void SnowDeformation::GatherStamps()
 	for (auto it = actorShapes.begin(); it != actorShapes.end();)
 		it = it->second.seen != gatherFrame ? actorShapes.erase(it) : std::next(it);
 
+	for (auto& stamp : gatherStamps)
+		stamp.coverage = gatherSnowCover ? SnowCoverUpperBound(static_cast<float>(stamp.x), static_cast<float>(stamp.y), stamp.landZ, stamp.normalZ, StampReach(stamp.radius, stamp.halfWidth, kCellSize * kCoarseScale)) : 0.0f;
+	{
+		std::scoped_lock lock(decalLock);
+		std::erase_if(decalGeometries, [](const auto& a_entry) { return a_entry.second->GetRefCount() <= 1; });
+	}
+	if (player)
+		UpdateLandMesh();
+
 	std::scoped_lock lock(stampLock);
-	pendingStamps.swap(gatherStamps);
+	// The render side may not have taken the last update's yet.
+	pendingStamps.insert(pendingStamps.end(), gatherStamps.begin(), gatherStamps.end());
+	if (pendingStamps.size() > kMaxStamps)
+		pendingStamps.erase(pendingStamps.begin(), pendingStamps.end() - kMaxStamps);
 }
 
 void SnowDeformation::MeasureBlanket()
@@ -1436,11 +945,17 @@ void SnowDeformation::MeasureBlanket()
 		blanketScratch.swap(blanketRequests);
 		blanketRequests.clear();
 	}
-	auto tes = globals::game::tes;
+	auto tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
+	if (const auto* player = CS_ENGINE_READ(Player, Other, globals::game::player); player && gatherSnowCover) {
+		const auto position = player->GetPosition();
+		blanketSnowPossible.store(SnowCoverUpperBound(position.x, position.y, blanketMaxLand.load(std::memory_order_relaxed), 1.0f, kBlanketCell * static_cast<float>(kBlanketTexels / 2)) > 0.0f, std::memory_order_relaxed);
+	} else {
+		blanketSnowPossible.store(false, std::memory_order_relaxed);
+	}
 	if (blanketScratch.empty() || !tes)
 		return;
 
-	const float height = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
+	const float height = std::clamp(gameSettings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	std::vector<BlanketResult> results;
 	results.reserve(blanketScratch.size());
 	for (const auto& request : blanketScratch) {
@@ -1474,8 +989,8 @@ void SnowDeformation::MeasureBlanket()
 
 void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 {
-	auto tes = globals::game::tes;
-	auto player = globals::game::player;
+	auto tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
+	auto player = CS_ENGINE_READ(Player, Other, globals::game::player);
 	if (!tes || !player || a_stamps.size() >= kMaxStamps)
 		return;
 
@@ -1496,9 +1011,9 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			objectRefs.push_back(entry.second);
 	}
 
-	const float depth = std::clamp(settings.Depth, 1.0f, 20.0f);
+	const float depth = std::clamp(gameSettings.Depth, 1.0f, 20.0f);
 	const float rim = depth * kRimHeight;
-	const float carve = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
+	const float carve = std::clamp(gameSettings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	for (const auto& handle : objectRefs) {
 		if (a_stamps.size() >= kMaxStamps)
 			break;
@@ -1563,12 +1078,12 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 void SnowDeformation::AppendHeatStamps(std::vector<Stamp>& a_stamps)
 {
 	const auto& snowCover = globals::features::snowCover;
-	auto tes = globals::game::tes;
+	auto tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
 	if (!tes || !snowCover.loaded || !snowCover.fireMeltSettings.Enabled || a_stamps.size() >= kMaxStamps)
 		return;
 
 	const auto& fires = snowCover.perFrame.fireMelt;
-	const float meltFloor = -std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight) * kHeatDepthScale;
+	const float meltFloor = -std::clamp(gameSettings.BlanketHeight, 0.0f, kMaxBlanketHeight) * kHeatDepthScale;
 	const uint32_t count = std::min<uint32_t>(fires.Count, static_cast<uint32_t>(std::size(fires.Spheres)));
 	for (uint32_t i = 0; i < count && a_stamps.size() < kMaxStamps; ++i) {
 		const auto& sphere = fires.Spheres[i];
@@ -1630,8 +1145,8 @@ void SnowDeformation::AppendImpactStamps(std::vector<Stamp>& a_stamps)
 
 void SnowDeformation::BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>& a_stamps)
 {
-	auto tes = globals::game::tes;
-	auto player = globals::game::player;
+	auto tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
+	auto player = CS_ENGINE_READ(Player, Other, globals::game::player);
 	if (!tes || !player || a_event.space != SpaceOf(player) || player->GetPosition().GetSquaredDistance(a_event.position) > kImpactReach * kImpactReach)
 		return;
 	float landZ = 0.0f;
@@ -1666,7 +1181,7 @@ void SnowDeformation::BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>
 	}
 
 	const float elementScale = a_event.element == kElementFrost ? 0.45f : (a_event.element == kElementFire ? 0.7f : 1.0f);
-	const float blanket = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
+	const float blanket = std::clamp(gameSettings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	const float support = 1.0f + 2.0f * kRimWidth;
 	for (size_t i = 0; i < pattern.count && a_stamps.size() < kMaxStamps; ++i) {
 		const auto& stroke = pattern.strokes[i];
@@ -1711,7 +1226,7 @@ void SnowDeformation::BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>
 
 bool SnowDeformation::IsSinkBlocked(RE::Actor* a_actor) const
 {
-	if (!settings.SinkActors || a_actor->IsDead() || a_actor->IsInRagdollState() || a_actor->IsOnMount())
+	if (!gameSettings.SinkActors || a_actor->IsDead() || a_actor->IsInRagdollState() || a_actor->IsOnMount())
 		return true;
 	if (auto state = a_actor->AsActorState(); state && state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal)
 		return true;
@@ -1769,7 +1284,8 @@ void SnowDeformation::UpdateActorSinks(const std::vector<RE::ActorPtr>& a_actors
 	}
 
 	++sinkFrame;
-	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
+	auto* ui = CS_ENGINE_READ(UI, Other, globals::game::ui);
+	const bool paused = ui && ui->GameIsPaused();
 	const float deltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
 	UpdateSnowHeights(a_actors, deltaTime);
 	const float response = deltaTime > 0.0f ? 1.0f - std::exp(-deltaTime / kSinkResponse) : 0.0f;
@@ -1805,7 +1321,7 @@ void SnowDeformation::UpdateActorSinks(const std::vector<RE::ActorPtr>& a_actors
 		ApplySink(actor.get(), state, state.sink);
 		if (state.applied) {
 			++sunkActors;
-			deepestSink = std::max(deepestSink, state.sink);
+			deepestSink = std::max(deepestSink.load(), state.sink);
 		}
 	}
 
@@ -1823,1287 +1339,77 @@ void SnowDeformation::UpdateActorSinks(const std::vector<RE::ActorPtr>& a_actors
 	}
 }
 
-void SnowDeformation::RebuildActivity(Level& a_level)
-{
-	std::array<float, kWindowSpan * kWindowSpan> bounds{};
-	for (const auto& slot : a_level.slots) {
-		if (!slot.active)
-			continue;
-		const int32_t x = slot.tileX - a_level.windowTileX + kWindowTiles;
-		const int32_t y = slot.tileY - a_level.windowTileY + kWindowTiles;
-		if (x >= 0 && x < kWindowSpan && y >= 0 && y < kWindowSpan)
-			bounds[y * kWindowSpan + x] = slot.bound;
-	}
-
-	a_level.activity.fill(0.0f);
-	a_level.activitySum.fill(0);
-	for (int32_t y = 0; y < kWindowSpan; ++y) {
-		for (int32_t x = 0; x < kWindowSpan; ++x) {
-			float dilated = 0.0f;
-			for (int32_t dy = -1; dy <= 1; ++dy) {
-				for (int32_t dx = -1; dx <= 1; ++dx) {
-					const int32_t nx = x + dx;
-					const int32_t ny = y + dy;
-					if (nx >= 0 && nx < kWindowSpan && ny >= 0 && ny < kWindowSpan)
-						dilated = std::max(dilated, bounds[ny * kWindowSpan + nx]);
-				}
-			}
-			const uint32_t slotX = static_cast<uint32_t>(a_level.windowTileX + x - kWindowTiles) & (kSlots - 1);
-			const uint32_t slotY = static_cast<uint32_t>(a_level.windowTileY + y - kWindowTiles) & (kSlots - 1);
-			a_level.activity[slotY * kSlots + slotX] = dilated;
-			a_level.activitySum[(y + 1) * (kWindowSpan + 1) + (x + 1)] = static_cast<uint16_t>((dilated > 0.0f ? 1 : 0) + a_level.activitySum[y * (kWindowSpan + 1) + (x + 1)] + a_level.activitySum[(y + 1) * (kWindowSpan + 1) + x] - a_level.activitySum[y * (kWindowSpan + 1) + x]);
-		}
-	}
-
-	globals::d3d::context->UpdateSubresource(a_level.activityTexture->resource.get(), 0, nullptr, a_level.activity.data(), kSlots * sizeof(float), 0);
-	a_level.activityDirty = false;
-}
-
-bool SnowDeformation::OverlapsLevel(const Level& a_level, const RE::NiBound& a_bound) const
-{
-	if (!a_level.windowValid || !a_level.anyActive)
-		return false;
-	const double originX = static_cast<double>(a_level.windowTileX) * a_level.tileSize;
-	const double originY = static_cast<double>(a_level.windowTileY) * a_level.tileSize;
-	const double radius = (a_bound.radius > 0.0f ? a_bound.radius : 1.0e6f) + 2.0 * a_level.tileSize + 64.0;
-	const int32_t x0 = std::max(FloorDiv(a_bound.center.x - originX - radius, a_level.tileSize) + kWindowTiles, 0);
-	const int32_t x1 = std::min(FloorDiv(a_bound.center.x - originX + radius, a_level.tileSize) + kWindowTiles, kWindowSpan - 1);
-	const int32_t y0 = std::max(FloorDiv(a_bound.center.y - originY - radius, a_level.tileSize) + kWindowTiles, 0);
-	const int32_t y1 = std::min(FloorDiv(a_bound.center.y - originY + radius, a_level.tileSize) + kWindowTiles, kWindowSpan - 1);
-	if (x0 > x1 || y0 > y1)
-		return false;
-	constexpr int32_t stride = kWindowSpan + 1;
-	const int32_t sum = a_level.activitySum[(y1 + 1) * stride + (x1 + 1)] - a_level.activitySum[y0 * stride + (x1 + 1)] - a_level.activitySum[(y1 + 1) * stride + x0] + a_level.activitySum[y0 * stride + x0];
-	return sum > 0;
-}
-
-bool SnowDeformation::OverlapsActivity(const RE::NiBound& a_bound) const
-{
-	for (const auto& level : levels) {
-		if (OverlapsLevel(level, a_bound))
-			return true;
-	}
-	return false;
-}
-
-void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_position, float a_decay, const float4& a_surfaceKeep, float a_deltaTime, float a_snowfall, bool a_sinking, bool a_gateSnowCover, bool a_skylightingReady)
-{
-	auto& level = levels[a_index];
-	const bool fine = a_index == 0;
-	const Level* coarse = fine ? &levels[1] : nullptr;
-
-	const int32_t tileX = FloorDiv(a_position.x, level.tileSize);
-	const int32_t tileY = FloorDiv(a_position.y, level.tileSize);
-	if (!level.windowValid || std::abs(tileX - level.windowTileX) > kWindowTiles || std::abs(tileY - level.windowTileY) > kWindowTiles)
-		ClearLevel(level);
-	if (!level.windowValid || tileX != level.windowTileX || tileY != level.windowTileY) {
-		++fieldSerial;
-		level.activityDirty = true;
-	}
-	level.prevValid = level.windowValid;
-	level.prevTileX = level.windowTileX;
-	level.prevTileY = level.windowTileY;
-	level.windowValid = true;
-	level.windowTileX = tileX;
-	level.windowTileY = tileY;
-
-	std::array<TileEntry, kMaxTileEntries> entries{};
-	std::array<int16_t, kSlots * kSlots> entryOfSlot;
-	entryOfSlot.fill(-1);
-	uint32_t entryCount = 0;
-	auto setEntry = [&](uint32_t a_slot, int32_t a_flags) {
-		const auto& slot = level.slots[a_slot];
-		int16_t index = entryOfSlot[a_slot];
-		if (index < 0) {
-			index = static_cast<int16_t>(entryCount++);
-			entryOfSlot[a_slot] = index;
-		}
-		auto& entry = entries[index];
-		entry.packed = static_cast<int32_t>(a_slot & (kSlots - 1)) | static_cast<int32_t>((a_slot / kSlots) << 8) | (a_flags << 16);
-		entry.tileX = slot.tileX;
-		entry.tileY = slot.tileY;
-	};
-	auto slotIndex = [](int32_t a_tileX, int32_t a_tileY) {
-		return (static_cast<uint32_t>(a_tileY) & (kSlots - 1)) * kSlots + (static_cast<uint32_t>(a_tileX) & (kSlots - 1));
-	};
-	auto inWindow = [](int32_t a_tileX, int32_t a_tileY, int32_t a_centreX, int32_t a_centreY) {
-		return std::abs(a_tileX - a_centreX) <= kWindowTiles && std::abs(a_tileY - a_centreY) <= kWindowTiles;
-	};
-
-	for (uint32_t i = 0; i < level.slots.size(); ++i) {
-		auto& slot = level.slots[i];
-		if (!slot.active)
-			continue;
-		slot.bound *= a_decay;
-		if (!inWindow(slot.tileX, slot.tileY, tileX, tileY) || slot.bound < kActiveEpsilon) {
-			setEntry(i, kFlagClear);
-			slot.active = false;
-			slot.bound = 0.0f;
-			level.activityDirty = true;
-		} else if (a_decay < 1.0f) {
-			setEntry(i, 0);
-			level.activityDirty = true;
-		}
-	}
-
-	const bool seeding = coarse && coarse->windowValid && coarse->anyActive;
-	if (seeding) {
-		constexpr int32_t ratio = static_cast<int32_t>(kCoarseScale);
-		for (const auto& coarseSlot : coarse->slots) {
-			if (!coarseSlot.active)
-				continue;
-			for (int32_t fy = coarseSlot.tileY * ratio; fy < (coarseSlot.tileY + 1) * ratio; ++fy) {
-				for (int32_t fx = coarseSlot.tileX * ratio; fx < (coarseSlot.tileX + 1) * ratio; ++fx) {
-					if (!inWindow(fx, fy, tileX, tileY) || (level.prevValid && inWindow(fx, fy, level.prevTileX, level.prevTileY)))
-						continue;
-					const uint32_t index = slotIndex(fx, fy);
-					auto& slot = level.slots[index];
-					if (slot.active)
-						continue;
-					slot = { fx, fy, coarseSlot.bound, true };
-					setEntry(index, kFlagFresh | kFlagSeed);
-					level.activityDirty = true;
-				}
-			}
-		}
-	}
-
-	UpdateParams updateParams{};
-	const double originX = static_cast<double>(tileX) * level.tileSize;
-	const double originY = static_cast<double>(tileY) * level.tileSize;
-	const float carve = blanketActive ? blanketHeight : 0.0f;
-	const bool firmRoads = settings.FirmRoads && blanketActive && !roadTextures.empty() && blanketLandTexture;
-
-	for (uint32_t i = 0; i < frameStampCount; ++i) {
-		const auto& stamp = frameStamps[i];
-		const float snow = stampSnow[i];
-		const float reach = stampReach[i];
-		const float localX = static_cast<float>(stamp.x - originX);
-		const float localY = static_cast<float>(stamp.y - originY);
-		const float lowX = localX + std::min(0.0f, -stamp.motionX) - reach;
-		const float lowY = localY + std::min(0.0f, -stamp.motionY) - reach;
-		const float highX = localX + std::max(0.0f, -stamp.motionX) + reach;
-		const float highY = localY + std::max(0.0f, -stamp.motionY) + reach;
-		const bool wade = stamp.kind == kKindWade;
-		const float stampCarve = wade ? std::max(carve - stamp.clearance, 0.0f) : carve;
-		const float stampBound = stamp.kind == kKindMelt ? std::max(-stamp.rim, 2.0f * kActiveEpsilon) : std::max(stamp.depth * (1.0f + kChurn) * snow + stampCarve, stamp.rim * (1.0f + kRimNoise) * snow);
-
-		updateParams.Stamps[i] = float4{ localX, localY, stamp.radius, stamp.depth };
-		updateParams.StampShape[i] = float4{ stamp.forwardX, stamp.forwardY, stamp.halfWidth, stamp.rim };
-		updateParams.StampMotion[i] = float4{ stamp.motionX, stamp.motionY, stamp.vanillaSnow, carve };
-		const float stampKind = stamp.kind == kKindMelt ? 1.0f : (stamp.ground != kGroundNone ? 1.0f + static_cast<float>(stamp.ground) : 0.0f);
-		updateParams.StampSurface[i] = float4{ stamp.landZ, stamp.normalZ, stampKind, wade ? 1.0f + stamp.clearance : 0.0f };
-		updateParams.StampBounds[i] = float4{ lowX, lowY, highX, highY };
-
-		const int32_t tx0 = std::max(FloorDiv(lowX, level.tileSize), -kWindowTiles);
-		const int32_t tx1 = std::min(FloorDiv(highX, level.tileSize), kWindowTiles);
-		const int32_t ty0 = std::max(FloorDiv(lowY, level.tileSize), -kWindowTiles);
-		const int32_t ty1 = std::min(FloorDiv(highY, level.tileSize), kWindowTiles);
-		for (int32_t ty = ty0; ty <= ty1; ++ty) {
-			for (int32_t tx = tx0; tx <= tx1; ++tx) {
-				const int32_t absoluteX = tileX + tx;
-				const int32_t absoluteY = tileY + ty;
-				const uint32_t index = slotIndex(absoluteX, absoluteY);
-				auto& slot = level.slots[index];
-				if (slot.active && slot.tileX == absoluteX && slot.tileY == absoluteY) {
-					slot.bound = std::max(slot.bound, stampBound);
-					const int16_t existing = entryOfSlot[index];
-					setEntry(index, existing >= 0 ? (entries[existing].packed >> 16) & (kFlagFresh | kFlagSeed) : 0);
-				} else {
-					slot = { absoluteX, absoluteY, stampBound, true };
-					setEntry(index, seeding ? (kFlagFresh | kFlagSeed) : kFlagFresh);
-				}
-				level.activityDirty = true;
-			}
-		}
-	}
-
-	auto context = globals::d3d::context;
-	const bool runBlanket = fine && blanketActive && blanketCS;
-	if (entryCount > 0 || runBlanket) {
-		auto& skylighting = globals::features::skylighting;
-		const double coarseOriginX = coarse ? static_cast<double>(coarse->windowTileX) * coarse->tileSize : 0.0;
-		const double coarseOriginY = coarse ? static_cast<double>(coarse->windowTileY) * coarse->tileSize : 0.0;
-
-		updateParams.Control = float4{ a_decay, static_cast<float>(frameStampCount), level.cellSize, kShoulder };
-		updateParams.Shape = float4{ kRimWidth, kRimNoise, kChurn, std::lerp(kReposeSlope, kSnowfallReposeSlope, a_snowfall) };
-		// The repose rates are per step at 60 fps. Scale by frame time so print walls slump at the same speed at any
-		// frame rate and hold still while the game is paused; 1 is the stable limit of the four-neighbour relaxation.
-		const float reposeStep = std::clamp(std::lerp(kReposeRate, kSnowfallReposeRate, a_snowfall) * a_deltaTime * 60.0f, 0.0f, 1.0f);
-		updateParams.Options = float4{ a_gateSnowCover ? 1.0f : 0.0f, a_skylightingReady ? 1.0f : 0.0f, seeding ? 1.0f : 0.0f, reposeStep };
-		updateParams.EyeOffset = float4{ static_cast<float>(originX - snapshotEye.x), static_cast<float>(originY - snapshotEye.y), -snapshotEye.z, 0.0f };
-		updateParams.Probe = float4{ level.tileSize * 0.5f, level.fadeStart, 1.0f / (level.fadeEnd - level.fadeStart), kProbeSpan };
-		updateParams.OriginCell[0] = tileX * static_cast<int32_t>(kTileTexels);
-		updateParams.OriginCell[1] = tileY * static_cast<int32_t>(kTileTexels);
-		updateParams.OriginCell[2] = coarse ? static_cast<int32_t>((static_cast<uint32_t>(coarse->windowTileX) & (kSlots - 1)) * kTileTexels) : 0;
-		updateParams.OriginCell[3] = coarse ? static_cast<int32_t>((static_cast<uint32_t>(coarse->windowTileY) & (kSlots - 1)) * kTileTexels) : 0;
-		updateParams.BlanketCell[0] = blanketMinX;
-		updateParams.BlanketCell[1] = blanketMinY;
-		updateParams.BlanketShape = float4{ blanketHeight, firmRoads ? 1.0f : 0.0f, blanketActive ? 1.0f : 0.0f, 0.0f };
-		updateParams.SurfaceKeep = a_surfaceKeep;
-		// the texture these passes read is the one built last frame, around its own centre
-		updateParams.BlanketFade = BlanketFadeConstants(blanketTextureValid, blanketTextureCentre, originX, originY);
-		updateParams.Coarse = float4{ static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse ? 1.0f / coarse->cellSize : 0.0f, a_deltaTime };
-		updateConstants->Update(updateParams);
-
-		ID3D11Buffer* constants[1] = { updateConstants->CB() };
-		ID3D11Buffer* liveBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-		ID3D11Buffer* sharedBuffers[2] = { snapshotValid ? sharedSnapshot.get() : liveBuffers[0], snapshotValid ? featureSnapshot.get() : liveBuffers[1] };
-		ID3D11SamplerState* samplers[2] = { linearSampler.get(), fieldSampler.get() };
-		ID3D11ShaderResourceView* snowMap = nullptr;
-		ID3D11ShaderResourceView* probes = nullptr;
-		// placed rivers and ponds the cell water misses, snow fades under them
-		ID3D11ShaderResourceView* landView = nullptr;
-
-		globals::profiler->BeginPass(fine ? "SnowDeformation::Update" : "SnowDeformation::UpdateCoarse");
-		context->CSSetConstantBuffers(0, 1, constants);
-		context->CSSetConstantBuffers(5, 2, sharedBuffers);
-		context->CSSetSamplers(0, 2, samplers);
-		context->CSSetShaderResources(47, 1, &landView);
-
-		if (entryCount > 0) {
-			EnsureFieldTextures();
-			tileList->Update(entries.data(), sizeof(TileEntry) * entries.size());
-			{
-				constexpr uint32_t copyBlocks = (kTileTexels + 2 + 7) / 8;
-				ID3D11ShaderResourceView* copyResources[4] = { level.texture->srv.get(), nullptr, nullptr, tileList->SRV() };
-				ID3D11UnorderedAccessView* copyUAV = beforeTexture->uav.get();
-				context->CSSetShaderResources(0, 4, copyResources);
-				context->CSSetUnorderedAccessViews(0, 1, &copyUAV, nullptr);
-				context->CSSetShader(copyCS.get(), nullptr, 0);
-				context->Dispatch(copyBlocks * copyBlocks, entryCount, 1);
-				ID3D11ShaderResourceView* nullSource = nullptr;
-				ID3D11UnorderedAccessView* nullCopyUAV = nullptr;
-				context->CSSetShaderResources(0, 1, &nullSource);
-				context->CSSetUnorderedAccessViews(0, 1, &nullCopyUAV, nullptr);
-			}
-			ID3D11ShaderResourceView* raise = blanketActive && blanketTexture ? blanketTexture->srv.get() : nullptr;
-			ID3D11ShaderResourceView* resources[8] = { nullptr, snowMap, probes, tileList->SRV(), raise, beforeTexture->srv.get(), seeding ? coarse->texture->srv.get() : nullptr, firmRoads ? blanketLandTexture->srv.get() : nullptr };
-			ID3D11UnorderedAccessView* uav = level.texture->uav.get();
-			context->CSSetShaderResources(0, 8, resources);
-			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			context->CSSetShader(updateCS.get(), nullptr, 0);
-			context->Dispatch((kTileTexels / 8) * (kTileTexels / 8), entryCount, 1);
-			if (fine && a_sinking)
-				DispatchProbes(frameStampCount);
-		}
-
-		if (runBlanket) {
-			ID3D11ShaderResourceView* resources[5] = { nullptr, snowMap, probes, nullptr, blanketLandTexture->srv.get() };
-			ID3D11UnorderedAccessView* uav = blanketTexture->uav.get();
-			context->CSSetSamplers(0, 2, samplers);
-			context->CSSetShaderResources(0, 5, resources);
-			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			context->CSSetShader(blanketCS.get(), nullptr, 0);
-			context->Dispatch(kBlanketTexels / 8, kBlanketTexels / 8, 1);
-			blanketTextureCentre = blanketCentre;
-			blanketTextureValid = true;
-		}
-		globals::profiler->EndPass();
-
-		ID3D11ShaderResourceView* nullResources[8] = {};
-		ID3D11UnorderedAccessView* nullUAV = nullptr;
-		ID3D11Buffer* nullBuffer = nullptr;
-		context->CSSetShaderResources(0, 8, nullResources);
-		context->CSSetShaderResources(47, 1, nullResources);
-		context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
-		context->CSSetConstantBuffers(0, 1, &nullBuffer);
-		context->CSSetConstantBuffers(5, 2, liveBuffers);
-		context->CSSetShader(nullptr, nullptr, 0);
-		if (entryCount > 0)
-			++fieldSerial;
-	}
-	debug.dispatchedTiles += entryCount;
-
-	level.anyActive = false;
-	level.maxBound = 0.0f;
-	for (const auto& slot : level.slots) {
-		if (slot.active) {
-			level.anyActive = true;
-			level.maxBound = std::max(level.maxBound, slot.bound);
-			++debug.activeTiles;
-		}
-	}
-
-	if (level.activityDirty)
-		RebuildActivity(level);
-}
-
-void SnowDeformation::UpdateField()
-{
-	EndLandscapeDraw();
-	prepassRouted.clear();
-	prepassRejected.clear();
-	mainCamera.valid = false;
-	boundCamera.valid = false;
-	debugShown = debug;
-	debug = {};
-	wadeEmitters.clear();
-	wadeFrame = globals::state->frameCount;
-
-	const bool active = IsActiveContext();
-	gatherEnabled.store(active, std::memory_order_relaxed);
-	if (loadClearField.exchange(false, std::memory_order_relaxed)) {
-		ClearField();
-		lightingRejected.clear();
-		std::scoped_lock lock(stampLock);
-		pendingStamps.clear();
-		measuredSinks.clear();
-	}
-	if (!gatherOnUpdate)
-		GatherStamps();
-	{
-		std::scoped_lock lock(decalLock);
-		for (auto it = decalGeometries.begin(); it != decalGeometries.end();)
-			it = (!active || it->second->GetRefCount() <= 1) ? decalGeometries.erase(it) : std::next(it);
-	}
-	if (!active) {
-		if (windowValid)
-			ClearField();
-		if (beforeTexture && ++inactiveFrames > kReleaseInactiveFrames)
-			ReleaseFieldTextures();
-		std::scoped_lock lock(stampLock);
-		pendingStamps.clear();
-		return;
-	}
-	inactiveFrames = 0;
-	if (globals::state->isMapMenuOpen || !EnsureShaders() || !globals::state->sharedDataCB || !globals::state->featureDataCB)
-		return;
-
-	auto player = globals::game::player;
-	auto worldspaceForm = player->GetWorldspace();
-	if (!worldspaceForm)
-		return;
-	const RE::NiPoint3 position = player->GetPosition();
-	const RE::FormID worldspace = worldspaceForm->GetFormID();
-	if (!windowValid || worldspace != windowWorldspace)
-		ClearField();
-	windowValid = true;
-	windowWorldspace = worldspace;
-
-	ReadProbes();
-	UpdateBlanket(position, worldspace);
-	{
-		std::scoped_lock lock(stampLock);
-		frameStamps.swap(pendingStamps);
-		pendingStamps.clear();
-	}
-
-	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
-	const float deltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
-	float snowfall = 0.0f;
-	if (auto sky = globals::game::sky; sky && sky->currentWeather) {
-		auto snowAmount = [](const RE::TESWeather* a_weather) {
-			return a_weather && a_weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow) ? 1.0f : 0.0f;
-		};
-		const float current = snowAmount(sky->currentWeather);
-		snowfall = sky->lastWeather ? std::lerp(snowAmount(sky->lastWeather), current, std::clamp(sky->currentWeatherPct, 0.0f, 1.0f)) : current;
-	}
-	const float lifetime = std::clamp(settings.Lifetime, 10.0f, 1800.0f);
-	auto keepFor = [&](uint8_t a_ground, float a_refill) {
-		const float keepPerSecond = std::pow(0.1f, 1.0f / (lifetime * kGroundResponse[a_ground].lifetime)) * (1.0f - a_refill);
-		return deltaTime > 0.0f ? std::pow(keepPerSecond, deltaTime) : 1.0f;
-	};
-	const float4 surfaceKeep{ keepFor(kGroundNone, kSnowfallRefill * snowfall), keepFor(kGroundMud, 0.0f), keepFor(kGroundSand, kRainRefill * gatherRainfall), keepFor(kGroundAsh, 0.0f) };
-	const float decay = std::max({ surfaceKeep.x, surfaceKeep.y, surfaceKeep.z, surfaceKeep.w });
-
-	const bool snowCover = IsSnowCoverActive();
-	probeOwners.clear();
-	stampSnow.clear();
-	stampReach.clear();
-	std::vector<std::pair<RE::FormID, float>> offSnow;
-	uint32_t kept = 0;
-	for (size_t s = 0; s < frameStamps.size() && kept < kMaxStamps; ++s) {
-		const auto& stamp = frameStamps[s];
-		if (stamp.kind == kKindWade && !blanketActive)
-			continue;
-		if (stamp.road && settings.FirmRoads && stamp.kind != kKindMelt) {
-			offSnow.emplace_back(stamp.owner, 0.0f);
-			continue;
-		}
-		const float reach = std::max(stamp.radius, stamp.halfWidth) * (1.0f + 2.0f * kRimWidth) + 2.0f * kCellSize * kCoarseScale;
-		const float snow = stamp.ground != kGroundNone ? 1.0f : std::max(stamp.vanillaSnow, snowCover ? SnowCoverUpperBound(stamp, reach) : 0.0f);
-		const float wade = stamp.kind == kKindWade ? blanketHeight - stamp.clearance : 0.0f;
-		if (snow * std::max({ stamp.depth, stamp.rim, wade }) < kActiveEpsilon) {
-			offSnow.emplace_back(stamp.owner, 0.0f);
-			continue;
-		}
-		if (stamp.ground != kGroundNone)
-			++debug.groundStamps;
-		frameStamps[kept++] = stamp;
-		stampSnow.push_back(snow);
-		stampReach.push_back(reach);
-		probeOwners.push_back(stamp.owner);
-		if (stamp.kind == kKindWade)
-			wadeEmitters.push_back({ static_cast<float>(stamp.x), static_cast<float>(stamp.y), stamp.landZ, stamp.clearance, stamp.radius, stamp.halfWidth, stamp.forwardX, stamp.forwardY, stamp.motionX, stamp.motionY, stamp.owner, stamp.trail });
-	}
-	frameStampCount = kept;
-	debug.stamps = kept;
-
-	const bool probing = settings.SinkActors || settings.SnowHeightVariable;
-	if (settings.SinkActors) {
-		std::erase_if(offSnow, [this](const auto& a_entry) { return std::find(probeOwners.begin(), probeOwners.end(), a_entry.first) != probeOwners.end(); });
-		PublishMeasurements(offSnow);
-	}
-
-	auto& skylighting = globals::features::skylighting;
-	const bool gateSnowCover = snowCover && snapshotValid;
-	const bool skylightingReady = gateSnowCover && updateSkylighting && skylighting.loaded;
-	debug.snowCover = gateSnowCover;
-
-	for (uint32_t i = kLevels; i-- > 0;)
-		UpdateLevel(i, position, decay, surfaceKeep, deltaTime, snowfall, probing, gateSnowCover, skylightingReady);
-}
-
-void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a_worldspace)
-{
-	const float height = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
-	const bool wasActive = blanketActive;
-	const float lastHeight = blanketHeight;
-	const int32_t lastMinX = blanketMinX;
-	const int32_t lastMinY = blanketMinY;
-	blanketActive = false;
-	blanketHeight = height;
-
-	auto tes = globals::game::tes;
-	if (height > 0.0f && tes && blanketLandTexture && blanketTexture && blanketCS && !blanketLand.empty()) {
-		if (a_worldspace != blanketWorldspace) {
-			std::fill(blanketOwner.begin(), blanketOwner.end(), std::array<int32_t, 2>{ std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min() });
-			blanketWorldspace = a_worldspace;
-		}
-
-		blanketCentre = a_position;
-		blanketMinX = FloorDiv(a_position.x, kBlanketCell) - kBlanketTexels / 2;
-		blanketMinY = FloorDiv(a_position.y, kBlanketCell) - kBlanketTexels / 2;
-
-		uint32_t landBudget = kBlanketLandBudget;
-		std::array<bool, kBlanketTexels> dirtyRows{};
-		bool capPending = false;
-		bool vanillaSnow = false;
-		std::vector<BlanketRequest> requests;
-		{
-			std::scoped_lock lock(stampLock);
-			for (const auto& result : blanketResults) {
-				const size_t index = static_cast<size_t>(result.y & (kBlanketTexels - 1)) * kBlanketTexels + static_cast<size_t>(result.x & (kBlanketTexels - 1));
-				if (blanketOwner[index][0] != result.x || blanketOwner[index][1] != result.y)
-					continue;
-				auto& land = blanketLand[index];
-				if (result.hasLand) {
-					if (result.snow >= 0.0f) {
-						land[0] = result.landZ;
-						land[1] = result.snow;
-						land[3] = result.road;
-					} else {
-						land[1] = -1.0f;
-						blanketRetry[index] = frameIndex + kBlanketRetryFrames;
-					}
-				}
-				if (result.hasCap) {
-					land[2] = result.cap;
-					blanketCapFrame[index] = frameIndex;
-				}
-				dirtyRows[index / kBlanketTexels] = true;
-			}
-			blanketResults.clear();
-		}
-		float maxLand = -std::numeric_limits<float>::max();
-		blanketReady = 0;
-		for (int32_t sy = 0; sy < kBlanketTexels; ++sy) {
-			const int32_t wy = blanketMinY + ((sy - blanketMinY) & (kBlanketTexels - 1));
-			for (int32_t sx = 0; sx < kBlanketTexels; ++sx) {
-				const int32_t wx = blanketMinX + ((sx - blanketMinX) & (kBlanketTexels - 1));
-				const size_t index = static_cast<size_t>(sy) * kBlanketTexels + sx;
-				auto& owner = blanketOwner[index];
-				auto& land = blanketLand[index];
-				if (owner[0] != wx || owner[1] != wy) {
-					owner = { wx, wy };
-					land = { 0.0f, -1.0f, 1.0f, 0.0f };
-					blanketRetry[index] = 0;
-					blanketCapFrame[index] = 0;
-					dirtyRows[sy] = true;
-				}
-				if (land[1] < 0.0f) {
-					if (landBudget > 0 && blanketRetry[index] <= frameIndex) {
-						--landBudget;
-						blanketRetry[index] = frameIndex + 4;
-						requests.push_back({ wx, wy, 0.0f, true, wasActive && blanketCapFrame[index] == 0 });
-					}
-					continue;
-				}
-				capPending = capPending || blanketCapFrame[index] == 0;
-				++blanketReady;
-				vanillaSnow = vanillaSnow || land[1] > 0.5f;
-				maxLand = std::max(maxLand, land[0]);
-			}
-		}
-
-		for (int32_t row = 0; row < kBlanketTexels;) {
-			if (!dirtyRows[row]) {
-				++row;
-				continue;
-			}
-			int32_t end = row + 1;
-			while (end < kBlanketTexels && dirtyRows[end])
-				++end;
-			const D3D11_BOX box{ 0, static_cast<UINT>(row), 0, static_cast<UINT>(kBlanketTexels), static_cast<UINT>(end), 1 };
-			globals::d3d::context->UpdateSubresource(blanketLandTexture->resource.get(), 0, &box, blanketLand.data() + static_cast<size_t>(row) * kBlanketTexels, kBlanketTexels * sizeof(float) * 4, 0);
-			row = end;
-		}
-
-		if (wasActive) {
-			constexpr uint32_t cells = kBlanketTexels * kBlanketTexels;
-			uint32_t rays = 0;
-			for (uint32_t index = 0; capPending && index < cells && rays < kCapRaysPerFrame; ++index) {
-				if (blanketLand[index][1] >= 0.0f && blanketCapFrame[index] == 0) {
-					blanketCapFrame[index] = frameIndex;
-					requests.push_back({ blanketOwner[index][0], blanketOwner[index][1], blanketLand[index][0], false, true });
-					++rays;
-				}
-			}
-			for (uint32_t step = 0; step < cells && rays < kCapRaysPerFrame; ++step) {
-				const uint32_t index = (blanketCapCursor + step) % cells;
-				if (blanketLand[index][1] >= 0.0f && frameIndex - blanketCapFrame[index] >= kCapRefreshFrames) {
-					blanketCapFrame[index] = frameIndex;
-					requests.push_back({ blanketOwner[index][0], blanketOwner[index][1], blanketLand[index][0], false, true });
-					++rays;
-					blanketCapCursor = (index + 1) % cells;
-				}
-			}
-		}
-		{
-			std::scoped_lock lock(stampLock);
-			blanketRequests.swap(requests);
-		}
-
-		bool snowCoverPossible = false;
-		if (blanketReady > 0 && IsSnowCoverActive()) {
-			Stamp probe{};
-			probe.x = a_position.x;
-			probe.y = a_position.y;
-			probe.landZ = maxLand;
-			probe.normalZ = 1.0f;
-			snowCoverPossible = SnowCoverUpperBound(probe, kBlanketCell * static_cast<float>(kBlanketTexels / 2)) > 0.0f;
-		}
-		blanketActive = blanketReady > 0 && (vanillaSnow || snowCoverPossible);
-	}
-
-	if (blanketActive != wasActive || (blanketActive && blanketHeight != lastHeight) || blanketMinX != lastMinX || blanketMinY != lastMinY)
-		++fieldSerial;
-}
-
-SnowDeformation::CommonBufferData SnowDeformation::GetCommonBufferData() const
-{
-	const bool valid = loaded && windowValid && !shaderCompileFailed && blanketActive && blanketTexture;
-	return { BlanketFadeConstants(valid, blanketCentre, 0.0, 0.0) };
-}
-
-SnowDeformation::SurfaceView SnowDeformation::GetSurfaceView() const
-{
-	SurfaceView view{};
-	if (blanketActive && blanketTexture) {
-		view.blanket = blanketTexture->srv.get();
-		view.blanketMinX = blanketMinX;
-		view.blanketMinY = blanketMinY;
-	}
-	const auto& fine = levels[0];
-	if (windowValid && fine.windowValid && fine.texture) {
-		view.field = fine.texture->srv.get();
-		view.fieldTileX = fine.windowTileX;
-		view.fieldTileY = fine.windowTileY;
-	}
-	return view;
-}
-
-bool SnowDeformation::InBlanketRange(const RE::NiBound& a_bound) const
-{
-	if (!blanketActive)
-		return false;
-	const float reach = kBlanketFadeEnd + kBlanketCell + std::max(a_bound.radius, 0.0f);
-	return std::abs(a_bound.center.x - blanketCentre.x) < reach && std::abs(a_bound.center.y - blanketCentre.y) < reach;
-}
-
-void SnowDeformation::DispatchProbes(uint32_t a_stampCount)
-{
-	auto& staging = probeStaging[probeWrite];
-	if (!probeCS || !probeBuffer || !staging || a_stampCount == 0)
-		return;
-
-	auto context = globals::d3d::context;
-	ID3D11UnorderedAccessView* uav = probeBuffer->uav.get();
-	ID3D11ShaderResourceView* resources[2] = { levels[0].texture->srv.get(), blanketActive && blanketTexture ? blanketTexture->srv.get() : nullptr };
-	ID3D11SamplerState* sampler = fieldSampler.get();
-	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-	context->CSSetShaderResources(0, 2, resources);
-	context->CSSetSamplers(0, 1, &sampler);
-	context->CSSetShader(probeCS.get(), nullptr, 0);
-	context->Dispatch((a_stampCount + 63) / 64, 1, 1);
-	context->CopyResource(staging.get(), probeBuffer->resource.get());
-
-	auto& frame = probeFrames[probeWrite];
-	frame.owners.assign(probeOwners.begin(), probeOwners.begin() + a_stampCount);
-	frame.pending = true;
-	probeWrite = (probeWrite + 1) % kProbeLatency;
-}
-
-void SnowDeformation::ReadProbes()
-{
-	auto context = globals::d3d::context;
-	std::vector<std::pair<RE::FormID, float>> measurements;
-	std::vector<std::pair<RE::FormID, float>> frameMeasurements;
-	std::vector<std::pair<RE::FormID, float>> raises;
-	std::vector<std::pair<RE::FormID, float>> frameRaises;
-	for (uint32_t n = 0; n < kProbeLatency; ++n) {
-		const uint32_t index = (probeWrite + n) % kProbeLatency;
-		auto& frame = probeFrames[index];
-		if (!frame.pending || !probeStaging[index])
-			continue;
-
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		const HRESULT result = context->Map(probeStaging[index].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-		if (result == DXGI_ERROR_WAS_STILL_DRAWING)
-			break;
-		frame.pending = false;
-		if (FAILED(result))
-			continue;
-
-		frameMeasurements.clear();
-		frameRaises.clear();
-		const auto* values = static_cast<const float*>(mapped.pData);
-		for (size_t i = 0; i < frame.owners.size(); ++i) {
-			const float depth = std::isfinite(values[2 * i]) ? std::clamp(values[2 * i], 0.0f, kMaxSink) : 0.0f;
-			const float raise = std::isfinite(values[2 * i + 1]) ? std::clamp(values[2 * i + 1], 0.0f, kMaxBlanketHeight) : 0.0f;
-			auto found = std::find_if(frameMeasurements.begin(), frameMeasurements.end(), [&](const auto& a_entry) { return a_entry.first == frame.owners[i]; });
-			if (found == frameMeasurements.end()) {
-				frameMeasurements.emplace_back(frame.owners[i], depth);
-				frameRaises.emplace_back(frame.owners[i], raise);
-			} else {
-				found->second = std::max(found->second, depth);
-				auto& held = frameRaises[static_cast<size_t>(found - frameMeasurements.begin())].second;
-				held = std::max(held, raise);
-			}
-		}
-		context->Unmap(probeStaging[index].get(), 0);
-
-		for (size_t e = 0; e < frameMeasurements.size(); ++e) {
-			const auto& entry = frameMeasurements[e];
-			auto found = std::find_if(measurements.begin(), measurements.end(), [&](const auto& a_entry) { return a_entry.first == entry.first; });
-			if (found == measurements.end()) {
-				measurements.push_back(entry);
-				raises.push_back(frameRaises[e]);
-			} else {
-				found->second = entry.second;
-				raises[static_cast<size_t>(found - measurements.begin())].second = frameRaises[e].second;
-			}
-		}
-	}
-	PublishMeasurements(measurements);
-	if (!raises.empty()) {
-		std::scoped_lock lock(stampLock);
-		for (const auto& [owner, raise] : raises)
-			measuredRaise[owner] = raise;
-	}
-}
-
-void SnowDeformation::PublishMeasurements(const std::vector<std::pair<RE::FormID, float>>& a_measurements)
-{
-	if (a_measurements.empty())
-		return;
-	std::scoped_lock lock(stampLock);
-	for (const auto& [owner, depth] : a_measurements)
-		measuredSinks[owner] = depth;
-}
-
-float SnowDeformation::SnowCoverUpperBound(const Stamp& a_stamp, float a_reach) const
+float SnowDeformation::SnowCoverUpperBound(float a_x, float a_y, float a_landZ, float a_normalZ, float a_reach) const
 {
 	const auto& snowCover = globals::features::snowCover;
-	const auto& world = snowCover.wsettings;
+	const auto& perFrame = snowCover.perFrame;
+	const auto& world = perFrame.wsettings;
 	float map = world.mapZscale < 0.0f ? 0.0f : 1.0f;
-	const float u0 = static_cast<float>(a_stamp.x - a_reach) * world.mapScale.x + world.mapOffset.x;
-	const float u1 = static_cast<float>(a_stamp.x + a_reach) * world.mapScale.x + world.mapOffset.x;
-	const float v0 = static_cast<float>(a_stamp.y - a_reach) * world.mapScale.y + world.mapOffset.y;
-	const float v1 = static_cast<float>(a_stamp.y + a_reach) * world.mapScale.y + world.mapOffset.y;
+	const float u0 = (a_x - a_reach) * world.mapScale.x + world.mapOffset.x;
+	const float u1 = (a_x + a_reach) * world.mapScale.x + world.mapOffset.x;
+	const float v0 = (a_y - a_reach) * world.mapScale.y + world.mapOffset.y;
+	const float v1 = (a_y + a_reach) * world.mapScale.y + world.mapOffset.y;
 	if (const auto value = world.mapZscale >= 0.0f ? snowCover.GetSnowMapMaximum(u0, v0, u1, v1) : std::nullopt)
 		map = *value;
 
-	const float environment = (a_stamp.landZ - snowCover.settings.SnowHeightOffset + (map - 0.5f) * world.mapZscale + snowCover.perFrame.SeasonalAltitude) / std::max(world.BlendSmoothness, 1.0f);
-	const float timeSnowing = snowCover.perFrame.TimeSnowing;
-	const float weather = std::clamp(timeSnowing * std::max(world.MinAngle, a_stamp.normalZ), -1.0f, 1.0f);
-	const float slope = std::clamp((a_stamp.normalZ - world.MinAngle) / std::max(world.MaxAngle - world.MinAngle, 1e-4f), 0.0f, 1.0f);
+	const float environment = (a_landZ - perFrame.settings.SnowHeightOffset + (map - 0.5f) * world.mapZscale + perFrame.SeasonalAltitude) / std::max(world.BlendSmoothness, 1.0f);
+	const float weather = std::clamp(perFrame.TimeSnowing * std::max(world.MinAngle, a_normalZ), -1.0f, 1.0f);
+	const float slope = std::clamp((a_normalZ - world.MinAngle) / std::max(world.MaxAngle - world.MinAngle, 1e-4f), 0.0f, 1.0f);
 	return std::clamp(std::max(environment, weather), 0.0f, 1.0f) * slope * slope * (3.0f - 2.0f * slope);
 }
 
-bool SnowDeformation::IsLandscapePass(RE::BSRenderPass* a_pass) const
+void SnowDeformation::UpdateLandMesh()
 {
-	if (!a_pass || !a_pass->shaderProperty || !a_pass->geometry)
-		return false;
-	if (!a_pass->shaderProperty->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kMultiTextureLandscape))
-		return false;
-	auto material = a_pass->shaderProperty->GetBaseMaterial();
-	if (!material)
-		return false;
-	const auto feature = material->GetFeature();
-	return feature == RE::BSShaderMaterial::Feature::kMultiTexLand || feature == RE::BSShaderMaterial::Feature::kMultiTexLandLODBlend;
-}
-
-SnowDeformation::Layout SnowDeformation::ValidateBoundVertexShader(DrawKind a_kind)
-{
-	auto context = globals::d3d::context;
-	ID3D11VertexShader* bound = nullptr;
-	context->VSGetShader(&bound, nullptr, nullptr);
-	if (bound)
-		bound->Release();
-	if (!bound)
-		return Layout::Invalid;
-
-	const bool lighting = a_kind == DrawKind::Lighting;
-	auto& cache = lighting ? lightingLayouts : depthLayouts;
-	const auto layout = lighting ? std::span<const ExpectedElement>(kLightingLayout) : std::span<const ExpectedElement>(kDepthLayout);
-	allowedShaderCount = 0;
-
-	auto validate = [&](ID3D11VertexShader* a_shader) -> Layout {
-		const RE::BSGraphics::VertexShader* source = nullptr;
-		auto vanilla = *globals::game::currentVertexShader;
-		if (vanilla && reinterpret_cast<ID3D11VertexShader*>(vanilla->shader) == a_shader) {
-			source = vanilla;
-		} else if (auto state = globals::state; state->currentShader) {
-			auto replacement = globals::shaderCache->GetVertexShader(*state->currentShader, state->modifiedVertexDescriptor);
-			if (replacement && reinterpret_cast<ID3D11VertexShader*>(replacement->shader) == a_shader)
-				source = replacement;
-		}
-		if (!source || source->byteCodeSize < 20)
-			return Layout::Unknown;
-
-		uint64_t checksum[2] = {};
-		std::memcpy(checksum, source->rawBytecode + 4, sizeof(checksum));
-		const uint64_t key = checksum[0] ^ (checksum[1] * 0x9E3779B97F4A7C15ull);
-		if (auto found = cache.find(key); found != cache.end())
-			return found->second;
-
-		const bool matches = MatchesLayout(source->rawBytecode, source->byteCodeSize, layout) || (a_kind == DrawKind::Shadow && MatchesLayout(source->rawBytecode, source->byteCodeSize, kShadowLayout));
-		const Layout result = matches ? Layout::Valid : Layout::Invalid;
-		cache.emplace(key, result);
-		if (result == Layout::Invalid)
-			logger::info("[SnowDeformation] {} vertex shader {:X} does not have the landscape output layout; its draws are not displaced", lighting ? "Lighting" : "Depth", source->id);
-		return result;
-	};
-
-	auto allow = [&](ID3D11VertexShader* a_shader) {
-		if (allowedShaderCount < allowedShaders.size())
-			allowedShaders[allowedShaderCount++] = a_shader;
-	};
-
-	Layout result = validate(bound);
-	if (result == Layout::Valid)
-		allow(bound);
-	if (result == Layout::Valid && a_kind == DrawKind::Depth && globals::features::terrainBlending.loaded && globals::features::terrainBlending.settings.Enabled) {
-		auto vanilla = *globals::game::currentVertexShader;
-		auto vanillaShader = vanilla ? reinterpret_cast<ID3D11VertexShader*>(vanilla->shader) : nullptr;
-		if (!vanillaShader) {
-			result = Layout::Invalid;
-		} else if (vanillaShader != bound) {
-			result = validate(vanillaShader);
-			if (result == Layout::Valid)
-				allow(vanillaShader);
-		}
-	}
-	if (result != Layout::Valid)
-		allowedShaderCount = 0;
-	return result;
-}
-
-bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
-{
-	const auto& frameBuffer = globals::game::frameBufferCached;
-	const auto& viewProj = frameBuffer.GetCameraViewProj();
-	const auto& posAdjust = frameBuffer.GetCameraPosAdjust();
-
-	CameraKey key{};
-	std::memcpy(key.viewProj.data(), &viewProj, sizeof(key.viewProj));
-	key.posAdjust = float4{ posAdjust.x, posAdjust.y, posAdjust.z, 0.0f };
-	key.serial = fieldSerial;
-	key.clamped = a_clamped;
-	key.shadow = a_kind == DrawKind::Shadow;
-	key.valid = true;
-
-	const auto m = [&](int a_row, int a_column) { return static_cast<double>(key.viewProj[a_row * 4 + a_column]); };
-	const bool perspective = std::abs(m(3, 0)) > 1e-6 || std::abs(m(3, 1)) > 1e-6 || std::abs(m(3, 2)) > 1e-6;
-	if (!perspective && a_kind != DrawKind::Shadow)
-		return false;
-
-	if (a_kind != DrawKind::Shadow) {
-		if (!mainCamera.valid) {
-			if (a_kind != DrawKind::Depth)
-				return false;
-			mainCamera = key;
-			mainPosAdjust = { key.posAdjust.x, key.posAdjust.y, key.posAdjust.z };
-			const float renderHeight = Util::RenderSize().y;
-			mainPixelScale = static_cast<float>(std::sqrt(m(1, 0) * m(1, 0) + m(1, 1) * m(1, 1) + m(1, 2) * m(1, 2))) * 0.5f * renderHeight;
-		} else if (std::memcmp(mainCamera.viewProj.data(), key.viewProj.data(), sizeof(key.viewProj)) != 0 || mainCamera.posAdjust.x != key.posAdjust.x || mainCamera.posAdjust.y != key.posAdjust.y || mainCamera.posAdjust.z != key.posAdjust.z) {
-			return false;
-		}
-	}
-
-	if (boundCamera.valid && boundCamera.serial == key.serial && boundCamera.clamped == key.clamped && boundCamera.shadow == key.shadow && boundCamera.posAdjust.x == key.posAdjust.x && boundCamera.posAdjust.y == key.posAdjust.y && boundCamera.posAdjust.z == key.posAdjust.z && std::memcmp(boundCamera.viewProj.data(), key.viewProj.data(), sizeof(key.viewProj)) == 0)
-		return true;
-
-	const int thirdRow = perspective ? 3 : 2;
-	std::array<std::array<double, 4>, 3> rows{};
-	for (int column = 0; column < 4; ++column) {
-		rows[0][column] = m(0, column);
-		rows[1][column] = m(1, column);
-		rows[2][column] = m(thirdRow, column);
-	}
-	std::array<std::array<double, 3>, 3> inverse{};
-	if (!InvertRows(rows, inverse))
-		return false;
-
-	const auto& fine = levels[0];
-	const auto& coarse = levels[1];
-	const double originX = static_cast<double>(fine.windowTileX) * fine.tileSize;
-	const double originY = static_cast<double>(fine.windowTileY) * fine.tileSize;
-	const double coarseOriginX = static_cast<double>(coarse.windowTileX) * coarse.tileSize;
-	const double coarseOriginY = static_cast<double>(coarse.windowTileY) * coarse.tileSize;
-	const float maxBound = std::max(fine.maxBound, coarse.maxBound);
-
-	DrawParams params{};
-	params.InverseRow0 = float4{ static_cast<float>(inverse[0][0]), static_cast<float>(inverse[0][1]), static_cast<float>(inverse[0][2]), 0.0f };
-	params.InverseRow1 = float4{ static_cast<float>(inverse[1][0]), static_cast<float>(inverse[1][1]), static_cast<float>(inverse[1][2]), 0.0f };
-	params.InverseRow2 = float4{ static_cast<float>(inverse[2][0]), static_cast<float>(inverse[2][1]), static_cast<float>(inverse[2][2]), 0.0f };
-	params.Translation = float4{ static_cast<float>(rows[0][3]), static_cast<float>(rows[1][3]), static_cast<float>(rows[2][3]), perspective ? 1.0f : 0.0f };
-	params.DepthColumn = float4{ static_cast<float>(m(0, 2)), static_cast<float>(m(1, 2)), static_cast<float>(m(2, 2)), static_cast<float>(m(3, 2)) };
-	params.WindowOffset = float4{ static_cast<float>(static_cast<double>(posAdjust.x) - originX), static_cast<float>(static_cast<double>(posAdjust.y) - originY), fine.tileSize, 1.0f / fine.tileSize };
-	params.EyePosition = float4{ mainPosAdjust.x - posAdjust.x, mainPosAdjust.y - posAdjust.y, mainPosAdjust.z - posAdjust.z, 0.0f };
-	params.FieldParams = float4{ 1.0f / fine.cellSize, static_cast<float>((static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1)) * kTileTexels), static_cast<float>((static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1)) * kTileTexels), 1.0f / static_cast<float>(kTexels) };
-	params.FadeParams = float4{ fine.tileSize * 0.5f, fine.fadeStart, 1.0f / (fine.fadeEnd - fine.fadeStart), 2.0f * fine.cellSize };
-	const float spacingScale = a_kind == DrawKind::Shadow ? 2.0f : 1.0f;
-	params.TessParams = float4{ kMaxTessellation, 1.0f / (kMinSpacing * spacingScale), 1.0f / kDetailDistance, kMinNormalZ };
-	params.DetailParams = float4{ mainPixelScale, 1.0f / (std::clamp(settings.TrianglePixels, 2.0f, 32.0f) * spacingScale), 1.0f / kAmplitudePixels, 0.0f };
-	const bool blanket = blanketActive;
-	params.RangeParams = float4{ maxBound, maxBound + (blanket ? blanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
-	const double blanketPeriod = static_cast<double>(kBlanketTexels);
-	const double blanketOffsetX = std::fmod(originX / kBlanketCell, blanketPeriod);
-	const double blanketOffsetY = std::fmod(originY / kBlanketCell, blanketPeriod);
-	params.BlanketParams = float4{ static_cast<float>(((blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX) + 0.5) / blanketPeriod), static_cast<float>(((blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY) + 0.5) / blanketPeriod), blanket ? 1.0f : 0.0f, 1.0f / (kBlanketSpacing * spacingScale) };
-	params.BlanketWindow = float4{ static_cast<float>(static_cast<double>(blanketMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketMinY) * kBlanketCell - originY), blanket ? 1.0f / std::max(blanketHeight, 1.0f) : 0.0f, 0.0f };
-	params.BlanketFade = BlanketFadeConstants(blanket, blanketCentre, originX, originY);
-	params.SlotParams[0] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1));
-	params.SlotParams[1] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1));
-	params.SlotParams[2] = kWindowTiles;
-	params.SlotParams[3] = static_cast<int32_t>(kSlots - 1);
-	params.WindowOffset1 = float4{ static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse.tileSize, 1.0f / coarse.tileSize };
-	params.FieldParams1 = float4{ 1.0f / coarse.cellSize, static_cast<float>((static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1)) * kTileTexels), static_cast<float>((static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1)) * kTileTexels), 2.0f * coarse.cellSize };
-	params.FadeParams1 = float4{ coarse.tileSize * 0.5f, coarse.fadeStart, 1.0f / (coarse.fadeEnd - coarse.fadeStart), coarse.windowValid ? 1.0f : 0.0f };
-	params.SlotParams1[0] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1));
-	params.SlotParams1[1] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1));
-	params.SlotParams1[2] = kWindowTiles;
-	params.SlotParams1[3] = static_cast<int32_t>(kSlots - 1);
-	drawConstants->Update(params);
-
-	boundCamera = key;
-	return true;
-}
-
-void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_kind)
-{
-	if (drawActive)
-		EndLandscapeDraw();
-	if (shaderCompileFailed || !windowValid)
+	using SnowDeformationLand::LandLevels;
+	landMesh.Poll();
+	landPieces.store(landMesh.Pieces(), std::memory_order_relaxed);
+	landTriangles.store(landMesh.Triangles(), std::memory_order_relaxed);
+	landElapsed += std::max(RE::GetSecondsSinceLastFrame(), 0.0f);
+	if (landElapsed < kLandMeshInterval || !landMesh.Idle() || landPixelScale <= 0.0f)
 		return;
+	landElapsed = 0.0f;
 
-	const bool learnLayout = a_kind == DrawKind::Lighting && !lightingLayoutSeen;
-	const bool displacing = levels[0].anyActive || levels[1].anyActive || blanketActive;
-	if (!displacing && !learnLayout)
-		return;
-
-	auto state = globals::state;
-	if (state->isMapMenuOpen || !lightingHS || !depthHS || !lightingDS || !depthDS)
-		return;
-
-	if (!IsLandscapePass(a_pass)) {
-		if (a_kind == DrawKind::Lighting && displacing && BeginDecalDraw(a_pass)) {
-			activeKind = DrawKind::Decal;
-			activeGeometry = a_pass->geometry;
-			drawActive = true;
-		}
-		return;
-	}
-
-	switch (a_kind) {
-	case DrawKind::Lighting:
-		{
-			const bool routed = displacing && !IsReflectionPass() && prepassRouted.contains(a_pass->geometry) && !prepassRejected.contains(a_pass->geometry);
-			if (!routed && lightingLayoutSeen)
-				return;
-			const Layout layout = ValidateBoundVertexShader(DrawKind::Lighting);
-			if (layout == Layout::Valid)
-				lightingLayoutSeen = true;
-			if (!routed)
-				return;
-			if (layout != Layout::Valid) {
-				debug.layoutRejects++;
-				BlockLighting(a_pass->geometry);
-				return;
-			}
-			if (!PrepareCamera(DrawKind::Lighting, false)) {
-				debug.skippedDraws++;
-				return;
-			}
-			debug.lightingDraws++;
-			break;
-		}
-	case DrawKind::Depth:
-		{
-			if (!inZPrepass || !lightingLayoutSeen || IsReflectionPass() || state->currentShader == nullptr || state->currentShader->shaderType.get() != RE::BSShader::Type::Utility || !IsCameraDepthTechnique(state->modifiedVertexDescriptor))
-				return;
-			if (IsLightingBlocked(a_pass->geometry) || !(OverlapsActivity(a_pass->geometry->worldBound) || InBlanketRange(a_pass->geometry->worldBound)))
-				return;
-			if (ValidateBoundVertexShader(DrawKind::Depth) != Layout::Valid) {
-				debug.layoutRejects++;
-				return;
-			}
-			if (!PrepareCamera(DrawKind::Depth, false)) {
-				debug.skippedDraws++;
-				return;
-			}
-			debug.depthDraws++;
-			break;
-		}
-	case DrawKind::Shadow:
-		{
-			if (!settings.DisplaceShadows || state->currentShader == nullptr || state->currentShader->shaderType.get() != RE::BSShader::Type::Utility || !IsShadowTechnique(state->modifiedVertexDescriptor))
-				return;
-			if (!(OverlapsActivity(a_pass->geometry->worldBound) || InBlanketRange(a_pass->geometry->worldBound)))
-				return;
-			if (ValidateBoundVertexShader(DrawKind::Shadow) != Layout::Valid) {
-				debug.layoutRejects++;
-				return;
-			}
-			const bool clamped = (state->modifiedVertexDescriptor & static_cast<uint32_t>(RE::BSUtilityShader::Flags::RenderShadowmapClamped)) != 0;
-			if (!PrepareCamera(DrawKind::Shadow, clamped)) {
-				debug.skippedDraws++;
-				return;
-			}
-			debug.shadowDraws++;
-			break;
-		}
-	}
-
-	activeKind = a_kind;
-	activeGeometry = a_pass->geometry;
-	activeHS = a_kind == DrawKind::Lighting ? lightingHS.get() : depthHS.get();
-	activeDS = a_kind == DrawKind::Lighting ? lightingDS.get() : depthDS.get();
-	drawActive = true;
-}
-
-bool SnowDeformation::BeginDecalDraw(RE::BSRenderPass* a_pass)
-{
-	if (!a_pass || !a_pass->geometry)
-		return false;
-	auto* geometry = a_pass->geometry;
-	auto property = a_pass->shaderProperty;
-	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-	if (!property || !property->flags.any(Flag::kDecal, Flag::kDynamicDecal) || IsReflectionPass())
-		return false;
-
-	bool registered = false;
+	std::shared_ptr<const LandActivity> activity;
+	bool blanket = false;
 	{
-		std::scoped_lock lock(decalLock);
-		registered = decalGeometries.contains(geometry);
+		std::scoped_lock lock(stampLock);
+		activity = landActivity;
+		blanket = landBlanket;
 	}
-
-	// Dynamic Bloodpool Framework pools are skinned decals named Decal:/DecalExt: under DynamicDecal.
-	const auto* poolRoot = registered ? nullptr : geometry->parent;
-	if (!registered) {
-		const auto* shapeName = geometry->name.c_str();
-		const auto* rootName = poolRoot ? poolRoot->name.c_str() : nullptr;
-		if (!shapeName || !rootName || std::string_view(rootName) != "DynamicDecal")
-			return false;
-		const std::string_view shape(shapeName);
-		if (!shape.starts_with("Decal:") && !shape.starts_with("DecalExt:"))
-			return false;
-	}
-
-	const auto& bound = geometry->worldBound;
-	if (!(OverlapsActivity(bound) || InBlanketRange(bound)))
-		return false;
-
-	if (poolRoot) {
-		// Only route pools close to native landscape height.
-		constexpr float kLandTolerance = 6.0f;
-		const auto& position = poolRoot->world.translate;
-		auto tes = globals::game::tes;
-		float landZ = 0.0f;
-		if (!tes || !IsFinite(position) || !tes->GetLandHeight(position, landZ) ||
-			!std::isfinite(landZ) || std::abs(position.z - landZ) > kLandTolerance)
-			return false;
-	}
-
-	ID3D11VertexShader* vertexShader = nullptr;
-	globals::d3d::context->VSGetShader(&vertexShader, nullptr, nullptr);
-	if (vertexShader)
-		vertexShader->Release();
-	const DecalShaders* shaders = vertexShader ? DecalShadersFor(vertexShader) : nullptr;
-	if (!shaders) {
-		debug.layoutRejects++;
-		return false;
-	}
-	if (!PrepareCamera(DrawKind::Decal, false)) {
-		debug.skippedDraws++;
-		return false;
-	}
-	allowedShaderCount = 0;
-	allowedShaders[allowedShaderCount++] = vertexShader;
-	activeHS = shaders->hs.get();
-	activeDS = shaders->ds.get();
-	debug.decalDraws++;
-	return true;
-}
-
-const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11VertexShader* a_bound)
-{
-	const RE::BSGraphics::VertexShader* source = nullptr;
-	auto vanilla = *globals::game::currentVertexShader;
-	if (vanilla && reinterpret_cast<ID3D11VertexShader*>(vanilla->shader) == a_bound) {
-		source = vanilla;
-	} else if (auto state = globals::state; state->currentShader) {
-		auto replacement = globals::shaderCache->GetVertexShader(*state->currentShader, state->modifiedVertexDescriptor);
-		if (replacement && reinterpret_cast<ID3D11VertexShader*>(replacement->shader) == a_bound)
-			source = replacement;
-	}
-	if (!source || source->byteCodeSize < 20)
-		return nullptr;
-
-	uint64_t checksum[2] = {};
-	std::memcpy(checksum, source->rawBytecode + 4, sizeof(checksum));
-	const uint64_t key = checksum[0] ^ (checksum[1] * 0x9E3779B97F4A7C15ull);
-	auto found = decalShaders.find(key);
-	if (found != decalShaders.end())
-		return found->second.failed ? nullptr : &found->second;
-
-	auto& entry = decalShaders[key];
-	std::vector<ParsedElement> elements;
-	std::string layout, fields, world;
-	if (!ParseLayout(source->rawBytecode, source->byteCodeSize, elements) || !GenerateDecalLayout(elements, layout, fields, world)) {
-		entry.failed = true;
-		logger::info("[SnowDeformation] Decal vertex shader {:X} has no usable output layout; its decals stay undisplaced", source->id);
-		return nullptr;
-	}
-	if (world.empty())
-		world = " ";
-	const std::vector<std::pair<const char*, const char*>> defines{ { "SD_LAYOUT", layout.c_str() }, { "SD_FIELDS", fields.c_str() }, { "SD_WORLD", world.c_str() } };
-	entry.hs.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", defines, "hs_5_0")));
-	entry.ds.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDecalDS.hlsl", defines, "ds_5_0")));
-	entry.failed = !entry.hs || !entry.ds;
-	if (entry.failed) {
-		entry.hs = nullptr;
-		entry.ds = nullptr;
-		logger::error("[SnowDeformation] Decal displacement shaders failed to compile for vertex shader {:X}", source->id);
-		return nullptr;
-	}
-	return &entry;
-}
-
-bool SnowDeformation::IsDrawVertexShaderValid() const
-{
-	ID3D11VertexShader* bound = nullptr;
-	globals::d3d::context->VSGetShader(&bound, nullptr, nullptr);
-	if (bound)
-		bound->Release();
-	if (!bound)
-		return false;
-	for (uint32_t i = 0; i < allowedShaderCount; ++i) {
-		if (allowedShaders[i] == bound)
-			return true;
-	}
-	return false;
-}
-
-bool SnowDeformation::IsLightingBlocked(const RE::BSGeometry* a_geometry) const
-{
-	const auto found = lightingRejected.find(a_geometry);
-	return found != lightingRejected.end() && frameIndex < found->second;
-}
-
-void SnowDeformation::BlockLighting(const RE::BSGeometry* a_geometry)
-{
-	if (lightingRejected.size() > 1024) {
-		for (auto it = lightingRejected.begin(); it != lightingRejected.end();)
-			it = frameIndex >= it->second ? lightingRejected.erase(it) : std::next(it);
-	}
-	lightingRejected[a_geometry] = frameIndex + 120;
-}
-
-void SnowDeformation::ApplyDrawState()
-{
-	if (!drawActive)
-		return;
-
-	auto context = globals::d3d::context;
-	if (globals::game::shadowState->GetRuntimeData().topology != REX::W32::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST || !IsDrawVertexShaderValid()) {
-		debug.layoutRejects++;
-		if (activeKind == DrawKind::Depth)
-			prepassRejected.insert(activeGeometry);
-		else if (activeKind == DrawKind::Lighting)
-			BlockLighting(activeGeometry);
-		EndLandscapeDraw();
-		return;
-	}
-	if (activeKind == DrawKind::Depth)
-		prepassRouted.insert(activeGeometry);
-
-	ID3D11Buffer* constants = drawConstants->CB();
-	ID3D11ShaderResourceView* blanket = blanketTexture ? blanketTexture->srv.get() : nullptr;
-	ID3D11ShaderResourceView* hullResources[5] = { nullptr, levels[0].activityTexture->srv.get(), blanket, nullptr, levels[1].activityTexture->srv.get() };
-	ID3D11ShaderResourceView* fine = levels[0].texture ? levels[0].texture->srv.get() : nullptr;
-	ID3D11ShaderResourceView* coarse = levels[1].texture ? levels[1].texture->srv.get() : nullptr;
-	ID3D11ShaderResourceView* domainResources[5] = { fine, levels[0].activityTexture->srv.get(), blanket, coarse, levels[1].activityTexture->srv.get() };
-	ID3D11SamplerState* sampler = fieldSampler.get();
-
-	context->HSSetConstantBuffers(0, 1, &constants);
-	context->HSSetShaderResources(0, 5, hullResources);
-	context->HSSetSamplers(0, 1, &sampler);
-	context->DSSetConstantBuffers(0, 1, &constants);
-	context->DSSetShaderResources(0, 5, domainResources);
-	context->DSSetSamplers(0, 1, &sampler);
-	context->HSSetShader(activeHS, nullptr, 0);
-	context->DSSetShader(activeDS, nullptr, 0);
-	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
-	stagesBound = true;
-}
-
-void SnowDeformation::EndLandscapeDraw()
-{
-	if (!drawActive)
-		return;
-	drawActive = false;
-	activeGeometry = nullptr;
-	activeHS = nullptr;
-	activeDS = nullptr;
-	if (!stagesBound)
-		return;
-	stagesBound = false;
-
-	auto context = globals::d3d::context;
-	ID3D11ShaderResourceView* nullViews[5] = {};
-	ID3D11Buffer* nullBuffers[1] = {};
-	ID3D11SamplerState* nullSampler = nullptr;
-	context->HSSetShader(nullptr, nullptr, 0);
-	context->DSSetShader(nullptr, nullptr, 0);
-	context->HSSetShaderResources(0, 5, nullViews);
-	context->DSSetShaderResources(0, 5, nullViews);
-	context->HSSetConstantBuffers(0, 1, nullBuffers);
-	context->DSSetConstantBuffers(0, 1, nullBuffers);
-	context->HSSetSamplers(0, 1, &nullSampler);
-	context->DSSetSamplers(0, 1, &nullSampler);
-	context->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(globals::game::shadowState->GetRuntimeData().topology));
-}
-
-void SnowDeformation::UpdateFieldOnce()
-{
-	if (fieldUpdated)
-		return;
-	fieldUpdated = true;
-	++frameIndex;
-	UpdateField();
-}
-
-void SnowDeformation::EarlyPrepass()
-{
-	UpdateFieldOnce();
-}
-
-void SnowDeformation::Prepass()
-{
-	// Lighting.hlsl raises the height objects fade into the ground at by the blanket.
-	ID3D11ShaderResourceView* blanket = blanketActive && blanketTexture ? blanketTexture->srv.get() : nullptr;
-	globals::d3d::context->PSSetShaderResources(kBlanketPixelSlot, 1, &blanket);
-
-	auto state = globals::state;
-	if (!windowValid || state->isMapMenuOpen || !state->sharedDataCB || !state->featureDataCB)
-		return;
-
-	auto snapshot = [](ID3D11Buffer* a_source, winrt::com_ptr<ID3D11Buffer>& a_target, const char* a_name) {
-		D3D11_BUFFER_DESC desc{};
-		a_source->GetDesc(&desc);
-		if (a_target) {
-			D3D11_BUFFER_DESC existing{};
-			a_target->GetDesc(&existing);
-			if (existing.ByteWidth != desc.ByteWidth)
-				a_target = nullptr;
+	LandLevels wanted;
+	if (blanket || activity) {
+		const float pixels = std::clamp(gameSettings.TrianglePixels, 2.0f, 32.0f) / landPixelScale;
+		const int32_t centreX = FloorDiv(landEye.x, LandLevels::kCell), centreY = FloorDiv(landEye.y, LandLevels::kCell);
+		for (int32_t y = centreY - kLandReach; y <= centreY + kLandReach; ++y) {
+			for (int32_t x = centreX - kLandReach; x <= centreX + kLandReach; ++x) {
+				const float offsetX = std::max(std::abs((static_cast<float>(x) + 0.5f) * LandLevels::kCell - landEye.x) - 0.5f * LandLevels::kCell, 0.0f);
+				const float offsetY = std::max(std::abs((static_cast<float>(y) + 0.5f) * LandLevels::kCell - landEye.y) - 0.5f * LandLevels::kCell, 0.0f);
+				const float distance = std::hypot(offsetX, offsetY);
+				float spacing = LandLevels::kCell;
+				if (blanket && std::max(offsetX, offsetY) < kBlanketFadeEnd)
+					spacing = kBlanketSpacing;
+				if (distance < kNearLand || (activity && activity->cells.test(LandLevels::IndexOf(x, y))))
+					spacing = std::min(spacing, std::clamp(pixels * distance, kMinLandSpacing, kBlanketSpacing));
+				const auto level = static_cast<uint8_t>(std::clamp(std::lround(std::log2(LandLevels::kCell / spacing)), 0l, static_cast<long>(LandLevels::kMaxLevel)));
+				const auto current = landLevels.At(x, y);
+				wanted.At(x, y) = level > 0 && current == level + 1 ? current : level;
+			}
 		}
-		if (!a_target) {
-			desc.Usage = D3D11_USAGE_DEFAULT;
-			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-			desc.CPUAccessFlags = 0;
-			desc.MiscFlags = 0;
-			desc.StructureByteStride = 0;
-			if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, a_target.put())))
-				return false;
-			Util::SetResourceName(a_target.get(), a_name);
-		}
-		globals::d3d::context->CopyResource(a_target.get(), a_source);
-		return true;
-	};
+	}
+	landMesh.Update(wanted, landEye.x, landEye.y);
+	landLevels = wanted;
+}
 
-	snapshotValid = snapshot(state->sharedDataCB->CB(), sharedSnapshot, "SnowDeformation::SharedDataSnapshot") && snapshot(state->featureDataCB->CB(), featureSnapshot, "SnowDeformation::FeatureDataSnapshot");
-	snapshotEye = Util::GetEyePosition();
+bool SnowDeformation::IsLandDecal(const void* a_geometry) const
+{
+	std::scoped_lock lock(decalLock);
+	return decalGeometries.contains(static_cast<const RE::BSGeometry*>(a_geometry));
 }
 
 void SnowDeformation::GameLoaded()
 {
 	loadClearField.store(true, std::memory_order_relaxed);
 	loadClearMotion.store(true, std::memory_order_relaxed);
-}
-
-void SnowDeformation::Reset()
-{
-	EndLandscapeDraw();
-	inZPrepass = false;
-	fieldUpdated = false;
-}
-
-void SnowDeformation::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	func(This, Pass, RenderFlags);
-	globals::features::snowDeformation.BeginLandscapeDraw(Pass, DrawKind::Lighting);
-}
-
-void SnowDeformation::Hooks::BSLightingShader_RestoreGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	globals::features::snowDeformation.EndLandscapeDraw();
-	func(This, Pass, RenderFlags);
-}
-
-void SnowDeformation::Hooks::BSUtilityShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	func(This, Pass, RenderFlags);
-	auto& singleton = globals::features::snowDeformation;
-	singleton.BeginLandscapeDraw(Pass, singleton.inZPrepass ? DrawKind::Depth : DrawKind::Shadow);
-}
-
-void SnowDeformation::Hooks::BSUtilityShader_RestoreGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	globals::features::snowDeformation.EndLandscapeDraw();
-	func(This, Pass, RenderFlags);
-}
-
-void SnowDeformation::Hooks::Main_RenderDepth::thunk(bool a1, bool a2)
-{
-	auto& singleton = globals::features::snowDeformation;
-	singleton.EndLandscapeDraw();
-	singleton.prepassRouted.clear();
-	singleton.prepassRejected.clear();
-	singleton.mainCamera.valid = false;
-	singleton.inZPrepass = true;
-	func(a1, a2);
-	singleton.inZPrepass = false;
-	singleton.EndLandscapeDraw();
-}
-
-void SnowDeformation::Hooks::Main_Update::thunk()
-{
-	func();
-	globals::features::snowDeformation.GatherStamps();
 }
 
 template <class T>
@@ -3162,7 +1468,7 @@ void SnowDeformation::Hooks::BSTempEffectGeometryDecal_Initialize::thunk(RE::BST
 
 void SnowDeformation::RegisterDecal(RE::BSTempEffectGeometryDecal* a_decal)
 {
-	if (!a_decal || !a_decal->decal || !loaded || !settings.Enabled || !IsLandscapeGeometry(a_decal->attachedGeometry.get()))
+	if (!a_decal || !a_decal->decal || !gatherEnabled.load(std::memory_order_relaxed) || !IsLandscapeGeometry(a_decal->attachedGeometry.get()))
 		return;
 	std::scoped_lock lock(decalLock);
 	if (decalGeometries.size() < 4096)
@@ -3194,11 +1500,6 @@ RE::BSEventNotifyControl SnowDeformation::SpellCastSink::ProcessEvent(const RE::
 
 void SnowDeformation::Hooks::Install()
 {
-	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x7, BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x6, BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
-	stl::write_vfunc<0x7, BSUtilityShader_RestoreGeometry>(RE::VTABLE_BSUtilityShader[0]);
-	stl::detour_thunk<Main_RenderDepth>(REL::RelocationID(100421, 107139));
 	stl::write_vfunc<0xBD, Projectile_AddImpact<RE::MissileProjectile>>(RE::VTABLE_MissileProjectile[0]);
 	stl::write_vfunc<0xBD, Projectile_AddImpact<RE::BeamProjectile>>(RE::VTABLE_BeamProjectile[0]);
 	stl::write_vfunc<0xBD, Projectile_AddImpact<RE::FlameProjectile>>(RE::VTABLE_FlameProjectile[0]);
@@ -3206,15 +1507,6 @@ void SnowDeformation::Hooks::Install()
 	stl::write_vfunc<0xBD, Projectile_AddImpact<RE::GrenadeProjectile>>(RE::VTABLE_GrenadeProjectile[0]);
 	stl::write_vfunc<0xA2, Explosion_Initialize>(RE::VTABLE_Explosion[0]);
 	stl::write_vfunc<0x25, BSTempEffectGeometryDecal_Initialize>(RE::VTABLE_BSTempEffectGeometryDecal[0]);
-
-	constexpr std::size_t kTrampolineHeadroom = 3 * 14;
-	auto& singleton = globals::features::snowDeformation;
-	if (SKSE::GetTrampoline().free_size() >= kTrampolineHeadroom) {
-		stl::write_thunk_call<Main_Update>(REL::RelocationID(35565, 36564).address() + Util::VersionedRelocation::Select(0x748, 0xC26, 0xC38));
-		singleton.gatherOnUpdate = true;
-	} else {
-		logger::warn("[SnowDeformation] Trampoline has {} bytes free; gathering footprints on the render thread instead", SKSE::GetTrampoline().free_size());
-	}
 	logger::info("[SnowDeformation] Installed hooks");
 }
 
@@ -3231,6 +1523,32 @@ void SnowDeformation::PostPostLoad()
 		return;
 	}
 	Hooks::Install();
+	Snapshot::RegisterCapture(&SnowDeformation::Capture);
+	using namespace Snapshot::Holders;
+	const auto end = [] {
+		auto& self = globals::features::snowDeformation;
+		self.actorShapes.clear();
+		self.landMesh.Clear();
+		self.landLevels = {};
+		const std::scoped_lock lock(self.decalLock);
+		self.decalGeometries.clear();
+	};
+	Register({ .name = "SnowDeformation.ActorShapes", .bound = Bound::World, .side = Side::Game,
+		.count = [] { return Count{ .items = globals::features::snowDeformation.actorShapes.size() }; },
+		.holds = "a nearby character's root and the collision shapes that press into the snow",
+		.end = end });
+	Register({ .name = "SnowDeformation.Decals", .bound = Bound::World, .side = Side::Game,
+		.count = [] {
+			const auto& self = globals::features::snowDeformation;
+			const std::scoped_lock lock(self.decalLock);
+			return Count{ .items = self.decalGeometries.size() };
+		},
+		.holds = "a decal on the land, until the engine lets go of it",
+		.end = end });
+	Register({ .name = "SnowDeformation.Land", .bound = Bound::World, .side = Side::Game,
+		.count = [] { return Count{ .items = globals::features::snowDeformation.landMesh.Pieces() }; },
+		.holds = "a piece of land drawn with a finer mesh",
+		.end = end });
 }
 
 void SnowDeformation::DataLoaded()
@@ -3242,15 +1560,13 @@ void SnowDeformation::DataLoaded()
 		source->AddEventSink<RE::TESEquipEvent>(&equipSink);
 	}
 	LoadRoadTextures();
-	if (settings.Enabled)
-		EnsureShaders();
 }
 
 void SnowDeformation::LoadRoadTextures()
 {
 	roadTextures.clear();
 	const auto entries = ReadGrassControlTextures(grassControlFound);
-	auto* dataHandler = RE::TESDataHandler::GetSingleton();
+	auto* dataHandler = CS_ENGINE_READ(Data, Other, RE::TESDataHandler::GetSingleton());
 	if (!dataHandler)
 		return;
 	for (const auto& [rawID, plugin] : entries) {
@@ -3355,7 +1671,7 @@ uint8_t SnowDeformation::GroundKind(RE::TESLandTexture* a_texture)
 
 void SnowDeformation::ApplyGround(Stamp& a_stamp, RE::TESLandTexture* a_texture)
 {
-	if (!settings.SoftGround || a_stamp.kind != kKindPress || a_stamp.vanillaSnow > 0.0f)
+	if (!gameSettings.SoftGround || a_stamp.kind != kKindPress || a_stamp.vanillaSnow > 0.0f)
 		return;
 	a_stamp.ground = GroundKind(a_texture);
 	if (a_stamp.ground == kGroundNone)
@@ -3371,8 +1687,8 @@ void SnowDeformation::ApplyGround(Stamp& a_stamp, RE::TESLandTexture* a_texture)
 void SnowDeformation::UpdateSnowHeights(const std::vector<RE::ActorPtr>& a_actors, float a_deltaTime)
 {
 	static const RE::BSFixedString variable("NMN_SnowHeight");
-	auto tes = globals::game::tes;
-	const bool enabled = settings.SnowHeightVariable && tes;
+	auto tes = CS_ENGINE_READ(TES, Other, globals::game::tes);
+	const bool enabled = gameSettings.SnowHeightVariable && tes;
 	for (auto& [id, height] : snowHeights)
 		height.sinceMeasure += a_deltaTime;
 	uint32_t standing = 0;
@@ -3417,6 +1733,7 @@ void SnowDeformation::UpdateSnowHeights(const std::vector<RE::ActorPtr>& a_actor
 
 void SnowDeformation::DrawSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	ImGui::Checkbox(T(TKEY("include_npcs"), "Include NPCs and Creatures"), &settings.IncludeNPCs);
 	ImGui::Checkbox(T(TKEY("include_objects"), "Include Dropped Items"), &settings.IncludeObjects);
@@ -3465,7 +1782,7 @@ void SnowDeformation::DrawSettings()
 		ImGui::TextWrapped("%s", T(TKEY("lifetime_tooltip"), "Seconds until a print has filled back in to a tenth of its depth. Prints fill faster while it is snowing."));
 	ImGui::SliderFloat(T(TKEY("triangle_size"), "Triangle Size"), &settings.TrianglePixels, 2.0f, 32.0f, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextWrapped("%s", T(TKEY("triangle_size_tooltip"), "On-screen size of the triangles generated over prints, in pixels. Lower is sharper and costs more."));
+		ImGui::TextWrapped("%s", T(TKEY("triangle_size_tooltip"), "On-screen size of the triangles the land is split into over prints, in pixels. Lower is sharper and costs more."));
 }
 
 void SnowDeformation::DrawDebugSection()
@@ -3475,21 +1792,19 @@ void SnowDeformation::DrawDebugSection()
 		return;
 	ImGui::Text("%s: %u", T(TKEY("debug_stamps"), "Stamps last frame"), debugShown.stamps);
 	ImGui::Text("%s: %u", T(TKEY("debug_ground_stamps"), "Mud, sand and ash stamps"), debugShown.groundStamps);
-	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_snow_heights"), "Actors standing in snow (player height)"), snowHeightActors, playerSnowHeight);
+	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_snow_heights"), "Actors standing in snow (player height)"), snowHeightActors.load(std::memory_order_relaxed), playerSnowHeight.load(std::memory_order_relaxed));
 	ImGui::Text("%s: %u / %u", T(TKEY("debug_tiles"), "Active / updated tiles"), debugShown.activeTiles, debugShown.dispatchedTiles);
-	ImGui::Text("%s: %u / %u / %u / %u", T(TKEY("debug_draws"), "Displaced draws (depth / lighting / shadow / decal)"), debugShown.depthDraws, debugShown.lightingDraws, debugShown.shadowDraws, debugShown.decalDraws);
-	ImGui::Text("%s: %u / %u", T(TKEY("debug_rejects"), "Draws skipped (layout / camera)"), debugShown.layoutRejects, debugShown.skippedDraws);
 	ImGui::Text("%s: %s", T(TKEY("debug_snow_cover"), "Winter Cover gating"), debugShown.snowCover ? T("common.yes", "Yes") : T("common.no", "No"));
-	ImGui::Text("%s: %s", T(TKEY("debug_layout"), "Landscape shader layout"), lightingLayoutSeen ? T(TKEY("debug_layout_valid"), "Valid") : T(TKEY("debug_layout_unknown"), "Not seen yet"));
-	ImGui::Text("%s: %zu", T(TKEY("debug_blocked"), "Landscape pieces recently blocked after a mismatch"), lightingRejected.size());
-	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_sunk"), "Actors sunk into prints (deepest)"), sunkActors, deepestSink);
+	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_sunk"), "Actors sunk into prints (deepest)"), sunkActors.load(std::memory_order_relaxed), deepestSink.load(std::memory_order_relaxed));
 	ImGui::Text("%s: %s (%u / %d)", T(TKEY("debug_blanket"), "Snow blanket (land texels ready)"), blanketActive ? T("common.yes", "Yes") : T("common.no", "No"), blanketReady, kBlanketTexels * kBlanketTexels);
+	ImGui::Text("%s: %u (%llu)", T(TKEY("debug_land"), "Finer land pieces (triangles)"), landPieces.load(std::memory_order_relaxed), static_cast<unsigned long long>(landTriangles.load(std::memory_order_relaxed)));
 	if (Util::Button(T(TKEY("clear_prints"), "Clear Prints")))
 		ClearField();
 }
 
 void SnowDeformation::LoadSettings(json& o_json)
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = o_json;
 	const Settings defaults{};
 	auto sanitize = [](float& a_value, float a_default, float a_min, float a_max) {
@@ -3508,6 +1823,7 @@ void SnowDeformation::SaveSettings(json& o_json)
 
 void SnowDeformation::RestoreDefaultSettings()
 {
+	const std::scoped_lock lock(settingsLock);
 	settings = {};
 }
 

@@ -18,6 +18,7 @@
 #include "Globals.h"
 #include "SceneRenderer/EngineAccess/EngineAccess.h"
 #include "SceneRenderer/Extensions/MaterialPorts.h"
+#include "SceneRenderer/Extensions/MeshOverrides.h"
 #include "SceneRenderer/Extensions/NodeCaptures.h"
 #include "SceneRenderer/Extensions/ObjectContributors.h"
 #include "SceneRenderer/Scene/Model/Records.h"
@@ -545,6 +546,16 @@ namespace SceneRenderer::SceneCapture
 			r.vertexCount = shape.vertexCount;
 			r.triangleCount = LevelGeometryType(r.type) ? CaptureLevels(a_geometry, r.type, 0, r.levelEnds[0]) : shape.triangleCount;
 		}
+		const auto mesh = r.rendererData ? Extensions::MeshOverrideOf(a_geometry) : nullptr;
+		if (mesh) {
+			r.rendererData = mesh.get();
+			r.vertexBuffer = mesh->vertices.get();
+			r.indexBuffer = mesh->indices.get();
+			r.buffersHeld = { mesh->vertices, mesh->indices };
+			r.vertexDesc = mesh->vertexDesc;
+			r.vertexCount = mesh->vertexCount;
+			r.triangleCount = mesh->triangleCount;
+		}
 		// A particle geometry builds its vertices from the particle data at each draw (FUN_1414f2ad0). Its particles are ParticleSnapshots'.
 		if (r.type == static_cast<std::uint8_t>(RE::BSGeometry::Type::kParticles) || r.type == static_cast<std::uint8_t>(RE::BSGeometry::Type::kStripParticles)) {
 			static const REL::Relocation<const RE::NiRTTI*> systemRtti{ RE::NiParticleSystem::Ni_RTTI };
@@ -614,7 +625,7 @@ namespace SceneRenderer::SceneCapture
 			ranges(&a_geometry, r.ranges);
 		if (const auto copy = a_copy ? Extensions::GeometryTypeContributionOf(r.type).copy : nullptr)
 			r.copy = copy(&a_geometry);
-		if (a_copy)
+		if (a_copy && !mesh)
 			r.detail = MeshDetail::Capture(a_geometry);
 		return r;
 	}

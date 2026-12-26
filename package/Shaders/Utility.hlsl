@@ -130,6 +130,13 @@ static const uint kDCLFRefractionTwoSided = 1u << 7;
 #	include "Common/WindowShadow.hlsli"
 #endif
 
+#if defined(SNOW_DEFORMATION) && defined(DCLF_PULLED) && defined(RENDER_SHADOWMAP) && defined(VSHADER)
+#	define SNOW_DEFORMATION_SHADOW
+#	define SNOW_DEFORMATION_INDEXED
+#	include "Common/BottledObjects.hlsli"
+#	include "SnowDeformation/SnowDeformation.hlsli"
+#endif
+
 #if defined(VSHADER)
 struct VS_INPUT
 {
@@ -372,6 +379,15 @@ VS_OUTPUT main(VS_INPUT input)
 	float3 normalMS = float3(1, 1, 1);
 #		if defined(NORMALS)
 	normalMS = input.Normal.xyz * 2 - 1;
+#		endif
+
+#		if defined(SNOW_DEFORMATION_SHADOW)
+	[branch] if ((DCLFObjectFeatureBits(DCLFObjectIndex) & BottledObject::SnowLand) != 0 && SnowDeformation::DisplacesShadows())
+	{
+		const DCLFPlacement snowPlacement = DCLFPlacements[DCLFObjectIndex];
+		precise float3 snowOffset = SnowDeformation::GetObjectOffset(positionMS.xyz, snowPlacement.World[0], snowPlacement.World[1], snowPlacement.World[2]);
+		positionMS.xyz += snowOffset;
+	}
 #		endif
 
 #		if defined(VC) && defined(NORMALS) && defined(TREE_ANIM)

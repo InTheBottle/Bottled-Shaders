@@ -3,7 +3,11 @@
 namespace IceCover
 {
 	// placed water every 32 units, wrapped around the world one cell to a block (IceCover::BuildCell)
+#if defined(ICE_PLACED_WATER_EXTERN) && defined(CS_ORG_BINDLESS)
+	ORG_RESOURCE(SRV, Texture2D<float>, PlacedWater, 0)
+#else
 	Texture2D<float> PlacedWater : register(ICE_PLACED_WATER_REGISTER);
+#endif
 
 	static const float LandSpacing = 128.0;
 	static const int WaterScale = 4;
@@ -22,7 +26,7 @@ namespace IceCover
 		const uint size = SharedData::iceCoverSettings.LandSize * uint(scale);
 		const int2 origin = SharedData::iceCoverSettings.LandOrigin * scale;
 		const uint2 wrap = uint2(abs(origin)) % size;
-		return origin < 0 ? (size - wrap) % size : wrap;
+		return uint2(origin.x < 0 ? (size - wrap.x) % size : wrap.x, origin.y < 0 ? (size - wrap.y) % size : wrap.y);
 	}
 
 	// where a texel of the loaded grid counted from its corner is stored, false while its cell's block is still being built

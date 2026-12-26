@@ -1,13 +1,16 @@
 #ifndef __SNOW_DEFORMATION_UPDATE_PARAMS_HLSLI__
 #define __SNOW_DEFORMATION_UPDATE_PARAMS_HLSLI__
 
+#include "Common/SharedData.hlsli"
+
 #define MAX_STAMPS 96
+#define MAX_TILES 1024
 #define TILE_TEXELS 64
 #define FIELD_TEXELS 2048
 #define BLANKET_TEXELS 128
 #define BLANKET_CELL 64
 
-cbuffer UpdateParams : register(b0)
+struct SnowUpdate
 {
 	float4 Control;
 	float4 Shape;
@@ -27,11 +30,18 @@ cbuffer UpdateParams : register(b0)
 	float4 StampBounds[MAX_STAMPS];
 };
 
-// zero past the blanket the texture was last built for, so no bounds test is needed
-float BlanketFadeAt(float2 windowPosition)
+// FeatureData holds these only from the world pass on, and the field updates before it.
+struct SnowWorld
 {
-	const float2 fromCentre = abs(windowPosition - BlanketFade.xy);
-	return saturate(max(fromCentre.x, fromCentre.y) * BlanketFade.z + BlanketFade.w);
-}
+	SharedData::SnowCoverSettings SnowCover;
+	SharedData::SkylightingSettings Skylighting;
+	int4 WaterCell;           // xy the middle cell of WaterHeights
+	float4 WaterHeights[13];  // absolute, 7x7 cells
+};
+
+struct SnowTiles
+{
+	int4 Entries[MAX_TILES];
+};
 
 #endif
