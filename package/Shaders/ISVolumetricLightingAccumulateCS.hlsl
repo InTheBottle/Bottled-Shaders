@@ -244,6 +244,7 @@ float GetScattering(float3 positionWS, float shadowContribution)
 	return shadowContribution * densityContribution * phaseContribution;
 }
 
+#	if !defined(VL_INTERIOR_SLICES)
 // Smaller groups avoid this register pressure warning but measure slower
 #	pragma warning(disable: 4714)
 
@@ -299,4 +300,5 @@ float GetScattering(float3 positionWS, float shadowContribution)
 		DensityRW[uint3(dispatchID.xy, slice)] = accumulated;
 	}
 }
+#	endif
 #endif

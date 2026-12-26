@@ -42,6 +42,7 @@ public:
 		static constexpr Snapshot::BlockId kId = Snapshot::BlockId::VolumetricLightingRender;
 		bool enabled = false;  // gVolumetricLightingEnabled: Main::Draw renders VL and RenderPostProcess applies it
 		bool active = false;   // the VL render's test: the apply and the blur are on this update
+		bool interior = false;  // an Interior Sun cell with the feature on, whose volume has its own depth slices
 		// The VL descriptor's first twelve floats (intensity, colour blend, colour, the density settings, the range factor): the
 		// weather's render data, copied while the copy switch is on, else the values last copied.
 		std::array<float, 12> descriptor{};

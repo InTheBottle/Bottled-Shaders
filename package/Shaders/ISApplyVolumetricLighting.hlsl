@@ -9,7 +9,7 @@
 struct VolumetricLightingApplyConstants
 {
 	float4 IntensityTemporal;  // g_IntensityX_TemporalY
-	float4 Repartition;        // x: the repartition's exponent
+	float4 Repartition;        // x: the repartition's exponent, y: 1 with the interior depth slices
 };
 
 #	define VL_APPLY_RESOURCES(X)                                  		X(SHARED, ConstantBuffer, Shared, 0)                       		X(SRV, Texture2D<float4>, DepthTex, 0)                     		X(SRV, Texture2D<float4>, PreviousFrameTex, 1)             		X(SRV, Texture3D<float4>, VLTex, 2)                        		X(SRV, Texture2D<float4>, NoiseGradSamplerTex, 4)          		X(SRV, Texture2D<float4>, MotionVectorsTex, 5)             		X(SRV, Texture2D<float4>, PreviousDepthTex, 6)             		X(SAMPLER, SamplerState, DepthSampler, 0)                  		X(SAMPLER, SamplerState, PreviousFrameSampler, 1)          		X(SAMPLER, SamplerState, VLSampler, 2)                     		X(SAMPLER, SamplerState, NoiseGradSamplerSampler, 4)       		X(SAMPLER, SamplerState, MotionVectorsSampler, 5)          		X(SAMPLER, SamplerState, PreviousDepthSampler, 6)          		X(LATCH, VolumetricLightingApplyConstants, PerGeometry, 2)
@@ -22,6 +22,7 @@ static float4 g_IntensityX_TemporalY = PerGeometry.IntensityTemporal;
 
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/InteriorVolumetricSlices.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
@@ -73,9 +74,18 @@ PS_OUTPUT main(PS_INPUT input)
 #	endif
 
 	float2 screenPosition = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(input.TexCoord);
-	float depth = FrameBuffer::ToStandardDepth(DepthTex.Sample(DepthSampler, screenPosition).x);
+	float nativeDepth = DepthTex.Sample(DepthSampler, screenPosition).x;
+	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
 
 	float repartition = clamp(VL_REPARTITION(depth), 0, 0.9999);
+#	if defined(CS_ORG_BINDLESS)
+	[branch] if (PerGeometry.Repartition.y > 0)
+	{
+		uint width, height, slices;
+		VLTex.GetDimensions(width, height, slices);
+		repartition = InteriorVolumetricSlices::Coordinate(SharedData::GetScreenDepth(nativeDepth), slices);
+	}
+#	endif
 	float vl = g_IntensityX_TemporalY.x * VLTex.SampleLevel(VLSampler, float3(input.TexCoord, repartition), 0).x;
 
 	const bool dither = !SharedData::enbSettings.Enable || !SharedData::enbSettings.GameVolumetricRaysDisableDithering;

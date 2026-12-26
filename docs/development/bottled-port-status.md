@@ -37,7 +37,6 @@ These parts of a running feature have no port yet.
 | Effects 11 | Passes that run before the upscaler; `enbeffectprepass.fx`, `enbsunsprite.fx` and `enbunderwater.fx`; encrypted KIEFX presets such as Silent Horizons; ambient occlusion and indirect light amounts driven by the preset |
 | Upscaling | Reactive masks for FSR and XeSS, and the runtime FSR 4 choice: the Streamline fork's `sl.fsr` and `sl.xess` plugins take neither |
 | Snow Deformation | Decals that are their own geometry (blood pools, footprint meshes) aren't subdivided with the land, so a coarse one can sink into or float over a trail |
-| Interior Sun | Its own depth slices for interior volumetric light |
 | Soft Body | Curved triangles, which need a tessellation stage the renderer's RHI doesn't have; vertex buffers a plugin keeps on the GPU (it gets "not ready" and has to send them from the CPU); refraction draws and the ray scene use the undeformed shape |
 
 Screen Space GI stands down while Radiance Cascades is installed. Procedural Aurora steps aside while Procedural Night Sky draws its own aurora.
