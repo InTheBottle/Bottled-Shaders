@@ -821,7 +821,7 @@ RadianceCascades::PassCB RadianceCascades::FillConstants(bool traceAmbient)
 	cb.FullSize[1] = std::min((uint)std::ceil(fullDyn.y), texPacked->desc.Height);
 
 	cb.Thickness = settings.Thickness;
-	cb.Strength = appliedE11Overlay.active ? appliedE11Overlay.strength : 1.0f;  // 1 is one physical bounce
+	cb.Strength = Strength();
 	cb.AOPower = settings.AOPower;
 	cb.AORadius = settings.AORadius;
 	cb.FrameIndex = globals::state->frameCount;

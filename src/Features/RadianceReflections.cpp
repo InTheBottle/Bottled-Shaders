@@ -360,8 +360,8 @@ void RadianceReflections::Draw()
 	const auto& probes = settings.WorldProbes && rc.loaded ? rc.GetProbeSources() : noProbes;
 	// Its resolved GI lights the surfaces too rough to trace.
 	ID3D11ShaderResourceView* rcLight = settings.WorldProbes && rc.loaded ? rc.GetCompositeSRV() : nullptr;
-	ID3D11ShaderResourceView* rcCascade = rcLight && rc.settings.Strength > 0.0f ? probes.cascade1 : nullptr;
-	cb.RcStrength = rc.settings.Strength;
+	ID3D11ShaderResourceView* rcCascade = rcLight && rc.Strength() > 0.0f ? probes.cascade1 : nullptr;
+	cb.RcStrength = rc.Strength();
 	cb.ProbeFlags = (probes.farLayer && probes.farSky > 0.0f ? 1u : 0u) | (rcLight ? 2u : 0u) | (rcCascade ? 4u : 0u);
 	std::copy(std::begin(probes.farDims), std::end(probes.farDims), cb.FarDims);
 	cb.FarSky = probes.farSky;

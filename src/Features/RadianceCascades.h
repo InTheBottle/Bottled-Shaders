@@ -154,6 +154,9 @@ struct RadianceCascades : public Feature
 	};
 	E11Overlay appliedE11Overlay;
 
+	/** @brief Multiplier on all gathered light: one physical bounce, unless an Effects 11 preset scales it. */
+	float Strength() const { return appliedE11Overlay.active ? appliedE11Overlay.strength : 1.0f; }
+
 	bool IsManagedByE11() const;
 	E11Overlay GetE11Overlay() const;
 	void RefreshE11Overlay();
