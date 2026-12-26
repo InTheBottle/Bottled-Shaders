@@ -21,6 +21,7 @@
 #include "SceneRenderer/Extensions/MaterialPorts.h"
 #include "SceneRenderer/Extensions/PaletteRows.h"
 #include "SceneRenderer/Extensions/QuadPattern.h"
+#include "SceneRenderer/Extensions/ShellLayers.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
 #include "SceneRenderer/Gpu/GpuResources.h"
 #include "SceneRenderer/Gpu/Pipelines/EngineStates.h"
@@ -1806,9 +1807,9 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 			return nullptr;
 		}
 
-		/** @brief The Lighting draw a_facts make, with a_shape's buffers. */
+		/** @brief The Lighting draw a_facts make, with a_shape's buffers. With a_fur, its fur's shells instead, an instance each. */
 		const char* DrawLighting(const Inputs& a_in, const LightingFacts& a_facts, const DrawnShape& a_shape, const std::array<std::int32_t, kMaxColours>& a_targets, Run& a_run,
-			std::uint32_t& a_frame, std::string& a_detail)
+			std::uint32_t& a_frame, std::string& a_detail, const Api::FurMaterial* a_fur = nullptr)
 		{
 			LightingResult r;
 			if (!ComputeLighting(a_in, a_facts, r, a_detail))
@@ -1817,6 +1818,8 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 			draw.shader = Shader::Lighting;
 			constexpr auto kVertexInputs = static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::VC) | static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Skinned);
 			draw.key.descriptor = (a_facts.pixel & ~kVertexInputs) | (a_facts.vertex & kVertexInputs);
+			if (a_fur)
+				draw.key.descriptor |= static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::FurShells);
 			draw.key.defineStage = Family::DefineStage::Pixel;
 			// ISHDR passes a main or loading menu's model through untonemapped under Linear Lighting, so the menu models keep its pipeline:
 			// the vanilla build's output would show untonemapped.
@@ -1858,6 +1861,17 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 				if (const char* why = AddTexture(written ? r.record.textures[t] : nullptr, r.record.addressModes[t], filter, t, a_run, c.textures[t], c.samplers[t], a_detail))
 					return why;
 			}
+			FurSceneConstants fur{};
+			if (a_fur) {
+				std::array<std::uint32_t, 2> textures{};
+				std::uint32_t sampler = 0;
+				for (std::uint32_t t = 0; t < textures.size(); ++t)
+					if (const char* why = AddTexture(t ? a_fur->normals.get() : a_fur->shells.get(), 0, 0, 0, a_run, textures[t], sampler, a_detail))
+						return why;
+				const auto& bound = a_shape.live->worldBound;
+				fur = { { bound.center.x, bound.center.y, bound.center.z, bound.radius }, Api::MakeFurRow(*a_fur, textures[0], textures[1]) };
+				draw.instanceCount = a_fur->shellCount;
+			}
 			bool building = false;
 			draw.program = SceneDraws::LightingProgram(draw.key, *shader, &building);
 			if (!draw.program)
@@ -1870,7 +1884,10 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 			}
 			draw.frameOffset = FrameOffset(a_in, a_run, a_frame);
 			PlacePositions(draw, a_run, c);
-			draw.latchOffset = a_run.Append(std::as_bytes(std::span<const LightingSceneConstants, 1>(&c, 1)));
+			std::array<std::byte, sizeof(c) + sizeof(fur)> latched{};
+			std::memcpy(latched.data(), &c, sizeof(c));
+			std::memcpy(latched.data() + sizeof(c), &fur, sizeof(fur));
+			draw.latchOffset = a_run.Append(std::span<const std::byte>(latched.data(), a_fur ? latched.size() : sizeof(c)));
 			draw.viewport = MenuViewport(a_targets[0], state);
 			a_run.draws.push_back(std::move(draw));
 			return nullptr;
@@ -1895,7 +1912,13 @@ namespace DCLF::Features::MenuViews::Scenes::Native
 				state.depth = 1;
 				state.depthBias = a_in.closestPoint ? 11u : 10u;
 			}
-			return DrawLighting(a_in, facts, { .live = &a_geometry }, a_targets, a_run, a_frame, a_detail);
+			if (const char* why = DrawLighting(a_in, facts, { .live = &a_geometry }, a_targets, a_run, a_frame, a_detail))
+				return why;
+			const auto shells = Extensions::ShellLayerOf(a_geometry);
+			const auto fur = shells ? Extensions::ShellMaterialOf(shells.row) : Api::FurMaterial{};
+			if (!fur.shells || !fur.shellCount || !ShellsSupported(facts.vertex, facts.pixel, a_geometry.GetGeometryRuntimeData().skinInstance != nullptr))
+				return nullptr;
+			return DrawLighting(a_in, facts, { .live = &a_geometry }, a_targets, a_run, a_frame, a_detail, &fur);
 		}
 
 		/** @brief The draw of a multi-index shape's layer (accumulation hint 12), in the opaque decals' state and without the alpha property (FUN_1414b3bb0). */

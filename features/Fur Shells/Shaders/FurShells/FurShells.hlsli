@@ -3,7 +3,8 @@
 
 #include "Common/BottledRegisters.hlsli"
 
-// Only Drawcall Limit Fix draws shells: a pass layer whose draws each name a row here and a shell (ShellLayers.h).
+// Only Drawcall Limit Fix draws shells: a pass layer whose draws each name a row here and a shell (ShellLayers.h), and a menu model's
+// instanced draw, which latches its row (MenuScenesNative.cpp).
 namespace FurShells
 {
 	struct Row  // Mirrors Integrations/FurShells/FurShells.h, ShellRow
@@ -27,7 +28,32 @@ namespace FurShells
 	static const uint RootTest = 1u << 1;
 	static const uint Overlay = 1u << 2;
 
+#if defined(LIGHTING_ORG)
+	Row LoadRow(uint)
+	{
+		const uint4 words[4] = LightingDraw.FurRow;
+		Row row;
+		row.Length = asfloat(words[0].x);
+		row.Droop = asfloat(words[0].y);
+		row.RootThreshold = asfloat(words[0].z);
+		row.TipThreshold = asfloat(words[0].w);
+		row.RootDarkening = asfloat(words[1].x);
+		row.ShellColor = asfloat(words[1].y);
+		row.ShellEncoding = asfloat(words[1].z);
+		row.FadeStart = asfloat(words[1].w);
+		row.FadeEnd = asfloat(words[2].x);
+		row.ShellCount = words[2].y;
+		row.Flags = words[2].z;
+		row.ShellTexture = words[2].w;
+		row.NormalTexture = words[3].x;
+		row.Pad = words[3].yzw;
+		return row;
+	}
+#else
 	StructuredBuffer<Row> Rows : register(FUR_SHELLS_REGISTER);
+
+	Row LoadRow(uint row) { return Rows[row]; }
+#endif
 
 	static Row Fur;           // the draw's row
 	static float ShellCount;  // the shells drawn at the draw's distance
@@ -56,6 +82,9 @@ namespace FurShells
 
 	float GetRootCover(float4 rootPosition)
 	{
+#	if defined(LIGHTING_ORG)
+		return 0.0;  // the depth is the world's
+#	else
 		const float2 uv = rootPosition.xy / rootPosition.w * float2(0.5, -0.5) + 0.5;
 		const float2 texel = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uv) * SharedData::BufferDim.xy;
 		const float2 texelDx = ddx(texel);
@@ -87,6 +116,7 @@ namespace FurShells
 		const float cover = lerp(lerp(covered.x, covered.y, weight.x), lerp(covered.z, covered.w, weight.x), weight.y);
 		const bool tested = (Fur.Flags & RootTest) != 0 && FrameBuffer::FrameParams.y != 0.0;  // not in first person
 		return tested && rootPosition.w > 0.0 && all(uv == saturate(uv)) ? cover : 0.0;
+#	endif
 	}
 
 	static const float CoverageSpread = 0.75;

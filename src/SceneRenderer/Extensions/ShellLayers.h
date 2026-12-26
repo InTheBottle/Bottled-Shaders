@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SceneRenderer/Api/FurMaterial.h"
+
 #include <cstdint>
 
 /**
@@ -36,8 +38,12 @@ namespace SceneRenderer::Extensions
 
 	/** @brief Any thread, during a capture of a_geometry, whose property and skin hold still for the call. */
 	using ShellLayerSource = ShellLayer (*)(const RE::BSGeometry& a_geometry);
+	/** @brief Any thread. What a_row's shells are drawn with, without textures for a row no geometry wears. */
+	using ShellMaterialSource = Api::FurMaterial (*)(std::uint32_t a_row);
 	/** @brief Once, at install. */
-	void SetShellLayerSource(ShellLayerSource a_source);
+	void SetShellLayerSource(ShellLayerSource a_source, ShellMaterialSource a_materials);
 	/** @brief Any thread. */
 	ShellLayer ShellLayerOf(const RE::BSGeometry& a_geometry);
+	/** @brief Any thread. */
+	Api::FurMaterial ShellMaterialOf(std::uint32_t a_row);
 }

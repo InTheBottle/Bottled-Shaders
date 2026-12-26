@@ -492,7 +492,7 @@ namespace DCLF::Features::MenuViews::Scenes::SceneDraws
 				storage->latch->Write(a_at, 0, std::span<const std::byte>(a_run->latch));
 			for (std::uint32_t i = 0; i < a_run->draws.size(); ++i)
 				if (a_run->draws[i].program)
-					storage->gate->OpenDraw(a_at, i, a_run->draws[i].indexCount, 1);
+					storage->gate->OpenDraw(a_at, i, a_run->draws[i].indexCount, a_run->draws[i].instanceCount);
 		}
 
 		/** @brief The registration of a_client. Its targets were imported at setup. */

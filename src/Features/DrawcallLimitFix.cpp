@@ -1002,7 +1002,7 @@ void DrawcallLimitFix::SetFurSource(FurSource a_source)
 		if (!fur.row || !fur.shellCount)
 			return {};
 		return { fur.row, SceneRenderer::Extensions::PackShellCull(fur.shellCount, fur.fadeStart, fur.fadeEnd, fur.length) };
-	});
+	}, &DCLF::Integrations::FurShells::MaterialOf);
 }
 
 void DrawcallLimitFix::RefreshFur(const RE::BSGeometry& a_geometry)

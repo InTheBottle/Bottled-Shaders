@@ -197,6 +197,8 @@ namespace SceneRenderer
 	std::uint32_t SetupTechniqueDescriptor(std::uint32_t a_pass);
 	/** @brief SetupTechnique's VS/PS split, then State::ModifyShaderLookup. The pixel Deferred bit only when a_deferred. */
 	void LightingShaderDescriptors(std::uint32_t a_pass, bool a_deferred, std::uint32_t& a_vertex, std::uint32_t& a_pixel);
+	/** @brief Whether Lighting.hlsl has a FUR_SHELLS variant for the shader descriptors. */
+	bool ShellsSupported(std::uint32_t a_vertex, std::uint32_t a_pixel, bool a_skinned);
 	/** @brief The pixel descriptor's Deferred bit, the G-buffer variant. */
 	inline constexpr std::uint32_t kLightingPixelDeferred = 1u << 4;
 	/** @brief Whether the water reflection's cube map draws this technique. */

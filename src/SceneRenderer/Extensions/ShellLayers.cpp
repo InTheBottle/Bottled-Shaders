@@ -9,6 +9,7 @@ namespace SceneRenderer::Extensions
 	namespace
 	{
 		std::atomic<ShellLayerSource> source{ nullptr };
+		std::atomic<ShellMaterialSource> materials{ nullptr };
 	}
 
 	std::uint32_t CulledShells(std::uint32_t a_cull, float a_distance, float a_pixelScale)
@@ -25,11 +26,21 @@ namespace SceneRenderer::Extensions
 		return static_cast<std::uint32_t>(std::clamp((std::min)(faded, pixels), 1.0f, shells));
 	}
 
-	void SetShellLayerSource(ShellLayerSource a_source) { source.store(a_source, std::memory_order_release); }
+	void SetShellLayerSource(ShellLayerSource a_source, ShellMaterialSource a_materials)
+	{
+		materials.store(a_materials, std::memory_order_release);
+		source.store(a_source, std::memory_order_release);
+	}
 
 	ShellLayer ShellLayerOf(const RE::BSGeometry& a_geometry)
 	{
 		const auto ask = source.load(std::memory_order_acquire);
 		return ask ? ask(a_geometry) : ShellLayer{};
+	}
+
+	Api::FurMaterial ShellMaterialOf(std::uint32_t a_row)
+	{
+		const auto ask = materials.load(std::memory_order_acquire);
+		return ask ? ask(a_row) : Api::FurMaterial{};
 	}
 }

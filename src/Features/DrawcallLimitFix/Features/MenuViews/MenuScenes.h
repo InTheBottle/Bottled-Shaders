@@ -12,6 +12,7 @@
 #include "Features/DrawcallLimitFix/Features/Water/Water.h"
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
 #include "SceneRenderer/Api/Feature.h"
+#include "SceneRenderer/Api/FurMaterial.h"
 #include "SceneRenderer/EngineAccess/EngineAccess.h"
 #include "SceneRenderer/EngineAccess/Family/EngineDrawFamily.h"
 #include "SceneRenderer/EngineAccess/Family/EngineDrawProgram.h"
@@ -185,6 +186,13 @@ namespace DCLF::Features::MenuViews::Scenes
 		std::uint32_t padding2[2];
 	};
 	static_assert(sizeof(LightingSceneConstants) == 1376 && sizeof(LightingSceneConstants) % 16 == 0, "LightingOrgDraw's layout");
+	/** @brief What a fur draw latches right after its LightingSceneConstants (LightingOrgDraw under FUR_SHELLS). */
+	struct FurSceneConstants
+	{
+		float bound[4];
+		Api::FurRow row;
+	};
+	static_assert(sizeof(FurSceneConstants) == 80, "LightingOrgDraw's fur layout");
 
 	inline constexpr std::uint32_t kEffectVSTechniqueRows = 3;
 	inline constexpr std::uint32_t kEffectVSMaterialRows = 3;
@@ -274,6 +282,7 @@ namespace DCLF::Features::MenuViews::Scenes
 		std::uint32_t positionsAt = ~0u;  // a dynamic shape's positions in the run's latch, ~0u for other shapes
 		std::uint32_t stencilRef = 0;
 		std::uint32_t indexCount = 0;
+		std::uint32_t instanceCount = 1;
 		std::uint32_t depthSlice = 0;  // the slice of the view's depth target it draws into
 		Family::Viewport viewport;
 	};

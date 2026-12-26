@@ -195,6 +195,28 @@ namespace SceneRenderer
 		a_pixel = pixel;
 	}
 
+	bool ShellsSupported(std::uint32_t a_vertex, std::uint32_t a_pixel, bool a_skinned)
+	{
+		using enum SIE::ShaderCache::LightingShaderTechniques;
+		switch (static_cast<SIE::ShaderCache::LightingShaderTechniques>((a_pixel >> 24) & 0x3f)) {
+		case None:
+		case Envmap:
+		case Glowmap:
+		case Parallax:
+		case Facegen:
+		case FacegenRGBTint:
+		case ParallaxOcc:
+		case MultilayerParallax:
+			break;
+		default:
+			return false;
+		}
+		// FurShells is PbrMato's bit, which ProjectedUV gives its meaning.
+		const bool pbrMato = (a_pixel & Bit(LightingFlag::ProjectedUV)) && !(a_pixel & Bit(LightingFlag::TruePbr));
+		// The shell offset samples the model space normals of a skinned shape alone.
+		return !pbrMato && (!(a_vertex & Bit(LightingFlag::ModelSpaceNormals)) || a_skinned);
+	}
+
 	std::uint32_t SetupTechniqueDescriptor(std::uint32_t a_pass)
 	{
 		const std::uint32_t technique = a_pass & 0x3f000000u;
@@ -415,29 +437,6 @@ namespace SceneRenderer
 			return Ineligible::None;
 		}
 
-		/** @brief Whether Lighting.hlsl has a FUR_SHELLS variant for the descriptors. */
-		bool ShellsSupported(const LightingDescriptors& a_descriptors, const SceneCapture::LeafView& a_leaf)
-		{
-			using enum SIE::ShaderCache::LightingShaderTechniques;
-			switch (static_cast<SIE::ShaderCache::LightingShaderTechniques>(a_descriptors.technique)) {
-			case None:
-			case Envmap:
-			case Glowmap:
-			case Parallax:
-			case Facegen:
-			case FacegenRGBTint:
-			case ParallaxOcc:
-			case MultilayerParallax:
-				break;
-			default:
-				return false;
-			}
-			// FurShells is PbrMato's bit, which ProjectedUV gives its meaning.
-			const bool pbrMato = (a_descriptors.pixel & Bit(LightingFlag::ProjectedUV)) && !(a_descriptors.pixel & Bit(LightingFlag::TruePbr));
-			// The shell offset samples the model space normals of a skinned shape alone.
-			return !pbrMato && (!(a_descriptors.vertex & Bit(LightingFlag::ModelSpaceNormals)) || a_leaf.Skinned());
-		}
-
 		// The descriptor as GetRenderPasses builds it, or why the object is not drawn.
 		Ineligible DeriveRenderPassDescriptor(const SceneCapture::PropertyRecord& a_property, const SceneCapture::LeafView& a_leaf, LightingDescriptors& a_out,
 			std::uint64_t f, std::uint32_t& a_derived)
@@ -534,7 +533,7 @@ namespace SceneRenderer
 		a_out.vertex = vertex;
 		a_out.pixel = pixel;
 		if (a_layer && a_leaf.Shells()) {
-			if (!ShellsSupported(a_out, a_leaf))
+			if (!ShellsSupported(a_out.vertex, a_out.pixel, a_leaf.Skinned()))
 				return Ineligible::Technique;
 			a_out.vertex |= Bit(LightingFlag::FurShells);
 			a_out.pixel |= Bit(LightingFlag::FurShells);

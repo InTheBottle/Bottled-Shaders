@@ -39,7 +39,7 @@ namespace DCLF::Integrations::FurShells
 			Api::FurMaterial material;
 			std::uint32_t users = 0;
 			std::uint64_t freedAt = 0;
-			ShellRow sent;
+			Api::FurRow sent;
 		};
 
 		// Any thread, under the lock.
@@ -100,16 +100,13 @@ namespace DCLF::Integrations::FurShells
 			return entry.binding.index;
 		}
 
-		ShellRow RowOf(TextureState& a_state, const Api::FurMaterial& a_material)
+		Api::FurRow RowOf(TextureState& a_state, const Api::FurMaterial& a_material)
 		{
-			ShellRow row{ .length = a_material.length, .droop = a_material.droop, .rootThreshold = a_material.rootThreshold, .tipThreshold = a_material.tipThreshold, .rootDarkening = a_material.rootDarkening, .shellColor = a_material.shellColor, .shellEncoding = a_material.shellEncoding, .fadeStart = a_material.fadeStart, .fadeEnd = a_material.fadeEnd, .flags = a_material.flags };
 			const std::uint32_t shells = IndexOf(a_state, a_material.shells);
 			const std::uint32_t normals = a_material.normals ? IndexOf(a_state, a_material.normals) : 0u;
-			if (shells != GpuTextures::kInvalid && normals != GpuTextures::kInvalid) {
-				row.shellCount = a_material.shellCount;
-				row.shellTexture = shells;
-				row.normalTexture = normals;
-			}
+			auto row = Api::MakeFurRow(a_material, shells, normals);
+			if (shells == GpuTextures::kInvalid || normals == GpuTextures::kInvalid)
+				row.shellCount = row.shellTexture = row.normalTexture = 0;
 			return row;
 		}
 
@@ -117,12 +114,12 @@ namespace DCLF::Integrations::FurShells
 
 		struct RowInput
 		{
-			std::vector<std::pair<std::uint32_t, ShellRow>> rows;
+			std::vector<std::pair<std::uint32_t, Api::FurRow>> rows;
 			std::uint32_t count = 0;
 		};
 		std::atomic<std::uint32_t> rowCount{ 0 };
 		// The producers run one at a time in frame order.
-		KeptWholeArray<ShellRow> producedRows;
+		KeptWholeArray<Api::FurRow> producedRows;
 
 		Api::FrameValueInput Kick(const Api::FrameRowSetKick&)
 		{
@@ -197,7 +194,7 @@ namespace DCLF::Integrations::FurShells
 
 		void Install(Api::InstallContext& a_context)
 		{
-			rowSet = a_context.RegisterFrameRowSet({ .name = "fur shells", .stride = sizeof(ShellRow), .kick = &Kick, .sample = &Sample, .send = &Send, .require = [](const Api::FrameRowSetRequirements& a_requirements) -> std::uint64_t { return a_requirements.posted; }, .postRows = [] { return rowCount.load(std::memory_order_acquire); } });
+			rowSet = a_context.RegisterFrameRowSet({ .name = "fur shells", .stride = sizeof(Api::FurRow), .kick = &Kick, .sample = &Sample, .send = &Send, .require = [](const Api::FrameRowSetRequirements& a_requirements) -> std::uint64_t { return a_requirements.posted; }, .postRows = [] { return rowCount.load(std::memory_order_acquire); } });
 			a_context.RegisterFrameBinding({ .name = "fur shells SRV", .textureRegister = kRowsRegister, .select = &Select, .vertex = true });
 		}
 	}
@@ -223,6 +220,12 @@ namespace DCLF::Integrations::FurShells
 		table.rows[row].material = a_material;
 		table.rows[row].users = 1;
 		return row;
+	}
+
+	Api::FurMaterial MaterialOf(std::uint32_t a_row)
+	{
+		const std::scoped_lock hold(table.lock);
+		return a_row < table.rows.size() && table.rows[a_row].users ? table.rows[a_row].material : Api::FurMaterial{};
 	}
 
 	void ReleaseRow(std::uint32_t a_row)

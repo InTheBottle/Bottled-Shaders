@@ -77,6 +77,10 @@ struct LightingOrgDraw
 	uint2 IndexAddress;
 	uint2 VertexLayout;
 	uint2 Padding2;
+#	if defined(FUR_SHELLS)
+	float4 FurBound;  // the geometry's world bound
+	uint4 FurRow[4];  // FurShells::Row
+#	endif
 };
 
 #	include "Common/OrgSceneDraw.hlsli"
@@ -204,7 +208,7 @@ void DCLFPermutationStatics()
 #	endif
 #endif
 
-#if defined(FUR_SHELLS) && !defined(DCLF_BINDLESS)
+#if defined(FUR_SHELLS) && !defined(DCLF_BINDLESS) && !defined(LIGHTING_ORG)
 #	undef FUR_SHELLS
 #endif
 
@@ -330,6 +334,9 @@ static const uint kDCLFDepthIndexMask = kDCLFDepthAlphaMask - 1;
 #ifdef VSHADER
 
 #	if defined(LIGHTING_ORG)
+#		if defined(FUR_SHELLS)
+static uint DCLFShellWord;
+#		endif
 // The vertex stage's constants, from the draw's latch (LightingOrgDraw) and the shared FrameBuffer (VS_PerFrame is the engine's b12).
 static float4 HighDetailRange = LightingDraw.VSTechnique[0];
 static float4 FogParam = LightingDraw.VSTechnique[1];
@@ -626,8 +633,12 @@ VS_OUTPUT main(VS_INPUT input
 	precise float4 previousInputPosition = inputPosition;
 
 #	if defined(FUR_SHELLS)
-	FurShells::Fur = FurShells::Rows[FurShells::GetRow(DCLFShellWord)];
+	FurShells::Fur = FurShells::LoadRow(FurShells::GetRow(DCLFShellWord));
+#		if defined(DCLF_BINDLESS)
 	const float4 furBound = DCLFPlacements[DCLFObjectIndex].Bound;
+#		else
+	const float4 furBound = LightingDraw.FurBound;
+#		endif
 	const float furPixelScale = 0.5 * SharedData::BufferDim.y * FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(float2(0.0, 1.0)).y * length(FrameBuffer::CameraViewProj[1].xyz);
 	FurShells::ShellCount = FurShells::GetShellCount(max(length(furBound.xyz - BonesPivot.xyz) - furBound.w, 0.0), furPixelScale);
 	const float furShell = FurShells::GetShell(FurShells::GetIndex(DCLFShellWord));
@@ -1020,8 +1031,16 @@ VS_OUTPUT main(uint index : SV_VertexID)
 #	elif defined(LIGHTING_ORG)
 // The ORG build's vertex stage: the draw's vertex pulled as the input assembler reads it (its 16-bit index, then its attributes as
 // the engine's input layout for the draw's vertex layout decodes them), then the engine's stage (DCLFShade).
-VS_OUTPUT main(uint a_vertexID : SV_VertexID)
+VS_OUTPUT main(uint a_vertexID : SV_VertexID
+#		if defined(FUR_SHELLS)
+	,
+	uint a_shell : SV_InstanceID
+#		endif
+)
 {
+#		if defined(FUR_SHELLS)
+	DCLFShellWord = a_shell;
+#		endif
 	DCLFDrawVertexLayout = LightingDraw.VertexLayout;
 	const uint indexNumber = LightingDraw.FirstIndex + a_vertexID;
 	const uint indexWord = DeviceLoad(uint, DeviceRefAdd(LightingDraw.IndexAddress, (indexNumber * 2) & ~3u));
@@ -2747,7 +2766,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(FUR_SHELLS)
 	float4 furSample = 0.0;
 	FurShells::Coverage furCoverage = (FurShells::Coverage)0;
-	FurShells::Fur = FurShells::Rows[input.FurRow];
+	FurShells::Fur = FurShells::LoadRow(input.FurRow);
 	FurShells::ShellCount = input.FurShell.y;
 	{
 		furSample = FurShells::SampleShell(SampColorSampler, uv);
