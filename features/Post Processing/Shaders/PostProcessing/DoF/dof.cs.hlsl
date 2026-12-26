@@ -387,6 +387,11 @@ static const float FOCUS_MIN_FREE = 0.1f;
 // How far around the player to look when the player covers the focus area.
 static const float FOCUS_WIDE_SCALE = 3.0f;
 static const float FOCUS_WIDE_MAX = 0.45f;
+// Whatever is at the focus point takes the focus when it is at least about this wide in the world (game units).
+static const float FOCUS_SOLID_RADIUS = 10.0f;
+// The same in screen heights, so a gap between leaves does not count as the view behind them.
+static const float FOCUS_SOLID_MIN_RADIUS = 0.008f;
+static const float FOCUS_SOLID_MAX_RADIUS = 0.25f;
 
 // Reads one texel: filtering across an edge gives a distance where nothing is.
 float GetSurfaceDepth(float2 uv)
@@ -409,6 +414,34 @@ bool IsPlayer(float2 uv, float depthKM)
 	float along = saturate(dot(position - PlayerBase, axis) / max(dot(axis, axis), 1e-4f));
 	float3 offset = position - (PlayerBase + axis * along);
 	return dot(offset, offset) < PlayerRadius * PlayerRadius;
+}
+
+// Finds the distance at the focus point itself, as 1 / km.
+// Returns false when it is the player or something thin, like a branch.
+bool MeasureFocusPoint(out float result)
+{
+	float depth = GetSurfaceDepth(FocusCoord);
+	result = 1.0f / depth;
+	if (PlayerRadius > 0 && IsPlayer(FocusCoord, depth))
+		return false;
+
+	float viewZ = depth * 1000.0f / GAME_UNIT_TO_M;
+	float radius = clamp(FOCUS_SOLID_RADIUS / max(viewZ * 2.0f * ViewTan.y, 1e-4f), FOCUS_SOLID_MIN_RADIUS, FOCUS_SOLID_MAX_RADIUS);
+	float2 uvRadius = radius * float2(SharedData::BufferDim.y * SharedData::BufferDim.z, 1);
+	// Room for the depth of a body, and for the far end of the view, where 1 / km is close to 0.
+	float tolerance = result * (0.1f + 20.0f / viewZ) + 0.2f;
+
+	uint same = 0;
+	[loop] for (uint i = 0; i < 4; ++i)
+	{
+		float2 direction;
+		sincos(i * 0.785398163f, direction.y, direction.x);
+		float2 around = 1.0f / float2(GetSurfaceDepth(FocusCoord + direction * uvRadius), GetSurfaceDepth(FocusCoord - direction * uvRadius));
+		// 1 / distance is linear across a flat surface, so a sloped one matches on average.
+		bool flat = abs((around.x + around.y) * 0.5f - result) < tolerance;
+		same += flat ? 2 : (uint)dot(abs(around - result) < tolerance, 1);
+	}
+	return same >= 4;
 }
 
 // Finds the distance that covers most of a round area, as 1 / km so near and far blur weigh alike.
@@ -468,9 +501,12 @@ bool MeasureFocusArea(float radius, float previous, out float result)
 	{
 		float previous = previousFocus > 0 ? 1.0f / previousFocus : 1.0f / GetSurfaceDepth(FocusCoord);
 		float target;
-		// With nothing but the player in view, the last focus is kept.
-		if (!MeasureFocusArea(FocusAreaSize, previous, target))
-			MeasureFocusArea(min(FocusAreaSize * FOCUS_WIDE_SCALE, FOCUS_WIDE_MAX), previous, target);
+		// && does not short-circuit here. With nothing but the player in view, the last focus is kept.
+		[branch] if (!MeasureFocusPoint(target))
+		{
+			[branch] if (!MeasureFocusArea(FocusAreaSize, previous, target))
+				MeasureFocusArea(min(FocusAreaSize * FOCUS_WIDE_SCALE, FOCUS_WIDE_MAX), previous, target);
+		}
 		RWFocus[DTid] = 1.0f / (TransitionSpeed >= 1 ? target : lerp(previous, target, TransitionSpeed));
 		return;
 	}

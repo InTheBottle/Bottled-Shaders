@@ -44,13 +44,26 @@ namespace
 		return false;
 	}
 
-	/** @brief The space the player, and any mount, takes up on screen. The radius is 0 when it cannot be found. */
-	PlayerCapsule GetPlayerCapsule()
+	/** @brief The space the player, and any mount, takes up on screen. The radius is 0 when it is not wanted or cannot be found. */
+	PlayerCapsule GetPlayerCapsule(bool a_findPlayer)
 	{
 		PlayerCapsule capsule;
 		auto* player = globals::game::player;
 		auto* camera = RE::Main::WorldRootCamera();
-		if (!player || !camera || !player->Is3DLoaded())
+		if (!camera)
+			return capsule;
+
+		// Each row of the projection is a view axis scaled by 1 / tan(half field of view); the last row is the view direction.
+		const auto& matrix = camera->GetRuntimeData().worldToCam;
+		const auto rowDot = [&](int row, const RE::NiPoint3& v) { return matrix[row][0] * v.x + matrix[row][1] * v.y + matrix[row][2] * v.z; };
+		const auto rowLength = [&](int row) { return std::sqrt(rowDot(row, { matrix[row][0], matrix[row][1], matrix[row][2] })); };
+		const float lengthX = rowLength(0);
+		const float lengthY = rowLength(1);
+		if (!(lengthX > 1e-4f) || !(lengthY > 1e-4f))
+			return capsule;
+		capsule.viewTan = float2(1.0f / lengthX, 1.0f / lengthY);
+
+		if (!a_findPlayer || !player || !player->Is3DLoaded())
 			return capsule;
 
 		constexpr float kWidthPerHeight = 0.4f;        // Leaves room for arms, cloaks and sheathed weapons.
@@ -65,14 +78,6 @@ namespace
 			position = mount->GetPosition();
 		}
 
-		// Each row of the projection is a view axis scaled by 1 / tan(half field of view); the last row is the view direction.
-		const auto& matrix = camera->GetRuntimeData().worldToCam;
-		const auto rowDot = [&](int row, const RE::NiPoint3& v) { return matrix[row][0] * v.x + matrix[row][1] * v.y + matrix[row][2] * v.z; };
-		const auto rowLength = [&](int row) { return std::sqrt(rowDot(row, { matrix[row][0], matrix[row][1], matrix[row][2] })); };
-		const float lengthX = rowLength(0);
-		const float lengthY = rowLength(1);
-		if (!(lengthX > 1e-4f) || !(lengthY > 1e-4f))
-			return capsule;
 		const auto& rotate = camera->world.rotate;
 		const RE::NiPoint3 forward{ rotate.entry[0][0], rotate.entry[1][0], rotate.entry[2][0] };
 		const auto toView = [&](const RE::NiPoint3& point) {
@@ -81,7 +86,6 @@ namespace
 		};
 		capsule.base = toView(position);
 		capsule.top = toView(position + RE::NiPoint3{ 0.0f, 0.0f, height });
-		capsule.viewTan = float2(1.0f / lengthX, 1.0f / lengthY);
 		capsule.radius = radius;
 		return capsule;
 	}
@@ -166,7 +170,7 @@ void DoF::DrawSettings()
 		}
 		ImGui::Checkbox(T("feature.post_processing.do_f.gameplay_focus", "Gameplay Focus"), &settings.GameplayFocus);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted(T("feature.post_processing.do_f.gameplay_focus_desc", "Focus on what fills most of an area around the focus point, so a branch or a passing object cannot grab the focus. Not used by Target Focus or the Cinematic Camera."));
+			ImGui::TextUnformatted(T("feature.post_processing.do_f.gameplay_focus_desc", "Focus on whatever is at the focus point, but look past thin things like a branch and use what fills most of the area around them. Not used by Target Focus or the Cinematic Camera."));
 		if (settings.GameplayFocus) {
 			ImGui::SliderFloat(T("feature.post_processing.do_f.focus_area_size", "Focus Area Size"), &settings.FocusAreaSize, 0.02f, 0.4f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			if (auto _tt = Util::HoverTooltipWrapper())
@@ -904,11 +908,9 @@ void DoF::Draw(TextureInfo& inout_tex)
 
 	PlayerCapsule playerCapsule;
 	if (gameplayFocus) {
-		if (renderSettings.IgnorePlayer && IsFollowCamera()) {
-			playerCapsule = GetPlayerCapsule();
-			if (playerCapsule.radius > 0.0f)
-				debugPlayerDistance = Util::Units::GameUnitsToMeters(playerCapsule.base.z);
-		}
+		playerCapsule = GetPlayerCapsule(renderSettings.IgnorePlayer && IsFollowCamera());
+		if (playerCapsule.radius > 0.0f)
+			debugPlayerDistance = Util::Units::GameUnitsToMeters(playerCapsule.base.z);
 		if (transitionSpeed < 1.0f) {
 			const float frameSeconds = std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxFocusFrameSeconds);
 			transitionSpeed = 1.0f - std::pow(1.0f - transitionSpeed, frameSeconds * kFocusReferenceFPS);

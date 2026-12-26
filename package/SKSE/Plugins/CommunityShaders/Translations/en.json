@@ -3931,7 +3931,7 @@
     "feature.post_processing.do_f.focus_point": "Focus Point",
     "feature.post_processing.do_f.focus_point_desc": "Screen position auto focus measures, from the top-left (0, 0) to the bottom-right (1, 1).",
     "feature.post_processing.do_f.gameplay_focus": "Gameplay Focus",
-    "feature.post_processing.do_f.gameplay_focus_desc": "Focus on what fills most of an area around the focus point, so a branch or a passing object cannot grab the focus. Not used by Target Focus or the Cinematic Camera.",
+    "feature.post_processing.do_f.gameplay_focus_desc": "Focus on whatever is at the focus point, but look past thin things like a branch and use what fills most of the area around them. Not used by Target Focus or the Cinematic Camera.",
     "feature.post_processing.do_f.gather_quality": "Gather Quality",
     "feature.post_processing.do_f.gather_quality_performance": "Performance (4 rings)",
     "feature.post_processing.do_f.gather_quality_quality": "Quality (5 rings)",
