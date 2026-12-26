@@ -1316,6 +1316,7 @@ static void StepNeuralRenderingScale(float delta)
 		nrSettings.resolutionScaleY = clampRound(nrSettings.resolutionScaleY + delta);
 		hudMessage = std::format("Neural Rendering Scale: {:.2f} x {:.2f}", nrSettings.resolutionScaleX, nrSettings.resolutionScaleY);
 	}
+	globals::sceneSettingsManager->CaptureExternalFeatureChanges(&neuralRendering, true);
 
 	// ShowHUDMessage must run on the game's main thread.
 	if (auto* task = SKSE::GetTaskInterface())
@@ -1447,6 +1448,7 @@ void Menu::ProcessInputEventQueue()
 							 return;
 						 const bool enabled = !neuralRendering.settings.enabled;
 						 neuralRendering.settings.enabled = enabled;
+						 globals::sceneSettingsManager->CaptureExternalFeatureChanges(&neuralRendering, true);
 						 // Reset the DLSS/NR temporal history so the toggle takes effect without a ghosting frame.
 						 neuralRendering.RequestHistoryReset();
 						 // ShowHUDMessage must run on the game's main thread.
