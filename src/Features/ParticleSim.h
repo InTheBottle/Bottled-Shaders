@@ -187,7 +187,8 @@ struct ParticleSim : Feature
 		float HalfDepth;
 		float Shade;
 		uint32_t Kind = 0;  // 0 cloud sheet crossed planes, 1 river mist sheets, 2 camera-facing billboard
-		float Pad[3] = {};
+		uint32_t LightRow = 0;  // row of this smoke puff in smokeLight
+		float Pad[2]{};
 	};
 	static_assert(sizeof(CloudSprite) == 80);
 
@@ -607,11 +608,13 @@ private:
 	float cloudSheetAspect = 8.0f;
 	winrt::com_ptr<ID3D11ShaderResourceView> cloudSheet;
 	eastl::unique_ptr<Buffer> cloudBuffer;
+	eastl::unique_ptr<Texture2D> smokeLight;
 	winrt::com_ptr<ID3D11SamplerState> cloudSampler;
 	winrt::com_ptr<ID3D11ShaderResourceView> mistTile;
 	winrt::com_ptr<ID3D11SamplerState> mistSampler;
 	winrt::com_ptr<ID3D11VertexShader> cloudVS;
 	winrt::com_ptr<ID3D11PixelShader> cloudPS;
+	winrt::com_ptr<ID3D11PixelShader> smokeLightPS;
 	/** @brief Records a_ref if it is a mountain cloud static and hides its card; false while its 3D is missing or not yet placed, so the caller can retry. */
 	bool TrackCloudRef(RE::TESObjectREFR* a_ref);
 	std::mutex loadedRefMutex;

@@ -60,6 +60,7 @@
         "ParticleSim/ParticlePS.hlsl": [
             { "profile": "ps_5_0", "entry": "main", "defines": [] },
             { "profile": "ps_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD"] },
+            { "profile": "ps_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD", "SMOKE_LIGHT"] },
             {
                 "profile": "ps_5_0",
                 "entry": "main",
@@ -69,6 +70,11 @@
                 "profile": "ps_5_0",
                 "entry": "main",
                 "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "MOUNTAIN_CLOUD"]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "MOUNTAIN_CLOUD", "SMOKE_LIGHT"]
             }
         ],
         "CameraFX/LensPS.hlsl": [
