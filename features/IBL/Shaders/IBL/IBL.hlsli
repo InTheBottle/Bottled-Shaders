@@ -144,6 +144,12 @@ namespace ImageBasedLighting
 		float3 sky;
 	};
 
+	/// The part of the lightning flash that DALCAmount scales out of the env term.
+	float3 GetScaledOutFlash(float3 rayDir)
+	{
+		return Color::Ambient(max(0.0, SharedData::iblSettings.FlashAmbient * (1.0 - rayDir.z))) * (1.0 - SharedData::iblSettings.DALCAmount);
+	}
+
 	DiffuseIBLTerms GetDiffuseIBLTerms(float3 vanillaDALC, float3 rayDir)
 	{
 		DiffuseIBLTerms terms;
@@ -151,6 +157,7 @@ namespace ImageBasedLighting
 			terms.env = vanillaDALC * SharedData::iblSettings.DALCAmount;
 		else
 			terms.env = GetEnvIBLColor(rayDir);
+		terms.env += GetScaledOutFlash(rayDir);
 		terms.sky = GetSkyIBLColor(rayDir);
 		if (SharedData::iblSettings.ENBSkyFalloff)
 			terms.sky *= saturate(-rayDir.z * 0.65 + 0.35);

@@ -270,6 +270,8 @@ namespace SharedData
 		float ReflectionFallbackDistance;
 		float pad0;
 		float pad1;
+		float3 FlashAmbient;  // Lightning flash inside the directional ambient, per unit of (1 + normal.z)
+		float pad2;
 	};
 
 	struct ExtendedTranslucencySettings

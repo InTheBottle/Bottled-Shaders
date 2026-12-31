@@ -539,9 +539,9 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 				float3 linIblAmbient = 0.0;
 				if (SharedData::iblSettings.DALCMode >= 2)
-					linIblAmbient += ColorManagement::SceneToLinear(vanillaAmbient * SharedData::iblSettings.DALCAmount);
+					linIblAmbient += ColorManagement::SceneToLinear(vanillaAmbient * SharedData::iblSettings.DALCAmount + ImageBasedLighting::GetScaledOutFlash(-cloudAmbientDir));
 				else
-					linIblAmbient += ImageBasedLighting::GetEnvIBLColor(cloudAmbientDir);
+					linIblAmbient += ImageBasedLighting::GetEnvIBLColor(cloudAmbientDir) + ColorManagement::SceneToLinear(ImageBasedLighting::GetScaledOutFlash(-cloudAmbientDir));
 				float3 linReflectionAmbient = ImageBasedLighting::GetSkyIBLColor(cloudAmbientDir) * skyVisibility;
 				linIblAmbient += linReflectionAmbient;
 				linIblAmbient = ImageBasedLighting::ApplyIBLReflectionFallback(linIblAmbient, linReflectionAmbient, cloudPosWS);

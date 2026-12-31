@@ -83,6 +83,8 @@ public:
 		float ReflectionFallbackDistance;
 		float pad0;
 		float pad1;
+		float3 FlashAmbient;
+		float pad2;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 

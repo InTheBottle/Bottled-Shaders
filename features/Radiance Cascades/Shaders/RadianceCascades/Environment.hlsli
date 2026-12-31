@@ -79,6 +79,7 @@ float3 EnvironmentRadiance(Environment e, float3 d)
 		float3 env = ambient * SharedData::iblSettings.DALCAmount;
 		if (SharedData::iblSettings.DALCMode < 2)
 			env = Color::Saturation(max(0, SphericalHarmonics::Unproject(e.envR, e.envG, e.envB, -d)), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * e.iblRatio;
+		env += ImageBasedLighting::GetScaledOutFlash(-d);
 		float3 sky = 0;
 		if (!SharedData::InInterior)
 			sky = Color::Saturation(max(0, SphericalHarmonics::Unproject(e.skyR, e.skyG, e.skyB, -d)), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;

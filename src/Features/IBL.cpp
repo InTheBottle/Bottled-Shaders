@@ -4,6 +4,7 @@
 #include "DynamicCubemaps.h"
 #include "ProceduralNightSky.h"
 #include "Shadercache.h"
+#include "SkySync.h"
 #include "State.h"
 
 #include "Effects11.h"
@@ -155,7 +156,8 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL),
 		.SkySpecularIBLScale = source.SkyIBLScale,
 		.EnableReflectionFallback = source.EnableReflectionFallback,
-		.ReflectionFallbackDistance = source.ReflectionFallbackDistance
+		.ReflectionFallbackDistance = source.ReflectionFallbackDistance,
+		.FlashAmbient = Util::IsInterior() ? float3{} : globals::features::skySync.flashAmbient
 	};
 
 	if (!sceneDisabled && managedByENB) {
