@@ -2028,11 +2028,15 @@ struct TESBoundObject_Clone3D
 			auto* stat = static_cast<RE::TESObjectSTAT*>(ref->data.objectReference);
 			RE::BGSMaterialObject* currentMato = stat->data.materialObj;
 
-			auto* pbrData = (currentMato != nullptr && currentMato->directionalData.singlePass) ? truePBR->GetPBRMaterialObjectData(currentMato) : nullptr;
+			// Without a config the defaults apply: left out, the mesh would keep what the shared material's last owner wrote.
+			static TruePBR::PBRMaterialObjectData unconfigured{ .specularLevel = 0.04f };
+			const bool projects = currentMato != nullptr && currentMato->directionalData.singlePass;
+			auto* configured = projects ? truePBR->GetPBRMaterialObjectData(currentMato) : nullptr;
+			auto* pbrData = projects && configured == nullptr ? &unconfigured : configured;
 
 			if (pbrData != nullptr) {
 				RE::NiPointer<RE::NiIntegerExtraData> tag;
-				RE::BSVisit::TraverseScenegraphGeometries(result, [truePBR, pbrData, ref, &tag](RE::BSGeometry* geometry) {
+				RE::BSVisit::TraverseScenegraphGeometries(result, [truePBR, pbrData, configured, ref, &tag](RE::BSGeometry* geometry) {
 					if (auto* shaderProperty = static_cast<RE::BSShaderProperty*>(geometry->GetGeometryRuntimeData().shaderProperty.get())) {
 						if (shaderProperty->GetMaterialType() == RE::BSShaderMaterial::Type::kLighting &&
 							shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexLighting) &&
@@ -2075,7 +2079,7 @@ struct TESBoundObject_Clone3D
 								targetExt.materialObjectData = pbrData;
 								targetExt.lastOwnerRefFormID = ref->GetFormID();
 							}
-						} else if (shaderProperty->GetMaterialType() == RE::BSShaderMaterial::Type::kLighting && !IsPBRShaderProperty(shaderProperty)) {
+						} else if (configured != nullptr && shaderProperty->GetMaterialType() == RE::BSShaderMaterial::Type::kLighting && !IsPBRShaderProperty(shaderProperty)) {
 							// Vanilla materials can be shared by unrelated statics. Tag only the geometry in this clone.
 							const auto& key = truePBR->GetMaterialObjectKey();
 							if (!tag)
