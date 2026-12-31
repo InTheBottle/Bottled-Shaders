@@ -70,17 +70,42 @@ public:
 		uint BurleySamples;
 		uint ScatterMode;
 		uint pad;
+		uint DispatchOrigin[2]{};
+		uint padOrigin[2]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(BlurCB);
 
 	ConstantBuffer* blurCB = nullptr;
 	BlurCB blurCBData{};
 
+	/** @brief Kernel offset range of the separable blur, in kernel units. */
+	static constexpr float kKernelRange = SSSS_N_SAMPLES > 20 ? 3.0f : 2.0f;
+
+	/** @brief World-space bounding spheres of the scattering surfaces drawn this frame. */
+	struct SurfaceBounds
+	{
+		std::vector<RE::NiBound> spheres;
+		bool fullScreen = false;
+
+		/** @brief Returns true when nothing that scatters was drawn. */
+		[[nodiscard]] bool Empty() const { return !fullScreen && spheres.empty(); }
+		/** @brief Forgets the frame's surfaces, keeping the storage. */
+		void Clear()
+		{
+			spheres.clear();
+			fullScreen = false;
+		}
+		/** @brief Records a geometry's world bound, or flags the frame full screen if the bound is unusable. */
+		void Add(RE::BSGeometry* a_geometry);
+	};
+
 	bool validMaterial = true;
 	bool updateKernels = true;
-	bool validMaterials = false;
+	SurfaceBounds surfaceBounds;
+	const RE::BSShaderMaterial* scatteringMaterial = nullptr;
 
-	void OnSubsurfaceMaterial(bool a_foliage);
+	/** @brief Notes a PBR subsurface material, whose draws BSLightingShader_SetupSkin then records. */
+	void OnSubsurfaceMaterial(const RE::BSShaderMaterial* a_material, bool a_foliage);
 
 	Texture2D* blurHorizontalTemp = nullptr;
 	void EnsureBlurHorizontalTemp();
@@ -145,6 +170,12 @@ public:
 	 * @param kernel Output kernel structure populated with sample offsets and weights.
 	 */
 	void CalculateKernel(DiffusionProfile& a_profile, Kernel& kernel);
+
+	/** @brief Returns how far the separable blur can read from a scattering pixel, as a world-space box padding; zero for Burley. */
+	float GetDispatchPadding() const;
+
+	/** @brief Returns the padded union of this frame's scattering surfaces in render-area pixels, or the whole render area. */
+	Util::ScreenRect GetDispatchRect() const;
 
 	/** @brief Dispatches the SSS blur compute shaders (prepass, horizontal, vertical or Burley). */
 	void DrawSSS();

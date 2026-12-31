@@ -25,6 +25,8 @@ cbuffer PerFrameSSS : register(b1)
 	uint BurleySamples;
 	uint ScatterMode;
 	uint pad;
+	uint2 DispatchOrigin;
+	uint2 padOrigin;
 };
 
 uint SSSDecodeProfile(float encodedProfile)

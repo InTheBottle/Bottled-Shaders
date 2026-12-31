@@ -1304,7 +1304,7 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 					shaderFlags.set(PBRShaderFlags::Subsurface);
 					const bool foliage = shaderFlags.any(PBRShaderFlags::Foliage);
 					if ((foliage || !shaderFlags.any(PBRShaderFlags::ThinSurface)) && globals::deferred && globals::deferred->deferredPass && globals::features::subsurfaceScattering.loaded)
-						globals::features::subsurfaceScattering.OnSubsurfaceMaterial(foliage);
+						globals::features::subsurfaceScattering.OnSubsurfaceMaterial(pbrMaterial, foliage);
 
 					std::array<float, 4> PBRParams2;
 					PBRParams2[0] = pbrMaterial->GetSubsurfaceColor().red;
