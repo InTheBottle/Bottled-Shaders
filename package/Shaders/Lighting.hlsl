@@ -3240,6 +3240,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 						if (!usingDynamicCubemap) {
 							material.F0 = saturate(material.F0 + envMask * Color::UndoEnbColorPow(material.BaseColor));
 							material.BaseColor = lerp(material.BaseColor, 0, envMask);
+							// The vertex tint only multiplies the diffuse, now moved to F0: without this, gems turn grey.
+							const float vertexMax = max(max(input.Color.r, input.Color.g), input.Color.b);
+							const float3 vertexHue = vertexMax > EPSILON_DIVISION ? input.Color.rgb / vertexMax : 1;
+							material.F0 *= lerp(1, ColorManagement::SRGBToWorking(vertexHue), envMask);
 						}
 #				if defined(EMAT)
 					}
