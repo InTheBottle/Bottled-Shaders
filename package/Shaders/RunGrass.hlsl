@@ -822,7 +822,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				if defined(SNOW_COVER)
 	[branch] if (SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive)) {
 #					if defined(SKYLIGHTING)
-		float snowSkyVisibility = SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1));
+		float snowSkyVisibility = lerp(1.0, saturate(SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1))), skylightingFade);
 #					else
 		float snowSkyVisibility = 1.0;
 #					endif
