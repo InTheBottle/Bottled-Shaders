@@ -294,7 +294,12 @@ namespace SnowCover
 #	if !defined(BASIC_SNOW_COVER)
 	float ApplySnowBase(float3 worldNormal, out float2 uv, out float2 uvDdx, out float2 uvDdy, out bool alt, float disp, float3 p, float environment, float skylight, float waterDist, float viewDist, float lift, float cover)
 	{
+#		if defined(LANDSCAPE)
 		float2 snowUV = SharedData::snowCoverSettings.UVScale * (p.xy / TextureWorldScale + worldNormal.xy * disp);
+#		else
+		// Shifting by a mesh's detail normal and height would blur the snow to its coarse mips.
+		float2 snowUV = SharedData::snowCoverSettings.UVScale * p.xy / TextureWorldScale;
+#		endif
 		uvDdx = ddx(snowUV);
 		uvDdy = ddy(snowUV);
 		uv = frac(snowUV);
