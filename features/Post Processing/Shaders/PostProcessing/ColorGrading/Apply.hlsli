@@ -130,9 +130,13 @@ float3 ApplyGameTintFade(float3 color)
 	float3 outputTint = enableHDR ? Color::BT709ToBT2020(tint.xyz) : tint.xyz;
 	color = lerp(color, luma * outputTint, tint.w);
 
-	// Game fade
-	float3 outputFade = enableHDR ? Color::BT709ToBT2020(fade.xyz) : fade.xyz;
-	return lerp(color, outputFade, fade.w);
+	// Game fade, a display-encoded color. 1 is white in SDR and paper white in HDR.
+	[branch] if (fade.w != 0.0)
+	{
+		const float3 linearFade = TransferFunctions::SignedGamma22ToLinear(fade.xyz);
+		color = TransferFunctions::BlendFade(color, enableHDR ? Color::BT709ToBT2020(linearFade) : linearFade, fade.w);
+	}
+	return color;
 }
 
 float4 ApplyGradeOutput(float3 color)

@@ -227,7 +227,12 @@ PS_OUTPUT main(PS_INPUT input)
 	outputColor = contrastedColor;
 
 #		if defined(FADE)
+#			if defined(ENABLE_LL)
+	[branch] if (Fade.w != 0.0)
+		outputColor = TransferFunctions::BlendFade(outputColor, TransferFunctions::SignedGamma22ToLinear(Fade.xyz), Fade.w);
+#			else
 	outputColor = lerp(outputColor, Fade.xyz, Fade.w);
+#			endif
 #		endif
 
 	if (isHDR) {

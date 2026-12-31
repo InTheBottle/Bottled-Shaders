@@ -87,6 +87,12 @@ namespace TransferFunctions
 	{
 		return sign(color) * pow(abs(color), GAMMA_22_INV);
 	}
+
+	// The game's fades are made for display-encoded color. Blended in linear light, a faint white one washes out the picture.
+	float3 BlendFade(float3 linearColor, float3 linearFade, float amount)
+	{
+		return SignedGamma22ToLinear(lerp(LinearToSignedGamma22(linearColor), LinearToSignedGamma22(linearFade), amount));
+	}
 }
 
 #endif  //__TRANSFER_FUNCTIONS_DEPENDENCY_HLSL__
