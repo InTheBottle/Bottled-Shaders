@@ -111,9 +111,10 @@ namespace Permutation
 		static const uint IsStarField = (1 << 24);
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
-		static const uint PlacedFire = (1 << 27);  // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
+		static const uint PlacedFire = (1 << 27);      // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
 		static const uint HairNormalFlow = (1 << 25);  // Shares bit 25 with IsGalaxyLayer (Lighting.hlsl only).
 		static const uint SnowInactive = (1u << 29);
+		static const uint LeafCards = (1 << 24);  // Shares bit 24 with IsStarField (Lighting.hlsl only).
 	}
 
 	namespace ExtraFeatureFlags

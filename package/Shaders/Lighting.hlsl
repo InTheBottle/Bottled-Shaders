@@ -1336,12 +1336,17 @@ LandscapeBlend BlendLandscapeLayers(PS_INPUT input, float2 uv, bool landscapeSea
 	float4 blendedRMAOS = 0;
 #			endif
 
-#			if defined(TERRAIN_VARIATION)
-#				define SampleTerrain(TEX, SAMP, UV, OFFSET) StochasticEffectBias(TEX, SAMP, UV, OFFSET, SharedData::MipBias)
-#				define SampleTerrainColor(TEX, SAMP, UV, OFFSET, PBR) StochasticEffectBias(TEX, SAMP, UV, OFFSET, SharedData::MipBias, true, PBR)
+#			if defined(EM_VT_BAKE)
+	const float mipBias = SharedData::MipBias + TerrainVT::BakeMipBias;
 #			else
-#				define SampleTerrain(TEX, SAMP, UV, OFFSET) TEX.SampleBias(SAMP, UV, SharedData::MipBias)
-#				define SampleTerrainColor(TEX, SAMP, UV, OFFSET, PBR) ColorManagement::DiffuseToWorking(TEX.SampleBias(SAMP, UV, SharedData::MipBias), PBR)
+	const float mipBias = SharedData::MipBias;
+#			endif
+#			if defined(TERRAIN_VARIATION)
+#				define SampleTerrain(TEX, SAMP, UV, OFFSET) StochasticEffectBias(TEX, SAMP, UV, OFFSET, mipBias)
+#				define SampleTerrainColor(TEX, SAMP, UV, OFFSET, PBR) StochasticEffectBias(TEX, SAMP, UV, OFFSET, mipBias, true, PBR)
+#			else
+#				define SampleTerrain(TEX, SAMP, UV, OFFSET) TEX.SampleBias(SAMP, UV, mipBias)
+#				define SampleTerrainColor(TEX, SAMP, UV, OFFSET, PBR) ColorManagement::DiffuseToWorking(TEX.SampleBias(SAMP, UV, mipBias), PBR)
 #			endif
 #			if defined(TRUE_PBR)
 	LIGHTING_LANDSCAPE_BLEND_ONE_LAYER_PBR(0, TexColorSampler, SampColorSampler, TexNormalSampler, SampNormalSampler, TexRMAOSSampler, SampRMAOSSampler, PBRParams1, LandscapeTexture1GlintParameters, input.LandBlendWeights1.x)
@@ -3086,20 +3091,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
-		const float extraRoughness = BRDF::F_Schlick(0.04f, saturate(dot(worldNormal.xyz, viewDirection))) * skinData.fuzzParams.w;
-		material.Roughness = saturate(skinData.skinParams.x - skinData.skinParams.z * material.Glossiness);
-		material.RoughnessSecondary = skinData.skinParams.y;
+		Skin::Lobes lobes = (Skin::Lobes)0;
+		lobes.Roughness = Skin::TextureRoughness(skinData.skinParams.x, skinData.skinParams.z, material.Glossiness);
+		lobes.RoughnessSecondary = skinData.skinParams.y;
 		if (hasSkinExtra) {
-			material.Roughness = skinRoughness * skinData.physicalParams.x;
-			material.RoughnessSecondary = skinRoughness * skinData.physicalParams.y;
+			lobes.Roughness = skinRoughness * skinData.physicalParams.x;
+			lobes.RoughnessSecondary = skinRoughness * skinData.physicalParams.y;
 		}
+		Skin::AddEdgeRoughness(lobes, saturate(dot(worldNormal.xyz, viewDirection)), skinData.fuzzParams.w);
 		const float3 skinNormalDx = ddx(worldNormal.xyz);
 		const float3 skinNormalDy = ddy(worldNormal.xyz);
-		material.Roughness = Skin::FilterRoughness(clamp(material.Roughness + extraRoughness, 0.02f, 1.0f), skinNormalDx, skinNormalDy);
-		material.RoughnessSecondary = Skin::FilterRoughness(clamp(material.RoughnessSecondary + extraRoughness, 0.02f, 1.0f), skinNormalDx, skinNormalDy);
+		material.Roughness = Skin::FilterRoughness(lobes.Roughness, skinNormalDx, skinNormalDy);
+		material.RoughnessSecondary = Skin::FilterRoughness(lobes.RoughnessSecondary, skinNormalDx, skinNormalDy);
 		material.SecondarySpecIntensity = skinData.skinParams2.x;
 		material.Thickness = 1.0f - saturate(skinsk.x);
-		material.F0 = hasSkinExtra ? 0.08f * skinSpecular * skinData.physicalParams.z : skinData.skinParams2.zzz;
+		material.F0 = Skin::SpecularF0(hasSkinExtra, skinSpecular, skinData.physicalParams.z, skinData.skinParams2.z);
 		material.AO = saturate(skinAO);
 		material.Curvature = Skin::CalculateCurvature(worldNormal.xyz);
 		material.FuzzWeight = skinData.fuzzParams.x * skinFuzzMask;
@@ -3922,9 +3928,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
 		float NdotV = saturate(abs(dot(dirLightContext.worldNormal, dirLightContext.viewDir)) + EPSILON_DOT_CLAMP);
-		// Approximate the mixed GGX lobe with the roughness used by its visibility term.
-		float averageRoughness = lerp(material.Roughness, material.RoughnessSecondary, material.SecondarySpecIntensity);
-		material.DirectSpecularEnergyCompensation = BRDF::GGXEnergyCompensation(averageRoughness, NdotV, material.F0);
+		material.DirectSpecularEnergyCompensation = Skin::SpecularEnergyCompensation(Skin::GetLobes(material), NdotV);
 	}
 #		endif
 #		if defined(CS_HAIR_SHADING)
@@ -4124,12 +4128,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-#				if defined(DO_ALPHA_TEST)
-	// Leaves shade each other in slivers thinner than the trace can resolve, which shimmers.
-	const float localContactVisibility = 1.0;
+	// Leaves and hair shade themselves in slivers thinner than the trace can resolve, which shimmers.
+#				if !defined(DO_ALPHA_TEST)
+	const bool receivesLocalContact = true;
+#				elif defined(HAIR)
+	const bool receivesLocalContact = false;
+#				elif defined(TRUE_PBR)
+	const bool receivesLocalContact = !isFoliage && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::LeafCards);
 #				else
-	const float localContactVisibility = numClusteredLights > 0 ? ScreenSpaceShadows::GetLocalContactShadow(input.Position.xy, viewPosition.z) : 1.0;
+	const bool receivesLocalContact = !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::LeafCards);
 #				endif
+	float localContactVisibility = 1.0;
+	[branch] if (receivesLocalContact && numClusteredLights > 0)
+		localContactVisibility = ScreenSpaceShadows::GetLocalContactShadow(input.Position.xy, viewPosition.z);
 	const float3 contactFaceNormal = normalize(-cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
 #			endif
 
@@ -4479,7 +4490,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(CS_SKIN_SHADING) && defined(SSS) && defined(SKIN) && defined(DEFERRED)
-	const float skinDiffuseAO = skinEnabled ? saturate(Skin::DiffuseAO(material).y) : 1.0;
+	const float skinDiffuseAO = skinEnabled ? saturate(Skin::DiffuseAO(material.BaseColor, material.AO).y) : 1.0;
 #	endif
 
 #	if defined(WETNESS_EFFECTS)

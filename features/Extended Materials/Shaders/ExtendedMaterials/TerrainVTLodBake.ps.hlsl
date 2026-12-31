@@ -75,7 +75,7 @@ PSOut TerrainVTLodBakePS(VSOut input)
 	const StochasticOffsets variation = ComputeStochasticOffsets(worldXY, input.position.xy);
 #endif
 	// Bake texel against the palette texel (palette texels across a quad = its UV tiles * EM_LOD_TERRAIN_PALETTE_TEXELS).
-	const float lod = log2(max(LodBakeRect.z / EM_VT_BAKE_TILE * LodTerrainWindow.w * EM_LOD_TERRAIN_PALETTE_TEXELS / EM_LOD_TERRAIN_QUAD_UNITS, 1.0));
+	const float lod = max(log2(LodBakeRect.z / EM_VT_BAKE_TILE * LodTerrainWindow.w * EM_LOD_TERRAIN_PALETTE_TEXELS / EM_LOD_TERRAIN_QUAD_UNITS) + TerrainVT::BakeMipBias, 0.0);
 
 	const float2 cellF = local / EM_LOD_TERRAIN_CELL_UNITS;
 	const int2 cell = (int2)floor(cellF);

@@ -665,21 +665,13 @@ namespace PostProcessingExtensions
 					}
 				}
 			}
-			// Real Rain's drops fall by themselves, so its rain leaves out the engine's own fall.
-			auto& realRain = globals::features::realRain;
-			auto* fallingRain = realRain.loaded && realRain.IsRefractiveRainPass() ? RealRain::GetRainEmitter(Pass) : nullptr;
-			const float savedCompositeZ = fallingRain ? fallingRain->compositeOffsetVector.z : 0.0f;
-			if (fallingRain)
-				fallingRain->compositeOffsetVector.z -= fallingRain->offsetVector.z;
 			func(This, Pass, RenderFlags);
-			if (fallingRain)
-				fallingRain->compositeOffsetVector.z = savedCompositeZ;
 			if (cube) {
 				cube->compositeOffsetVector = savedComposite;
 				cube->frameVelocityVector = savedFrameVelocity;
 			}
-			if (realRain.loaded)
-				realRain.ModifyParticle(Pass);
+			if (globals::features::realRain.loaded)
+				globals::features::realRain.ModifyParticle(Pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

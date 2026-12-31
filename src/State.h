@@ -478,9 +478,10 @@ public:
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
-		PlacedFire = 1 << 27,  // Shares bit 27 with NeuralObjectGroupHigh (Effect draws only).
+		PlacedFire = 1 << 27,      // Shares bit 27 with NeuralObjectGroupHigh (Effect draws only).
 		HairNormalFlow = 1 << 25,  ///< Hair normal map holds normal xy in RG, flow xy in BA (HairSpecular). Shares bit 25 with IsGalaxyLayer (Lighting draws only).
 		SnowInactive = 1 << 29,
+		LeafCards = 1 << 24,  ///< Tree-animated or free-standing two-sided shape: leaf cards when it is also alpha-tested. Shares bit 24 with IsStarField (Lighting draws only).
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
