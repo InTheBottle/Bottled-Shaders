@@ -62,7 +62,7 @@ public:
 
 	bool HasShaderDefine(RE::BSShader::Type type) override
 	{
-		return type == RE::BSShader::Type::Lighting || type == RE::BSShader::Type::Grass || type == RE::BSShader::Type::DistantTree || type == RE::BSShader::Type::Water || type == RE::BSShader::Type::Effect;
+		return std::ranges::find(kShaderTypes, type) != std::end(kShaderTypes) && IsCompiled();
 	}
 
 	/** @brief Snow coverage from 0 (bare) to 1 (fully covered) at a world position, from altitude, season and current snowfall. */
@@ -77,6 +77,8 @@ public:
 	bool IsPeakWinter() const;
 	/** @brief Whether the Winter Cover master switch is on. */
 	bool IsActive() const { return active.load(std::memory_order_relaxed); }
+	/** @brief Whether shaders carry the snow code: from the first time the master switch is on, until the game closes. */
+	bool IsCompiled();
 	/** @brief Snow line lakes freeze by: the winter line through the ice season, the summer line the rest of the year. */
 	float IceAltitude() const;
 	/** @brief Seasonal snow from 0 to 1 at a world position on the ice snow line, or nothing when Snow Cover is off for this worldspace. */
@@ -305,6 +307,9 @@ public:
 
 private:
 	struct Hooks;
+	static constexpr RE::BSShader::Type kShaderTypes[] = { RE::BSShader::Type::Lighting, RE::BSShader::Type::Grass, RE::BSShader::Type::DistantTree, RE::BSShader::Type::Water, RE::BSShader::Type::Effect };
+	std::once_flag compiledLatch;
+	std::atomic<bool> compiled{ false };
 	std::atomic<bool> active{ false };
 	bool resourcesReady = false;
 	bool texturesLoaded = false;

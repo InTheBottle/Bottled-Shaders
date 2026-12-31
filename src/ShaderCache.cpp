@@ -2941,7 +2941,7 @@ namespace SIE
 		if ((descriptor & static_cast<uint32_t>(Flags::Deferred)) == 0 || (descriptor & excluded) != 0)
 			return 0;
 
-		bool snow = globals::features::snowCover.loaded;
+		bool snow = globals::features::snowCover.loaded && globals::features::snowCover.IsCompiled();
 		bool wetness = globals::features::wetnessEffects.loaded;
 		switch (static_cast<Techniques>(0x3F & (descriptor >> 24))) {
 		case Techniques::Facegen:

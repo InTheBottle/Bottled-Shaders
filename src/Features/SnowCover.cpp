@@ -1,6 +1,7 @@
 #include "SnowCover.h"
 
 #include "Globals.h"
+#include "ShaderCache.h"
 #include "SnowCoverMath.h"
 #include "TruePBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
@@ -298,9 +299,20 @@ void SnowCover::SetupResources()
 	UpdateFrame();
 }
 
+bool SnowCover::IsCompiled()
+{
+	std::call_once(compiledLatch, [this] { compiled.store(settings.Enable != 0, std::memory_order_relaxed); });
+	return compiled.load(std::memory_order_relaxed);
+}
+
 void SnowCover::Reset()
 {
 	const bool requested = settings.Enable != 0;
+	if (requested && !IsCompiled()) {
+		compiled.store(true, std::memory_order_relaxed);
+		for (const auto type : kShaderTypes)
+			globals::shaderCache->Clear(type);
+	}
 	if (active.load(std::memory_order_relaxed) == requested) {
 		return;
 	}
