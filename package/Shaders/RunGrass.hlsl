@@ -70,6 +70,9 @@ struct VS_OUTPUT
 #		endif
 #	endif
 	float4 DirLightAndSkyVis: TEXCOORD5;
+#	if defined(CLOUD_SHADOWS)
+	float3 CloudScatter: TEXCOORD9;
+#	endif
 #	if defined(SKYLIGHTING)
 	float4 SkylightingSH: TEXCOORD7;
 #	endif
@@ -144,9 +147,20 @@ float GetLODBrightness(float tier)
 	return lerp(1.0, brightness, saturate(tier));
 }
 
+void SetGrassSunLight(float3 eyeRel, float3 attenuation, inout VS_OUTPUT vsout)
+{
+	const float3 sunLight = GetGrassSunColor() * attenuation;
+	const float cloudShadow = GrassInstance::GetCloudShadow(eyeRel, LinearSampler);
+	vsout.DirLightAndSkyVis.xyz = sunLight * cloudShadow;
+#		if defined(CLOUD_SHADOWS)
+	vsout.CloudScatter = sunLight * ((1.0 - cloudShadow) * SharedData::cloudShadowsSettings.Scattering);
+#		endif
+}
+
 void ComputeGrassVSLighting(float3 eyeRel, float3 probeNormal, inout VS_OUTPUT vsout)
 {
-	vsout.DirLightAndSkyVis = float4(GetGrassSunColor() * GrassInstance::GetSunAttenuation(eyeRel, FrameBuffer::CameraPosAdjust.xyz, LinearSampler), 1.0);
+	SetGrassSunLight(eyeRel, GrassInstance::GetSunAttenuation(eyeRel, FrameBuffer::CameraPosAdjust.xyz, LinearSampler), vsout);
+	vsout.DirLightAndSkyVis.w = 1.0;
 #		if defined(SKYLIGHTING)
 	float skylightingShadowVisibility;
 	vsout.SkylightingSH = GrassInstance::SampleSkylighting(eyeRel, probeNormal, skylightingShadowVisibility);
@@ -410,7 +424,8 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	const uint2 packedSH = uint2(0, 0);
 #			endif
 	const GrassInstance::InstanceLighting instanceLighting = GrassInstance::UnpackLighting(uint3(record1.w, packedSH));
-	vsout.DirLightAndSkyVis = float4(GetGrassSunColor() * instanceLighting.sunAttenuation, instanceLighting.skylightingShadowVisibility);
+	SetGrassSunLight(eyeBase, instanceLighting.sunAttenuation, vsout);
+	vsout.DirLightAndSkyVis.w = instanceLighting.skylightingShadowVisibility;
 #			if defined(SKYLIGHTING)
 	vsout.SkylightingSH = instanceLighting.skylightingSH;
 #			endif
@@ -556,31 +571,14 @@ bool IsFullShading(PS_INPUT input)
 #	include "Common/ShadowSampling.hlsli"
 
 #	if !defined(RENDER_DEPTH)
-/** @brief Sunlight that clouds scatter onto grass; instance lighting carries only their attenuation. */
-float3 GetGrassCloudScatter(float3 eyeRel, float3 normal)
+/** @brief Sunlight that clouds scatter onto grass, from the vertex shader's cloud sample. */
+float3 GetGrassCloudScatter(PS_INPUT input, float3 normal)
 {
-	float3 scatterLighting = 0.0;
 #		if defined(CLOUD_SHADOWS)
-	[branch] if (!SharedData::InInterior && SharedData::cloudShadowsSettings.Scattering > 0.0)
-	{
-		float cloudScatter;
-		ShadowSampling::GetWorldShadow(eyeRel, FrameBuffer::CameraPosAdjust.xyz, cloudScatter);
-		[branch] if (cloudScatter > 0.0)
-		{
-			float3 sunColor = GetGrassSunColor();
-#			if defined(EXP_HEIGHT_FOG)
-			if (SharedData::exponentialHeightFogSettings.enabled)
-				sunColor *= ExponentialHeightFog::GetSunlightFogAttenuation(eyeRel, FrameBuffer::CameraPosAdjust.xyz);
-#			endif
-#			if defined(PHYSICAL_SKY)
-			if (SharedData::physSkyData.enabled)
-				sunColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler) * PhysSky::GetDirlightTransmittance(eyeRel + FrameBuffer::CameraPosAdjust.xyz, SampShadowMaskSampler, true);
-#			endif
-			scatterLighting = ShadowSampling::GetCloudScatterLighting(sunColor, cloudScatter, normal);
-		}
-	}
+	return ShadowSampling::GetCloudScatterLighting(input.CloudScatter, 1.0, normal);
+#		else
+	return 0.0;
 #		endif
-	return scatterLighting;
 }
 #	endif
 
@@ -933,7 +931,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (SharedData::iblSettings.EnableIBL)
 		frontAmbientColor = ImageBasedLighting::GetDiffuseIBL(frontAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
-	const float3 reflectedAmbientColor = frontAmbientColor + GetGrassCloudScatter(input.WorldPosition.xyz, normal);
+	const float3 reflectedAmbientColor = frontAmbientColor + GetGrassCloudScatter(input, normal);
 	directColor += indirectLobes.diffuse * reflectedAmbientColor;
 	float3 outputAlbedo = indirectLobes.diffuse;
 	float3 directionalAmbientColor = reflectedAmbientColor * outputAlbedo;
@@ -1325,7 +1323,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	backTransmissionAlbedo *= 1.0 - wetnessReflectance;
 #				endif
 
-	float3 directionalAmbientColor = ColorManagement::SceneColor::ScaleByLinear((frontAmbientColor + GetGrassCloudScatter(input.WorldPosition.xyz, normal)) * diffuseLobeWeight, canopyVisibility);
+	float3 directionalAmbientColor = ColorManagement::SceneColor::ScaleByLinear((frontAmbientColor + GetGrassCloudScatter(input, normal)) * diffuseLobeWeight, canopyVisibility);
 	diffuseColor += directionalAmbientColor;
 
 #				if defined(SKYLIGHTING)
@@ -1554,7 +1552,7 @@ PS_OUTPUT main(PS_INPUT input)
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #			endif
 
-	directionalAmbientColor += GetGrassCloudScatter(input.WorldPosition.xyz, normal);
+	directionalAmbientColor += GetGrassCloudScatter(input, normal);
 
 	float3 albedo = baseColor.xyz * vertexColor;
 
