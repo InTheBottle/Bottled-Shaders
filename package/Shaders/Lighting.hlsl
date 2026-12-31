@@ -964,6 +964,10 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 #		undef HAIR_BACKLIGHTING
 #	endif
 
+#	if defined(LANDSCAPE) || defined(LODLANDSCAPE) || defined(LODLANDNOISE) || defined(LODOBJECTS) || defined(LODOBJECTSHD)
+#		undef CS_SKIN
+#	endif
+
 #	if defined(WORLD_MAP)
 #		undef CLOUD_SHADOWS
 #		undef SKYLIGHTING
@@ -3602,7 +3606,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz).y);
 		[branch] if (gearSoak > 0.0)
 		{
-			float gearPatch = 0.7 * saturate(Random::perlinNoise(input.ModelPosition.xyz * Skin::skinGearParams.z) * 0.5 + 0.5);
+			float gearPatch = 0.7 * saturate(Skin::GearNoise(input.ModelPosition.xyz * Skin::skinGearParams.z) * 0.5 + 0.5);
 			gearSoak = smoothstep(gearPatch, gearPatch + 0.3, gearSoak);
 			wetnessState.glossinessAlbedo = max(wetnessState.glossinessAlbedo, gearSoak * Skin::skinGearParams.x);
 			wetnessState.glossinessSpecular = max(wetnessState.glossinessSpecular, gearSoak * Skin::skinGearParams.y);

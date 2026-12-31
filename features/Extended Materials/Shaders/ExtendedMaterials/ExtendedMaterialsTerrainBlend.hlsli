@@ -18,15 +18,23 @@
 // ids: LandscapeSeamsFix::LayerId, two layers a component, so the noise matches across quad borders.
 void BreakUpTerrainWeights(float2 world, uint4 ids, inout float4 w1, inout float4 w2)
 {
-	float4 breakup[2];
-	[unroll] for (uint n = 0; n < EM_TERRAIN_LAYERS; n++)
+	[branch] if (dot(w1 != 0.0, 1.0) + dot(w2 != 0.0, 1.0) > 1.0)
 	{
-		const uint id = ids[n >> 1] >> ((n & 1) * 16);
-		const float2 p = world * (1.0 / 96.0) + float2(id & 0xFF, (id >> 8) & 0xFF) * 17.31;
-		breakup[n >> 2][n & 3] = exp2(4.0 * (Random::ValueNoise2D(p) * 0.67 + Random::ValueNoise2D(p * 3.7) * 0.33 - 0.5));
+		[loop] for (uint n = 0; n < EM_TERRAIN_LAYERS; n++)
+		{
+			const bool4 lane = uint4(0, 1, 2, 3) == (n & 3);
+			[branch] if (dot(n < 4 ? w1 : w2, lane) != 0.0)
+			{
+				const uint id = ids[n >> 1] >> ((n & 1) * 16);
+				const float2 p = world * (1.0 / 96.0) + float2(id & 0xFF, (id >> 8) & 0xFF) * 17.31;
+				const float4 breakup = lane ? exp2(4.0 * (Random::ValueNoise2D(p) * 0.67 + Random::ValueNoise2D(p * 3.7) * 0.33 - 0.5)) : 1.0;
+				if (n < 4)
+					w1 *= breakup;
+				else
+					w2 *= breakup;
+			}
+		}
 	}
-	w1 *= breakup[0];
-	w2 *= breakup[1];
 	const float total = dot(w1, 1.0) + dot(w2, 1.0);
 	if (total > 0.0) {
 		w1 /= total;

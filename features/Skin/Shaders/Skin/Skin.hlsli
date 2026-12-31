@@ -357,6 +357,23 @@ namespace Skin
 #endif
 		return float2(sweatWet, waterWet);
 	}
+
+	/** @brief Random::perlinNoise as a loop, which keeps it out of the way of the many surfaces that never evaluate it. */
+	float GearNoise(float3 position)
+	{
+		const float3 cell = floor(position);
+		const float3 f = position - cell;
+		const float3 u = f * f * (3.0 - 2.0 * f);
+		float noise = 0.0;
+		[loop] for (uint i = 0; i < 8; i++)
+		{
+			const uint3 corner = uint3(i, i >> 1, i >> 2) & 1;
+			const float3 blend = float3(corner.y ? f.x : u.x, u.yz);
+			const float3 weight = corner ? blend : 1.0 - blend;
+			noise += weight.x * weight.y * weight.z * dot(Random::perlinGradient(Random::murmur3(asuint(int3(cell)) + corner, 0x578437ADu)), f - corner);
+		}
+		return noise;
+	}
 }
 
 #endif  // __SKIN_HLSLI__
