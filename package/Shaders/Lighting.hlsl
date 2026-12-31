@@ -4600,6 +4600,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif  // defined (EMAT) && defined(ENVMAP)
 
 #	if defined(TRUE_PBR)
+	float pbrAlbedoScale = Color::PBRLightingScale;
 	{
 		color.xyz *= Color::PBRLightingScale;
 		specularColor *= Color::PBRLightingScale;
@@ -4614,6 +4615,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		indirectLobeWeights.diffuse = lerp(indirectLobeWeights.diffuse, lodLandColor, lodLandBlendFactor);
 		indirectLobeWeights.specular = lerp(indirectLobeWeights.specular, 0, lodLandBlendFactor);
 		material.Roughness = lerp(material.Roughness, 1, lodLandBlendFactor);
+		pbrAlbedoScale = lerp(pbrAlbedoScale, 1, lodLandBlendFactor);
 	}
 #		endif
 #	elif defined(EM_PAGE_PBR)
@@ -4649,7 +4651,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(SKYLIGHTING)
 	float3 skylightingAlbedo = outputAlbedo;
 #		if defined(TRUE_PBR)
-	skylightingAlbedo /= Color::PBRLightingScale;
+	skylightingAlbedo /= pbrAlbedoScale;
 #		elif defined(EM_PAGE_PBR)
 	skylightingAlbedo /= pagePbrScale;
 #		endif
