@@ -224,7 +224,9 @@ private:
 	static void GetLODCoords(int32_t lodLevel, int32_t x, int32_t y, int32_t& outX, int32_t& outY);
 
 	/** @brief The worldspace's plugins as readers private to the calling thread. The engine's Duplicate is not thread-safe. */
-	static std::vector<RE::TESFile*> OpenFiles(const RE::TESWorldSpace* worldSpace);
+	static void OpenFiles(const RE::TESWorldSpace* worldSpace, std::vector<RE::TESFile*>& readers);
+	/** @brief Closes the thread's own copies; the engine's files stay open. */
+	static void CloseFiles(const std::vector<RE::TESFile*>& readers);
 	static bool TryGetCellData(RE::TESWorldSpace* worldSpace, const std::vector<RE::TESFile*>& files, int32_t x, int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID);
 	static void ReadWaterData(RE::TESFile* file, float& waterHeight, RE::FormID& formID);
 	static void ReadMinLandHeightData(RE::TESFile* file, float& minHeight);

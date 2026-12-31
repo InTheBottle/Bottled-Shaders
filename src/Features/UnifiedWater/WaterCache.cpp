@@ -11,6 +11,8 @@ namespace
 	// Far beyond normal terrain heights, but below sentinel/garbage values
 	constexpr float kMaxValidCellHeight = 50000.0f;
 
+	std::mutex pluginFileMutex;
+
 	bool IsValidCellHeight(const float height)
 	{
 		// Cell records may use sentinel or garbage heights for absent water data
@@ -289,7 +291,9 @@ bool WaterCache::GenerateCaches()
 	// Use P-core logical count on Intel hybrid CPUs; falls back to hardware_concurrency() on non-hybrid.
 	const unsigned hw = Util::GetPerformanceCoreCount();
 	const unsigned threads = std::max(1u, hw > 4 ? hw - 4 : (hw * 3) / 4);
-	async.pool = std::make_unique<BS::thread_pool<>>(threads);
+	// Skyrim keeps plugin copies per thread for the session, so new threads would add another set.
+	if (!async.pool)
+		async.pool = std::make_unique<BS::thread_pool<>>(threads);
 
 	async.failed.store(false);
 	buildProgress.Start(static_cast<uint32_t>(worldSpaces.size()));
@@ -362,7 +366,9 @@ void WaterCache::BuildPreCache(RE::TESWorldSpace* worldSpace, PreCache& cache)
 	const auto& [minX, minY, maxX, maxY] = hdr.bounds;
 	auto& heights = cache.heights;
 
-	const auto files = OpenFiles(worldSpace);
+	std::vector<RE::TESFile*> files;
+	const SKSE::stl::scope_exit closeFiles([&]() noexcept { CloseFiles(files); });
+	OpenFiles(worldSpace, files);
 
 	for (auto y = minY; y <= maxY; ++y) {
 		for (auto x = minX; x <= maxX; ++x) {
@@ -428,7 +434,9 @@ bool WaterCache::BuildDiskCache(RE::TESWorldSpace* worldSpace, DiskCache& diskCa
 
 	logger::info("[Unified Water] [Cache] {}: Building disk cache...", editorID.c_str());
 
-	const auto files = OpenFiles(worldSpace);
+	std::vector<RE::TESFile*> files;
+	const SKSE::stl::scope_exit closeFiles([&]() noexcept { CloseFiles(files); });
+	OpenFiles(worldSpace, files);
 
 	auto cellData = std::vector<CellData>(hdr.width * hdr.height);
 
@@ -791,20 +799,33 @@ void WaterCache::GetLODCoords(const int32_t lodLevel, const int32_t x, const int
 	outY = y >= 0 ? y / lodLevel : (y - (lodLevel - 1)) / lodLevel;
 }
 
-std::vector<RE::TESFile*> WaterCache::OpenFiles(const RE::TESWorldSpace* worldSpace)
+void WaterCache::OpenFiles(const RE::TESWorldSpace* worldSpace, std::vector<RE::TESFile*>& readers)
 {
-	static std::mutex mutex;
-	std::scoped_lock lock(mutex);
+	const auto* files = worldSpace->sourceFiles.array;
+	if (!files)
+		return;
 
-	std::vector<RE::TESFile*> readers;
-	if (const auto* files = worldSpace->sourceFiles.array) {
-		readers.reserve(files->size());
-		for (auto* file : *files) {
-			if (auto* reader = file ? file->Duplicate() : nullptr)
-				readers.push_back(reader);
-		}
+	std::scoped_lock lock(pluginFileMutex);
+	readers.reserve(files->size());
+	for (auto* file : *files) {
+		auto* reader = file ? file->Duplicate() : nullptr;
+		if (!reader)
+			continue;
+		readers.push_back(reader);
+		// OpenTES also reports success after an earlier failed open, and Skyrim finds cells in files it could not open.
+		if (!(reader->file ? reader->file->good() : reader->OpenTES(RE::NiFile::OpenMode::kReadOnly, false)))
+			throw std::runtime_error(std::format("{} cannot be opened", reader->fileName));
 	}
-	return readers;
+}
+
+void WaterCache::CloseFiles(const std::vector<RE::TESFile*>& readers)
+{
+	std::scoped_lock lock(pluginFileMutex);
+	for (auto* reader : readers) {
+		const bool isThreadCopy = reader->threadSafeParent;
+		if (isThreadCopy)
+			reader->CloseTES(true);
+	}
 }
 
 bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, const std::vector<RE::TESFile*>& files, const int32_t x, const int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID)
