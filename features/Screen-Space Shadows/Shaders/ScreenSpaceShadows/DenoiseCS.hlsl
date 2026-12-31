@@ -50,6 +50,7 @@ static const int TileSize = GroupSize + 2 * Radius;
 
 groupshared float TileDepth[TileSize * TileSize];
 groupshared float2 TileValue[TileSize * TileSize];
+groupshared uint TileMixed;
 
 uint GetTileIndex(int2 tileTexel)
 {
@@ -71,6 +72,13 @@ float GetDepthGradient(int2 tileCenter, int2 axis, float centerDepth)
 		TileDepth[t] = DepthTexture[tileTexel];
 		TileValue[t] = InputTexture[tileTexel];
 	}
+	if (groupIndex == 0)
+		TileMixed = 0;
+	GroupMemoryBarrierWithGroupSync();
+	for (uint s = groupIndex; s < uint(TileSize * TileSize); s += uint(GroupSize * GroupSize)) {
+		if (any(TileValue[s] != TileValue[0]))
+			InterlockedOr(TileMixed, 1u);
+	}
 	GroupMemoryBarrierWithGroupSync();
 
 	if (any(dispatchID.xy >= uint2(renderSize)))
@@ -81,7 +89,7 @@ float GetDepthGradient(int2 tileCenter, int2 axis, float centerDepth)
 	float2 center = TileValue[GetTileIndex(tileCenter)];
 	float centerDepth = TileDepth[GetTileIndex(tileCenter)];
 
-	if (IsSky(centerDepth)) {
+	if (TileMixed == 0 || IsSky(centerDepth)) {
 		OutputTexture[texel] = center;
 		return;
 	}
@@ -125,6 +133,7 @@ static const float Sigma = 1.5;
 
 groupshared float TileDepth[TileSize * TileSize];
 groupshared float2 TileValue[TileSize * TileSize];
+groupshared uint TileMixed;
 
 uint GetTileIndex(int2 tileTexel)
 {
@@ -146,6 +155,13 @@ float GetDepthGradient(float centerDepth, int2 tileTexel, int2 axis)
 		TileDepth[i] = DepthTexture[tileTexel];
 		TileValue[i] = InputTexture[tileTexel];
 	}
+	if (groupIndex == 0)
+		TileMixed = 0;
+	GroupMemoryBarrierWithGroupSync();
+	for (uint s = groupIndex; s < uint(TileSize * TileSize); s += uint(GroupSize * GroupSize)) {
+		if (any(TileValue[s] != TileValue[0]))
+			InterlockedOr(TileMixed, 1u);
+	}
 	GroupMemoryBarrierWithGroupSync();
 
 	if (any(dispatchID.xy >= uint2(renderSize)))
@@ -157,7 +173,7 @@ float GetDepthGradient(float centerDepth, int2 tileTexel, int2 axis)
 	float2 center = TileValue[centerIndex];
 	float centerDepth = TileDepth[centerIndex];
 
-	if (IsSky(centerDepth)) {
+	if (TileMixed == 0 || IsSky(centerDepth)) {
 		OutputTexture[texel] = center;
 		return;
 	}

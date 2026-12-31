@@ -29,6 +29,7 @@ static const float RelativeDepthTolerance = 0.015;
 
 groupshared float TileDepth[TileSize * TileSize];
 groupshared float4 TileMask[TileSize * TileSize];
+groupshared uint TileMixed;
 
 int2 ClampToRender(int2 texel)
 {
@@ -63,6 +64,13 @@ float GetDepthGradient(float centerDepth, int2 tileTexel, int2 axis)
 		TileDepth[i] = isSky ? -depth : depth;
 		TileMask[i] = ShadowMask[tileTexel];
 	}
+	if (groupIndex == 0)
+		TileMixed = 0;
+	GroupMemoryBarrierWithGroupSync();
+	for (uint s = groupIndex; s < uint(TileSize * TileSize); s += uint(GroupSize * GroupSize)) {
+		if (any(TileMask[s] != TileMask[0]))
+			InterlockedOr(TileMixed, 1u);
+	}
 	GroupMemoryBarrierWithGroupSync();
 
 	if (any(dispatchID.xy >= (uint2)RenderSize))
@@ -74,7 +82,7 @@ float GetDepthGradient(float centerDepth, int2 tileTexel, int2 axis)
 	float4 center = TileMask[centerIndex];
 	float centerDepth = TileDepth[centerIndex];
 
-	if (centerDepth < 0.0) {
+	if (TileMixed == 0 || centerDepth < 0.0) {
 		FilteredShadowMask[texel] = center;
 		return;
 	}
