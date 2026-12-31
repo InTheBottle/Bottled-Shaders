@@ -217,7 +217,7 @@ private:
 
 	static const char* FromUnits(int32_t value, int32_t unitScale);
 	static VolumetricLightingDescriptor& GetVLDescriptor();
-	static void SetVLQuality(VolumetricLightingDescriptor& descriptor, std::uint32_t quality);
+	void SetVLQuality(VolumetricLightingDescriptor& descriptor, std::uint32_t quality);
 	void DrawVolumetricLightingSettings(int32_t& quality, TextureSize& customSize, bool isInterior, bool inLocationType);
 	void DrawGodRaySettings(float& strength, float& sunFocus, float& shaftDefinition, bool isInterior);
 	void DrawEffects11PrioritySetting();
