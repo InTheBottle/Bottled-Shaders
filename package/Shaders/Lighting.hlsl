@@ -2546,11 +2546,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3x3 tbnTr = ReconstructTBN(input.WorldPosition.xyz, worldNormal, screenUV);
 #	else
 	float3 worldNormal = normalize(mul(tbn, normal.xyz));
-#		if defined(TREE_ANIM) && !defined(TRUE_PBR)
-#			if defined(SNOW_COVER)
-#				define TREE_SNOW_COVERAGE_NORMAL
+#		if defined(TREE_ANIM) && defined(SNOW_COVER)
+#			define TREE_SNOW_COVERAGE_NORMAL
+#			if defined(TRUE_PBR)
+	// Undoes the winding flip: leaf normals follow the canopy, so snow must not depend on which side of a leaf is seen.
 	float3 treeSnowCoverageNormal = frontFace ? worldNormal : -worldNormal;
+#			else
+	float3 treeSnowCoverageNormal = worldNormal;
 #			endif
+#		endif
+#		if defined(TREE_ANIM) && !defined(TRUE_PBR)
 	float3 viewNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
 	viewNormal = float3(viewNormal.xy, -abs(viewNormal.z));
 	worldNormal = normalize(FrameBuffer::ViewToWorld(viewNormal, false));
@@ -3424,13 +3429,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 treeSnowNormal = snowNormal;
 #			if defined(TREE_SNOW_COVERAGE_NORMAL)
 		float3 treeCoverNormal = treeSnowCoverageNormal;
+#				if defined(TRUE_PBR)
 		float3 treeShapeNormal = frontFace ? vertexNormal : -vertexNormal;
+#				else
+		float3 treeShapeNormal = vertexNormal;
+#				endif
 #			else
 		float3 treeCoverNormal = worldNormal;
 		float3 treeShapeNormal = vertexNormal;
 #			endif
 		// Needle normal maps alias into speckle under partial cover, so snow follows the branch until the seasonal snow line saturates it
 		snowNormal = normalize(lerp(treeShapeNormal, treeCoverNormal, saturate(snowEnvironment)) + float3(0, 0, SnowCover::FoliageNormalBias));
+		snowOcclusion *= SnowCover::GetTopsideVisibility(input.WorldPosition.xyz);
 		if (SharedData::snowCoverSettings.AffectTreeTint && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoFoliageTint)) {
 			SnowCover::ApplyFoliageColor(material.BaseColor, snowEnvironment);
 		}

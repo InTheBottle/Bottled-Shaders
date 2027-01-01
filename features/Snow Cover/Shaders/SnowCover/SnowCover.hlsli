@@ -35,6 +35,7 @@ namespace SnowCover
 	static const float TreeBaseVisibility = 0.15;
 	static const float FoliageNormalBias = 0.5;
 	static const float NormalBlendStrength = 0.75;
+	static const float UndersideFadeEnd = 0.7;
 	static const float CoolFoliageHue = 0.55;
 	static const float AutumnHue = 0.1;
 	static const float MinSeasonalSaturation = 0.25;
@@ -117,6 +118,16 @@ namespace SnowCover
 		float height = SharedData::snowCoverSettings.RooftopHeight;
 		float exposure = smoothstep(SharedData::snowCoverSettings.RooftopExposure, 1.0, skyVisibility);
 		return SharedData::snowCoverSettings.RooftopSnow * exposure * smoothstep(RooftopHeightFadeStart * height, height, modelHeight);
+	}
+
+	/** Fades snow on the underside of leaf cards, from the card's own plane because leaf normals and winding do not tell its top. */
+	float GetTopsideVisibility(float3 relativeWorldPos)
+	{
+		float3 cardNormal = cross(ddx(relativeWorldPos), ddy(relativeWorldPos));
+		float lengthSq = dot(cardNormal, cardNormal);
+		float up = lengthSq > 1e-12 ? cardNormal.z * rsqrt(lengthSq) : 0;
+		up = dot(cardNormal, relativeWorldPos) > 0 ? -up : up;
+		return 1 - smoothstep(0, UndersideFadeEnd, -up);
 	}
 
 	void ApplyFoliageColor(inout float3 color, float env_mult)
