@@ -661,6 +661,8 @@ private:
 		float lifetime = 1.0f;
 		float opacity = 1.0f;
 		float presence = 1.0f;
+		float radius = 0.0f;
+		float maxRadius = 0.0f;
 		float checkTimer = 1.0f;
 		bool onWater = true;
 	};

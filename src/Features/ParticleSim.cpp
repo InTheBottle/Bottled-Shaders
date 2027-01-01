@@ -233,6 +233,10 @@ namespace
 	constexpr uint32_t kMistIndexFlag = 0x80000000u;
 	constexpr float kMistNear = 250.0f;
 	constexpr float kMistReach = 6000.0f;
+	constexpr float kMistMinRadius = 500.0f;
+	constexpr float kMistLevelTolerance = 24.0f;
+	constexpr uint32_t kMistDirections = 16;
+	constexpr std::array<float, 8> kMistRings{ 150.0f, 300.0f, 500.0f, 750.0f, 1000.0f, 1300.0f, 1600.0f, 2000.0f };
 
 	// Extents of the vanilla Sky\CloudShape0N / CloudDistant0N cards (then their INV_ mirrors) in the placed ref's space, from their vertices plus the shape transform (the NIF root's own rotation is replaced by the ref's): long horizontal axis (0 = x, 1 = y), centre, half length, half thickness, half height, sheet band (-1 = composite of all bands).
 	struct CloudModel
@@ -3316,17 +3320,69 @@ void ParticleSim::BuildCloudSprites()
 
 namespace
 {
-	/** Walled cities are small worldspaces whose location, or one above it (Dragonsreach's porch), is a city or town. */
+	/** Walled cities are small worldspaces, and mod cities often lack the location keywords, so every small one counts. */
 	bool IsCityWorld(const RE::TESWorldSpace* a_world)
 	{
-		if (!a_world || !a_world->flags.any(RE::TESWorldSpace::Flag::kSmallWorld))
+		if (!a_world)
 			return false;
+		if (a_world->flags.any(RE::TESWorldSpace::Flag::kSmallWorld))
+			return true;
 		const RE::BGSLocation* location = a_world->location;
 		for (int depth = 0; location && depth < 8; ++depth, location = location->parentLoc) {
 			if (location->HasKeywordString("LocTypeCity") || location->HasKeywordString("LocTypeTown"))
 				return true;
 		}
 		return false;
+	}
+
+	/** The engine returns true for placed water only and writes the height of the cell's own water, so the height decides. */
+	bool FindMistWater(RE::TES* a_tes, float a_x, float a_y, float a_landZ, float& a_waterZ)
+	{
+		const RE::NiPoint3 point{ a_x, a_y, a_landZ };
+		auto* cell = a_tes->GetCell(point);
+		if (!cell || !cell->IsExteriorCell())
+			return false;
+		a_waterZ = -RE::NI_INFINITY;
+		cell->GetWaterHeight(point, a_waterZ);
+		return std::isfinite(a_waterZ) && a_waterZ > a_landZ;
+	}
+
+	/** Radius over which mist at this water level lies on water or meets a bank, 0 away from open water. */
+	float MeasureMistRadius(RE::TES* a_tes, float a_x, float a_y, float a_waterZ, float a_maxRadius)
+	{
+		enum class Ground
+		{
+			kWater,
+			kBank,
+			kLower
+		};
+		auto sample = [&](float a_sampleX, float a_sampleY) {
+			float landZ = 0.0f;
+			if (!a_tes->GetLandHeight(RE::NiPoint3{ a_sampleX, a_sampleY, a_waterZ }, landZ) || !std::isfinite(landZ))
+				return Ground::kLower;
+			float waterZ = 0.0f;
+			if (landZ < a_waterZ && FindMistWater(a_tes, a_sampleX, a_sampleY, landZ, waterZ) && std::abs(waterZ - a_waterZ) <= kMistLevelTolerance)
+				return Ground::kWater;
+			return landZ >= a_waterZ - kMistLevelTolerance ? Ground::kBank : Ground::kLower;
+		};
+
+		if (sample(a_x, a_y) != Ground::kWater)
+			return 0.0f;
+		float radius = 0.0f;
+		for (size_t ring = 0; ring < kMistRings.size() && radius < a_maxRadius; ++ring) {
+			uint32_t water = 0;
+			for (uint32_t i = 0; i < kMistDirections; ++i) {
+				const float angle = static_cast<float>(i) * 6.2831853f / static_cast<float>(kMistDirections);
+				const auto ground = sample(a_x + std::cos(angle) * kMistRings[ring], a_y + std::sin(angle) * kMistRings[ring]);
+				if (ground == Ground::kLower)
+					return radius >= kMistMinRadius ? radius : 0.0f;
+				water += ground == Ground::kWater ? 1u : 0u;
+			}
+			if ((ring == 0 && water < 4) || (ring == 1 && water < 2))
+				return 0.0f;
+			radius = std::min(kMistRings[ring], a_maxRadius);
+		}
+		return radius;
 	}
 }
 
@@ -3381,10 +3437,12 @@ void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_
 			return true;
 		a_patch.checkTimer -= a_deltaTime;
 		if (a_patch.checkTimer <= 0.0f) {
-			a_patch.checkTimer = 1.0f;
-			float landZ = 0.0f;
-			a_patch.onWater = tes->GetLandHeight(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, a_patch.waterZ }, landZ) && std::isfinite(landZ) && landZ < a_patch.waterZ - 5.0f;
+			a_patch.checkTimer = 2.0f;
+			a_patch.radius = MeasureMistRadius(tes, sprite.Position.x, sprite.Position.y, a_patch.waterZ, a_patch.maxRadius);
+			a_patch.onWater = a_patch.radius > 0.0f;
 		}
+		if (a_patch.onWater)
+			sprite.HalfWidth += (a_patch.radius - sprite.HalfWidth) * std::min(a_deltaTime, 1.0f);
 		a_patch.presence += ((a_patch.onWater ? 1.0f : 0.0f) - a_patch.presence) * std::min(a_deltaTime * 0.5f, 1.0f);
 		if (!a_patch.onWater && a_patch.presence < 0.01f)
 			return true;
@@ -3401,24 +3459,26 @@ void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_
 		const float distance = std::sqrt(kMistNear * kMistNear + (kMistReach * kMistReach - kMistNear * kMistNear) * random());
 		RE::NiPoint3 point{ a_cameraPosition.x + std::cos(angle) * distance, a_cameraPosition.y + std::sin(angle) * distance, a_cameraPosition.z };
 		float landZ = 0.0f;
-		auto cell = tes->GetLandHeight(point, landZ) && std::isfinite(landZ) ? tes->GetCell(RE::NiPoint3{ point.x, point.y, landZ }) : nullptr;
-		if (!cell || !cell->IsExteriorCell())
+		if (!tes->GetLandHeight(point, landZ) || !std::isfinite(landZ))
 			continue;
-		point.z = landZ;
 		float waterHeight = 0.0f;
-		if (!cell->GetWaterHeight(point, waterHeight) || !std::isfinite(waterHeight) || waterHeight < landZ + 15.0f)
+		if (!FindMistWater(tes, point.x, point.y, landZ, waterHeight) || waterHeight < landZ + 15.0f)
 			continue;
 		if (snowCover.loaded && snowCover.ice.GetIceHeight(point.x, point.y, waterHeight))
 			continue;
 		const float rise = waterHeight - a_cameraPosition.z;
 		if (distance * distance + rise * rise > kMistReach * kMistReach)
 			continue;
+		const float maxRadius = 900.0f + 1100.0f * random();
+		const float radius = MeasureMistRadius(tes, point.x, point.y, waterHeight, maxRadius);
+		if (radius <= 0.0f)
+			break;
 
 		MistPatch patch;
 		auto& sprite = patch.sprite;
 		sprite.Kind = 1;
 		sprite.HalfHeight = 60.0f + 60.0f * random();
-		sprite.HalfWidth = 900.0f + 1100.0f * random();
+		sprite.HalfWidth = radius;
 		sprite.Position = { point.x, point.y, waterHeight };
 		sprite.Seed = random();
 		const float speed = (4.0f + 10.0f * wind) * (0.7f + 0.6f * random());
@@ -3426,8 +3486,11 @@ void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_
 		patch.lifetime = 40.0f + 50.0f * random();
 		patch.opacity = 0.6f + 0.4f * random();
 		patch.waterZ = waterHeight;
-		patch.checkTimer = random();
+		patch.radius = radius;
+		patch.maxRadius = maxRadius;
+		patch.checkTimer = 2.0f * random();
 		mistPatches.push_back(patch);
+		break;
 	}
 }
 
@@ -4608,7 +4671,7 @@ void ParticleSim::DrawSettings()
 			ImGui::TextWrapped("%s", T(TKEY("cloud_distance_tooltip"), "How far from the camera (in game units) mountain clouds are drawn. They fade out over the last quarter."));
 		ImGui::SliderFloat(T(TKEY("river_mist"), "Morning River Mist"), &settings.RiverMist, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("river_mist_tooltip"), "A thin band of mist lying on rivers and lakes around you from dawn until mid-morning, thinner in rain and blown away by strong wind. Not on frozen water or inside walled cities. 0 turns it off."));
+			ImGui::TextWrapped("%s", T(TKEY("river_mist_tooltip"), "A thin band of mist lying on rivers and lakes around you from dawn until mid-morning, thinner in rain and blown away by strong wind. Not on frozen water, in walled cities or in other small worlds. 0 turns it off."));
 		ImGui::EndTabItem();
 	}
 
